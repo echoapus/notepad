@@ -1,6 +1,6 @@
-# FFI 規格（Rust 核心 ↔ Swift／C#）
+# FFI 規格（Rust 核心 ↔ Swift）
 
-`core/ffi`（crate `notepad-ffi`，函式庫 `notepad_ffi`）用 **UniFFI 0.32 proc-macro**（`#[uniffi::export]`、`#[derive(uniffi::Record/Enum/Object/Error)]`，`uniffi::setup_scaffolding!()`）對外提供 API。Swift 綁定由 `uniffi-bindgen` 產生，C# 綁定由 `uniffi-bindgen-cs` 產生（第 8 節）；**Swift 與 C# 端只依賴本文件列出的名稱**。
+`core/ffi`（crate `notepad-ffi`，函式庫 `notepad_ffi`）用 **UniFFI 0.32 proc-macro**（`#[uniffi::export]`、`#[derive(uniffi::Record/Enum/Object/Error)]`，`uniffi::setup_scaffolding!()`）對外提供 API。Swift 綁定由 `uniffi-bindgen` 產生；**Swift 端只依賴本文件列出的名稱**。
 
 命名：Rust 用 snake_case，UniFFI 產生的 Swift 名稱為 lowerCamelCase（`create_note` → `createNote`，`sel_start` → `selStart`）；Record → `struct`，Enum → `enum`，Object → `class`，Error → `enum ...: Error`，callback interface → `protocol`。
 
@@ -43,6 +43,7 @@ impl NotepadCore {
     pub fn create_note(&self, title: String, folder: String) -> Result<NoteSummary, CoreError>;  // folder：相對路徑，"" = 根目錄
     pub fn read_note(&self, id: String) -> Result<NoteDocument, CoreError>;
     pub fn save_note(&self, id: String, text: String) -> Result<NoteSummary, CoreError>;        // 寫入並更新索引、標記待同步
+    pub fn save_note_if_unchanged(&self, id: String, text: String, expected: String) -> Result<NoteDocument, CoreError>; // 僅在磁碟內容符合 expected 時寫入，回傳實際儲存內容
     pub fn rename_note(&self, id: String, title: String) -> Result<NoteSummary, CoreError>;     // 只改 front matter 的 title
     pub fn move_note(&self, id: String, folder: String) -> Result<NoteSummary, CoreError>;      // 檔名不變，只換資料夾
     pub fn delete_note(&self, id: String) -> Result<(), CoreError>;                              // 移到垃圾桶（連同圖片）
@@ -136,7 +137,12 @@ impl NotepadCore {
     pub font_scale: f32,                   // 1.0 = 一般；標題 > 1.0
 }
 #[derive(uniffi::Enum)] pub enum SpanKind { Heading, SyntaxMarker, Strong, Emphasis, Strikethrough, InlineCode, CodeBlock, CodeToken, MermaidBlock, LinkText, LinkUrl, ListMarker, TaskMarker, Blockquote, Table, TablePipe, FrontMatter, HorizontalRule }
-#[derive(uniffi::Record)] pub struct CodeBoxRange { pub start: u32, pub end: u32, pub language: Option<String>, pub is_mermaid: bool, pub background: String, pub border: String }
+#[derive(uniffi::Record)] pub struct CodeBoxRange {
+    pub start: u32, pub end: u32, // 區塊視覺範圍，UTF-16
+    pub language: Option<String>, pub is_mermaid: bool, pub background: String, pub border: String,
+    pub content_start: u32, pub content_end: u32, // 本文半開範圍；未閉合區塊可超過視覺 end
+    pub closing_fence_start: Option<u32>, // 結尾圍欄第一個符號；未閉合為 None
+}
 
 // 格式工具列
 #[uniffi::export] pub fn apply_format(text: String, sel_start: u32, sel_end: u32, command: FormatCommand) -> TextEdit;
@@ -190,43 +196,9 @@ Swift 端組預覽頁：讀 App bundle 內的 `preview.html`，把 `/*THEME_VARS
 ```
 apps/macos/scripts/build-core.sh
   1. cargo build -p notepad-ffi --release --target aarch64-apple-darwin
-  2. cargo build -p notepad-ffi --release --target x86_64-apple-darwin
-  3. lipo 合成 universal libnotepad_ffi.a
-  4. cargo run -p notepad-ffi --bin uniffi-bindgen -- generate --library <lib> --language swift --out-dir apps/macos/Notepad/Generated
-  5. 產生 NotepadFFI.xcframework（含 notepad_ffiFFI.h 與 module.modulemap）
+  2. cargo run -p notepad-ffi --features bindgen --bin uniffi-bindgen -- generate --metadata-no-deps --library <lib> --language swift --out-dir apps/macos/Notepad/Generated
+  3. 產生 ARM64 NotepadFFI.xcframework（含 notepad_ffiFFI.h 與 module.modulemap）
 ```
-
-## 待補（下一版）
-
-- `CodeBoxRange` 增加 `content_start: u32`、`content_end: u32`、`closing_fence_start: Option<u32>`（Windows／macOS 編輯器目前自行從文字推算 code box 內文與結尾圍欄位置；W3 回饋）
-  - 狀態：C3 進行中，`highlight` 已改、`ffi` record 尚未改、App 尚未使用（2026-12-02 暫停）
-
-## 8. C#（Windows，M4）
-
-綁定產生器：`uniffi-bindgen-cs` **v0.12.0+v0.32.0**（對應 UniFFI 0.32，因此 `core/ffi` 固定使用 UniFFI 0.32）。設定檔：`core/ffi/uniffi.toml`。
-
-```
-cargo install uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.0+v0.32.0
-cargo build -p notepad-ffi --release --target x86_64-pc-windows-msvc
-uniffi-bindgen-cs --library target/x86_64-pc-windows-msvc/release/notepad_ffi.dll --config ffi/uniffi.toml --out-dir ../apps/windows/Notepad/Generated
-```
-
-| Rust | C# |
-|---|---|
-| 命名空間 | `Notepad.Core` |
-| 獨立函式（`highlight`、`apply_format`…） | `CoreApi.Highlight(...)`、`CoreApi.ApplyFormat(...)`（PascalCase 靜態方法） |
-| `NotepadCore` 方法 | `core.CreateNote(...)`（PascalCase）；建構子 `NotepadCore.Open(vaultPath)` |
-| Record 欄位 | PascalCase 屬性（`summary.Id`、`span.FontScale`） |
-| Enum | PascalCase（`TreeOrder.Title`）；帶資料的 enum 是巢狀 record（`FormatCommand.Heading(level)`、`SyncTarget.WebDav(url, username)`） |
-| `CoreError` | 例外 `CoreException`，子類別 `CoreException.NotFound` 等，`Message` 屬性 |
-| callback interface | C# `interface`：`SyncListener`、`VaultListener`（回呼在背景執行緒，用 `DispatcherQueue.TryEnqueue` 切回 UI 執行緒） |
-| `u32` / `u8` / `i64` / `f32` | `uint` / `byte` / `long` / `float` |
-| `Vec<u8>` | `byte[]` |
-| `Vec<T>` | `T[]` |
-| 帶資料 enum 的無資料變體 | 也是巢狀 record，需用建構式：`new FormatCommand.Bold()` |
-| `Option<T>` | `T?` |
-
-文字位置同樣是 UTF-16 code unit，與 C# `string` 索引、`RichEditBox` 的 `ITextRange` 位置一致。
 
 ## 變更紀錄
 
@@ -234,5 +206,3 @@ uniffi-bindgen-cs --library target/x86_64-pc-windows-msvc/release/notepad_ffi.dl
 |---|---|
 | 2026-12-02 | 初版 |
 | 2026-12-02 | `NoteSummary` 新增 `path`；新增 `move_folder`（S1 回饋） |
-| 2026-12-02 | UniFFI 改用 0.32（C# 綁定工具最高支援 0.32）；新增第 8 節 C# |
-| 2026-12-02 | 第 8 節補充 `Vec<T>` → `T[]`、帶資料 enum 的無資料變體寫法（W2 回饋） |

@@ -749,12 +749,16 @@ impl<'a> Highlighter<'a> {
             }
         }
         // Parser 的區塊範圍在閉合圍欄後結束，本文事件則會涵蓋未閉合區塊中的圍欄字元。
-        let tail = self.text[content_start..range.end].trim_end_matches(' ');
+        let vis_end = trim_trailing_line_break(self.text, range.start, range.end);
+        let tail = self.text[content_start.min(vis_end)..vis_end].trim_end_matches([' ', '\t']);
         let marker = char::from(self.text.as_bytes()[range.start]);
         let close_end = content_start + tail.len();
         let close_start = content_start + tail.trim_end_matches(marker).len();
         let closing_fence_start = (close_start < close_end
-            && cb.chunks.last().is_none_or(|chunk| chunk.end <= close_start))
+            && cb
+                .chunks
+                .last()
+                .is_none_or(|chunk| chunk.end <= close_start))
         .then_some(close_start);
         let content_end = if let Some(close_start) = closing_fence_start {
             self.push_byte_span(close_start, close_end, StyleKind::SyntaxMarker);
@@ -764,7 +768,6 @@ impl<'a> Highlighter<'a> {
         } else {
             range.end
         };
-        let vis_end = trim_trailing_line_break(self.text, range.start, range.end);
         self.code_boxes.push(CodeBox {
             start: self.offset_map.map(range.start),
             end: self.offset_map.map(vis_end),
@@ -1225,11 +1228,12 @@ mod tests {
             ("```\n```\n", (4, 4, Some(4))),
             ("```\ncode", (4, 8, None)),
             ("~~~\ncode\n~~~  \n", (4, 9, Some(9))),
+            ("```\ncode\n```\t\n", (4, 14, None)),
             ("````\n```\n`````\n", (5, 9, Some(9))),
             ("> ```\n> code\n> ```\n", (6, 13, Some(15))),
             ("- ```\n  code\n   ```\n", (6, 13, Some(16))),
             ("前😀\r\n\r\n```\r\n中😀\r\n```\r\n", (12, 17, Some(17))),
-            ("> ```\r\n> ```\r\n", (8, 8, Some(10))),
+            ("> ```\r\n> ```\r\n", (7, 7, Some(9))),
             ("> ```\n> code\noutside\n", (6, 13, None)),
             ("```\n    ```", (4, 11, None)),
             ("```\n> ```", (4, 9, None)),

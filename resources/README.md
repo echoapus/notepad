@@ -1,6 +1,6 @@
 # 預覽資源說明（`resources/`）
 
-此資料夾存放各平台（macOS WKWebView、Windows WebView2）與 CLI 預覽功能共用的前端資源與主題設定檔。
+此資料夾存放 macOS WKWebView 與 CLI 預覽功能共用的前端資源與主題設定檔。
 
 ## 檔案清單
 
@@ -27,7 +27,7 @@
 
 ## Mermaid 版本與更新方式
 
-- **目前版本**：`11.17.2`（11.x 最新版；12.x 為大版本更新，升級前需確認 `initialize`／`run` API 與 `preview.html` 相容）
+- **目前版本**：`11.17.2`（升級前需確認 `initialize`／`run` API 與 `preview.html` 相容）
 - **來源**：`https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.min.js`
 - **SHA-256（hex）**：`581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8`
 - **SHA-256（base64，與 jsDelivr 公布值一致）**：`WB7X10vZBI0OOpE2OSfXLvIpQtdyJUayf3zCnjU5Drg=`

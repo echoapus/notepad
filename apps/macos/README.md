@@ -1,11 +1,13 @@
 # Notepad (macOS)
 
-macOS 原生 Markdown 筆記 App（SwiftUI + Rust 核心 via UniFFI），支援 Apple Silicon（`arm64`）與 Intel（`x86_64`），需求系統為 macOS 14.0 以上。
+macOS 原生 Markdown 筆記 App（SwiftUI + Rust 核心 via UniFFI），支援 Apple Silicon（`arm64`），需求系統為 macOS 14.0 以上。
+
+目前這台 Mac 已建置 `apps/macos/Notepad.app`，可直接在 Finder 開啟；首次使用時選擇存放筆記的資料夾。這是本機 ad-hoc 簽章的建置產物，不會納入 Git。
 
 ## 先決條件
 
 1. **Xcode 15+**：含 Command Line Tools（請先確認 `xcode-select -p` 指向 Xcode.app）。
-2. **Rust (`rustup`)**：請從 [rustup.rs](https://rustup.rs) 安裝。`build-core.sh` 會自動補裝 `aarch64-apple-darwin` 與 `x86_64-apple-darwin` 目標。
+2. **Rust (`rustup`)**：請從 [rustup.rs](https://rustup.rs) 安裝。`build-core.sh` 會自動補裝 `aarch64-apple-darwin` 目標。
 3. **XcodeGen**：
    ```bash
    brew install xcodegen
@@ -18,7 +20,7 @@ macOS 原生 Markdown 筆記 App（SwiftUI + Rust 核心 via UniFFI），支援 
 ```bash
 cd apps/macos
 
-# 1. 編譯 Rust 核心（universal 靜態函式庫）、產生 Swift 綁定與 NotepadFFI.xcframework
+# 1. 編譯 Apple Silicon Rust 核心、產生 Swift 綁定與 NotepadFFI.xcframework
 ./scripts/build-core.sh
 
 # 2. 由 project.yml 產生 Notepad.xcodeproj
@@ -31,7 +33,7 @@ open Notepad.xcodeproj
 > [!NOTE]
 > - 本 App 目前設定為**不啟用 App Sandbox**（`ENABLE_APP_SANDBOX = NO`）並採 ad-hoc 簽章（`CODE_SIGN_IDENTITY = "-"`），不需 Apple Developer 帳號即可本機執行。
 > - 每當修改 `core/` 的 Rust 程式碼或 FFI 介面後，請重新執行 `./scripts/build-core.sh`；若新增或移除 Swift 檔案，請重新執行 `xcodegen generate`。
-> - `Notepad/Generated/`、`Frameworks/NotepadFFI.xcframework` 與 `Notepad.xcodeproj` 皆為建置產物。
+> - `Notepad.app`、`build/`、`Notepad/Generated/`、`Frameworks/NotepadFFI.xcframework`、`Notepad/Info.plist` 與 `Notepad.xcodeproj` 皆為建置產物，已由 `.gitignore` 排除。
 
 ## 功能清單（M3）
 
@@ -41,12 +43,16 @@ open Notepad.xcodeproj
 - **格式工具列與快捷鍵**：粗體（`⌘B`）、斜體（`⌘I`）、刪除線（`⌘⇧X`）、行內程式碼（`⌘E`）、標題 H1–H3／內文（`⌘1`–`⌘3`／`⌘0`）、項目／編號／待辦清單、引用、連結（`⌘K`）、圖片、表格、Code box（`⌘⇧C`）、Mermaid 範本、依游標位置即時顯示切換狀態。
 - **Code box 體驗**：圓角底色方框＋`syntect` 語言上色、右上角語言標籤點擊換語言（搜尋選單＋記住上次語言）、區塊內 `Tab`／`⇧Tab` 縮排、`Enter` 延續縮排、輸入 ` ``` ` 後按 `Enter` 自動補齊結尾圍欄。
 - **圖片匯入**：工具列選檔、剪貼簿貼上（含截圖點陣圖轉 PNG）、拖放圖片檔至游標位置 → 寫入 `assets/<筆記ULID>/<圖片ULID>.<ext>` 並插入相對路徑語法。
-- **預覽模式與列印**：按需建立／關閉 `WKWebView`、`vault://` 本機圖片載入、Mermaid 區塊渲染（未打包實際函式庫時顯示佔位提示）、外部連結由系統瀏覽器開啟、捲動位置保留、支援 `⌘P` 系統列印與存成 PDF。
+- **預覽模式與列印**：按需建立／關閉 `WKWebView`、`vault://` 本機圖片載入、Mermaid 區塊渲染、外部連結由系統瀏覽器開啟、捲動位置保留、支援 `⌘P` 系統列印與存成 PDF。
 - **狀態列、垃圾桶與衝突提示**：底部狀態列顯示全文／選取字數、相對儲存時間、同步狀態（點一下手動同步）與衝突數量；點選衝突開啟 `ConflictPopover` 各自開啟衝突副本與原筆記；左欄衝突副本以 `⚠` 標示；垃圾桶檢視支援單筆救回與永久清空（超過 30 天啟動時自動清理）。
 - **設定頁（`⌘,`）**：同步帳號（不使用／WebDAV 含測試連線、鑰匙圈密碼與登出／本機資料夾）、外觀（配色主題、淺色／深色／跟隨系統、字型、字級、限制行寬）、編輯器（Tab 寬度、自動儲存延遲、預設程式碼語言）、Vault（目前位置、更換位置、清理未使用的圖片、清空垃圾桶）。
 - **同步引擎整合**：開啟 Vault 自動啟動同步排程、編輯儲存後 5 秒觸發、每 5 分鐘與切回前景檢查、下載／合併後自動刷新樹狀列表與未修改的開啟分頁、切換 Vault 或結束 App 時安全停止排程。
 
 ## 手動測試計畫（Mac 實機驗收）
+
+若磁碟上的筆記在編輯期間改變，條件儲存會回報錯誤並保留編輯器文字；請先複製文字再手動合併。儲存失敗時，關閉分頁、切換 Vault 或結束 App 會取消，讓文字保留在編輯器中。背景儲存、衝突保護及結束前檢查已以隔離資料夾驗證；其他介面操作仍請依下列步驟驗收。
+
+自動化檢查位於 `tests/SaveSmoke.swift`，涵蓋連續儲存、外部變更、結束保護與 code box 的 UTF-16 邊界。App 已成功啟動並確認程序持續執行；因系統未允許輔助使用，自動化尚未操作視窗逐項驗收。
 
 建議準備兩個本機測試資料夾（例如 `~/Desktop/TestVaultA` 與 `~/Desktop/TestRemote`），逐項確認以下流程：
 
@@ -75,9 +81,9 @@ open Notepad.xcodeproj
    - 依序測試三種方式：格式工具列「插入圖片」選檔、貼上系統截圖或複製的圖片、從 Finder 拖放圖片至編輯器指定位置。
    - 確認圖片寫入 `assets/<筆記ULID>/<圖片ULID>.<ext>`，且編輯器插入 `![](assets/...)`。
    - 刪除圖片引用後，至設定頁 → Vault →「清理未使用的圖片…」確認可列出並移至垃圾桶。
-7. **預覽模式、Mermaid 佔位與列印**
+7. **預覽模式、Mermaid 與列印**
    - 按工具列「預覽」或 `⌘⇧P` 切換預覽 → 確認標題、表格、code box（含語言標籤與複製按鈕）及 `vault://` 本機圖片正確顯示；點外部 `https://` 連結確認改由系統瀏覽器開啟。
-   - 確認 ` ```mermaid ` 區塊在未下載正式 `mermaid.min.js` 時顯示佔位提示（若已依 `resources/README.md` 放入實際函式庫則渲染流程圖）。
+   - 確認 ` ```mermaid ` 區塊使用已打包的 Mermaid 函式庫渲染流程圖。
    - 在預覽模式（及編輯模式）按 `⌘P` → 確認開啟系統列印對話框，預覽／存成 PDF 時複製按鈕隱藏且長程式碼行自動換行。
    - 切回編輯模式（`⌘⇧P`）確認恢復編輯與捲動位置。
 8. **設定頁（`⌘,`）**

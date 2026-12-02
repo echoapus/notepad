@@ -48,10 +48,10 @@ impl Error {
 /// 帳密存取錯誤。
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialError {
-    /// 只支援 macOS 鑰匙圈與 Windows 認證管理員。
+    /// 只支援 macOS 鑰匙圈。
     #[error("credential store is not supported on this platform")]
     Unsupported,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     #[error(transparent)]
     Keyring(#[from] keyring::Error),
 }
@@ -61,7 +61,7 @@ impl CredentialError {
     pub fn is_missing(&self) -> bool {
         match self {
             Self::Unsupported => false,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(target_os = "macos")]
             Self::Keyring(error) => matches!(error, keyring::Error::NoEntry),
         }
     }
@@ -70,7 +70,7 @@ impl CredentialError {
 /// 系統鑰匙圈（service = "notepad"，account 依遠端區分）。
 pub struct Credentials;
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
 impl Credentials {
     pub fn store(account: &str, password: &str) -> std::result::Result<(), CredentialError> {
         Ok(keyring::Entry::new("notepad", account)?.set_password(password)?)
@@ -85,7 +85,7 @@ impl Credentials {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(target_os = "macos"))]
 impl Credentials {
     pub fn store(_account: &str, _password: &str) -> std::result::Result<(), CredentialError> {
         Err(CredentialError::Unsupported)

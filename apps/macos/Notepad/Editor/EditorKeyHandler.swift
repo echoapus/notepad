@@ -50,7 +50,9 @@ enum EditorKeyHandler {
                 guard let bodyRange = CodeFenceHelper.codeBoxBodyRange(for: box, in: text) else {
                     continue
                 }
-                if selStart >= bodyRange.location && selEnd <= NSMaxRange(bodyRange) {
+                if selStart >= bodyRange.location && selEnd <= NSMaxRange(bodyRange)
+                    && (box.closingFenceStart == nil || selStart < NSMaxRange(bodyRange))
+                {
                     return true
                 }
             }

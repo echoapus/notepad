@@ -144,6 +144,26 @@ impl NotepadCore {
         summary
     }
 
+    pub fn save_note_if_unchanged(
+        &self,
+        id: String,
+        text: String,
+        expected: String,
+    ) -> Result<NoteDocument, CoreError> {
+        let id = parse_id(&id)?;
+        let document = {
+            let state = self.lock()?;
+            let note = state.vault.save_note_if_unchanged(id, &text, &expected)?;
+            state.update_note(id)?;
+            NoteDocument {
+                summary: note_summary(&note),
+                text: note.text,
+            }
+        };
+        self.notify_edited();
+        Ok(document)
+    }
+
     pub fn rename_note(&self, id: String, title: String) -> Result<NoteSummary, CoreError> {
         let id = parse_id(&id)?;
         validate_title(&title)?;

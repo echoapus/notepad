@@ -30,6 +30,22 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn conditional_save_preserves_changed_disk_content() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let note = core.create_note("筆記".into(), String::new()).unwrap();
+    let original = core.read_note(note.id.clone()).unwrap().text;
+    let saved = core
+        .save_note_if_unchanged(note.id.clone(), "本機".into(), original.clone())
+        .unwrap();
+    assert!(saved.text.contains("本機"));
+    assert!(core
+        .save_note_if_unchanged(note.id.clone(), "舊內容".into(), original)
+        .is_err());
+    assert_eq!(core.read_note(note.id).unwrap().text, saved.text);
+}
+
+#[test]
 fn note_lifecycle_updates_the_index_and_moves_assets_with_trash() {
     let scratch = Scratch::new();
     let core = scratch.open();
@@ -310,7 +326,7 @@ fn triggering_auto_sync_calls_started_and_finished_on_the_worker() {
     core.stop_auto_sync();
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn webdav_credentials_are_unsupported_without_a_platform_store() {
     let url = "https://example.invalid/dav/".to_owned();

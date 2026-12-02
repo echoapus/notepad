@@ -16,7 +16,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-TARGETS=("aarch64-apple-darwin" "x86_64-apple-darwin")
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+TARGETS=("aarch64-apple-darwin")
 
 echo "==> 檢查 Rust macOS 目標工具鏈..."
 INSTALLED_TARGETS="$(rustup target list --installed)"
@@ -37,25 +38,15 @@ echo "==> 編譯 notepad-ffi (aarch64-apple-darwin, release)..."
     cargo build -p notepad-ffi --release --target aarch64-apple-darwin
 )
 
-echo "==> 編譯 notepad-ffi (x86_64-apple-darwin, release)..."
-(
-    cd "$CORE_DIR"
-    cargo build -p notepad-ffi --release --target x86_64-apple-darwin
-)
-
 ARM64_LIB="$CORE_DIR/target/aarch64-apple-darwin/release/libnotepad_ffi.a"
-X86_64_LIB="$CORE_DIR/target/x86_64-apple-darwin/release/libnotepad_ffi.a"
-UNIVERSAL_LIB="$BUILD_TMP/libnotepad_ffi.a"
-
-echo "==> 以 lipo 合成 universal 靜態函式庫..."
-lipo -create "$ARM64_LIB" "$X86_64_LIB" -output "$UNIVERSAL_LIB"
 
 echo "==> 產生 UniFFI Swift 綁定..."
 (
     cd "$CORE_DIR"
     cargo run -p notepad-ffi --features bindgen --bin uniffi-bindgen -- \
         generate \
-        --library "$UNIVERSAL_LIB" \
+        --metadata-no-deps \
+        --library "$ARM64_LIB" \
         --language swift \
         --out-dir "$GENERATED_DIR"
 )
@@ -91,7 +82,7 @@ mv "$MODULEMAP_SRC" "$HEADERS_DIR/module.modulemap"
 
 echo "==> 建立 $XCFRAMEWORK_OUT..."
 xcodebuild -create-xcframework \
-    -library "$UNIVERSAL_LIB" \
+    -library "$ARM64_LIB" \
     -headers "$HEADERS_DIR" \
     -output "$XCFRAMEWORK_OUT"
 

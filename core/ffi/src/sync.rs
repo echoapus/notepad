@@ -174,9 +174,9 @@ impl From<CredentialError> for CoreError {
         let message = error.to_string();
         match error {
             CredentialError::Unsupported => Self::Unsupported { message },
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(target_os = "macos")]
             error if error.is_missing() => Self::Auth { message },
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(target_os = "macos")]
             CredentialError::Keyring(_) => Self::Io { message },
         }
     }

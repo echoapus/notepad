@@ -401,47 +401,12 @@ enum CodeFenceHelper {
 
     /// 計算 `CodeBoxRange` 內部程式碼內容（不含開頭與結尾圍欄行）的 UTF-16 有效游標範圍
     static func codeBoxBodyRange(for box: CodeBoxRange, in text: NSString) -> NSRange? {
-        let total = text.length
-        guard total > 0 else { return nil }
-        let start = max(0, min(Int(box.start), total))
-        let end = max(start, min(Int(box.end), total))
-        guard end > start else { return nil }
-
-        let openLineRange = text.lineRange(for: NSRange(location: start, length: 0))
-        let openLineEnd = NSMaxRange(openLineRange)
-        guard openLineEnd > openLineRange.location else { return nil }
-        let openLastChar = text.character(at: openLineEnd - 1)
-        guard openLastChar == 0x0A || openLastChar == 0x0D else {
-            return nil
-        }
-
-        let openContent = lineContentWithoutNewline(in: text, lineRange: openLineRange)
-        guard let opened = parseOpeningFence(openContent) else { return nil }
-
-        let bodyStart = openLineEnd
-        guard bodyStart <= total else { return nil }
-
-        let lastLineProbe = max(start, end - 1)
-        let lastLineRange = text.lineRange(for: NSRange(location: lastLineProbe, length: 0))
-        let lastLineContent = lineContentWithoutNewline(in: text, lineRange: lastLineRange)
-
-        if lastLineRange.location >= bodyStart,
-           matchesClosingFence(lastLineContent, char: opened.char, minLength: opened.len)
-        {
-            guard lastLineRange.location > bodyStart else {
-                return nil
-            }
-            var bodyEnd = lastLineRange.location
-            if bodyEnd > bodyStart && text.character(at: bodyEnd - 1) == 0x0A {
-                bodyEnd -= 1
-            }
-            if bodyEnd > bodyStart && text.character(at: bodyEnd - 1) == 0x0D {
-                bodyEnd -= 1
-            }
-            return NSRange(location: bodyStart, length: max(0, bodyEnd - bodyStart))
-        } else {
-            return NSRange(location: bodyStart, length: max(0, total - bodyStart))
-        }
+        let start = Int(box.contentStart)
+        let end = Int(box.contentEnd)
+        guard start > 0, start <= end, end <= text.length,
+              text.character(at: start - 1) == 0x0A
+        else { return nil }
+        return NSRange(location: start, length: end - start)
     }
 
     /// 計算僅改寫開頭圍欄行語言標記的最小 UTF-16 替換範圍與新文字（保留縮排、圍欄符號與其他 info 屬性）

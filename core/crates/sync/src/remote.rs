@@ -207,8 +207,6 @@ pub(crate) fn validate_path(path: &str) -> Result<()> {
             || name == ".."
             || name.contains(['\\', ':'])
             || name.chars().any(char::is_control)
-            || (cfg!(windows)
-                && (name.ends_with(['.', ' ']) || name.contains(['<', '>', '"', '|', '?', '*'])))
     });
     if invalid {
         return Err(Error::Invalid(format!("invalid remote path: {path}")));

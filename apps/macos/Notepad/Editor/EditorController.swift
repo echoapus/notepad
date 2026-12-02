@@ -17,6 +17,11 @@ private final class NotificationToken {
     }
 }
 
+private final class SaveState: @unchecked Sendable {
+    let queue = DispatchQueue(label: "notepad.editor.save", qos: .utility)
+    var diskText = ""
+}
+
 /// 封裝全域 FFI 函式 `formatState(text:cursor:)`，避免在 `EditorController` 內被同名屬性遮蔽
 private func queryFormatState(text: String, cursor: UInt32) -> FormatStateInfo {
     formatState(text: text, cursor: cursor)
@@ -134,13 +139,11 @@ final class EditorController: ObservableObject {
     private static let defaultSaveDelaySeconds: Double = 1.0
     private static let minSaveDelaySeconds: Double = 0.5
     private static let maxSaveDelaySeconds: Double = 10.0
-    private static let formatStateDebounceNanoseconds: UInt64 = 30_000_000
     private static let formatStateOffMainThresholdUTF16: Int = 4_096
 
     private var loadTask: Task<Void, Never>?
     private var highlightTask: Task<Void, Never>?
     private var saveDebounceTask: Task<Void, Never>?
-    private var inFlightSaveTask: Task<Void, Never>?
     private var selectionStatsTask: Task<Void, Never>?
     private var formatStateTask: Task<Void, Never>?
 
@@ -149,6 +152,7 @@ final class EditorController: ObservableObject {
     private var formatStateGeneration: UInt64 = 0
     private var editVersion: UInt64 = 0
     private var lastSavedVersion: UInt64 = 0
+    private let saveState = SaveState()
     private var inFlightSaveVersion: UInt64?
 
     private var isApplyingLoadedText: Bool = false
@@ -294,6 +298,7 @@ final class EditorController: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 self.loadTask = nil
                 self.text = doc.text
+                self.saveState.queue.sync { self.saveState.diskText = doc.text }
                 self.isLoaded = true
                 self.isLoading = false
                 self.editVersion = 0
@@ -339,6 +344,7 @@ final class EditorController: ObservableObject {
 
             let previousSelection = self.selection
             self.text = doc.text
+            self.saveState.queue.sync { self.saveState.diskText = doc.text }
             if doc.summary.modifiedUnix > 0 {
                 self.lastSaved = Date(timeIntervalSince1970: TimeInterval(doc.summary.modifiedUnix))
             }
@@ -599,76 +605,71 @@ final class EditorController: ObservableObject {
         }
     }
 
-    /// 立即將未儲存修改排入背景寫檔（序列化排程，避免舊寫入覆蓋新內容）
+    /// 將未儲存修改排入背景寫檔。
     func flushSave() {
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
+        guard isLoaded, editVersion != lastSavedVersion, inFlightSaveVersion == nil else { return }
 
-        guard isLoaded,
-              editVersion != lastSavedVersion,
-              inFlightSaveVersion != editVersion
-        else {
-            return
-        }
-
-        let snapshotText = text
-        let snapshotVersion = editVersion
+        let snapshot = text
+        let version = editVersion
         let id = noteID
         let coreRef = core
-        let previousSave = inFlightSaveTask
-
-        inFlightSaveVersion = snapshotVersion
+        let state = saveState
+        inFlightSaveVersion = version
         isSaving = true
-
-        let saveTask = Task.detached(priority: .utility) { [weak self] in
-            await previousSave?.value
-            do {
-                let summary = try coreRef.saveNote(id: id, text: snapshotText)
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    if snapshotVersion > self.lastSavedVersion {
-                        self.lastSavedVersion = snapshotVersion
-                    }
-                    if self.inFlightSaveVersion == snapshotVersion {
-                        self.inFlightSaveVersion = nil
-                        self.isSaving = false
-                    }
-                    self.isDirty = self.editVersion != self.lastSavedVersion
+        state.queue.async { [weak self] in
+            let result = Result {
+                let document = try coreRef.saveNoteIfUnchanged(id: id, text: snapshot, expected: state.diskText)
+                state.diskText = document.text
+                return document
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.inFlightSaveVersion == version else { return }
+                self.inFlightSaveVersion = nil
+                self.isSaving = false
+                switch result {
+                case .success(let document):
+                    self.lastSavedVersion = version
+                    self.isDirty = self.editVersion != version
                     self.lastSaved = Date()
-                    self.onSaved?(summary)
-                }
-            } catch {
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    if self.inFlightSaveVersion == snapshotVersion {
-                        self.inFlightSaveVersion = nil
-                        self.isSaving = false
-                    }
-                    self.isDirty = self.editVersion != self.lastSavedVersion
+                    self.onSaved?(document.summary)
+                    if self.isDirty { self.flushSave() }
+                case .failure(let error):
                     self.onError?(error)
                 }
             }
         }
-        inFlightSaveTask = saveTask
     }
 
     /// 同步寫檔（僅用於 App 即將結束或切換 Vault 時確保資料不遺失）
-    func flushSaveSync() {
+    @discardableResult
+    func flushSaveSync() -> Bool {
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
-        guard isLoaded, editVersion != lastSavedVersion else { return }
+        guard isLoaded, editVersion != lastSavedVersion else { return true }
 
         let snapshotVersion = editVersion
         do {
-            let summary = try core.saveNote(id: noteID, text: text)
+            let snapshotText = text
+            let state = saveState
+            let coreRef = core
+            let id = noteID
+            let document = try state.queue.sync {
+                let saved = try coreRef.saveNoteIfUnchanged(id: id, text: snapshotText, expected: state.diskText)
+                state.diskText = saved.text
+                return saved
+            }
             lastSavedVersion = snapshotVersion
             inFlightSaveVersion = nil
             isSaving = false
             isDirty = false
             lastSaved = Date()
-            onSaved?(summary)
+            onSaved?(document.summary)
+            return true
         } catch {
             onError?(error)
+            return false
         }
     }
 
@@ -764,7 +765,7 @@ final class EditorController: ObservableObject {
         }
     }
 
-    private func scheduleFormatState(delayNanoseconds: UInt64 = Self.formatStateDebounceNanoseconds) {
+    private func scheduleFormatState(delayNanoseconds: UInt64 = 30_000_000) {
         formatStateTask?.cancel()
         guard isLoaded else { return }
 

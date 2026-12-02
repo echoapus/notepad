@@ -1,0 +1,59 @@
+import AppKit
+import Foundation
+@testable import Notepad
+
+@main
+struct SaveSmoke {
+    @MainActor
+    static func main() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let core = try NotepadCore.open(vaultPath: directory.path)
+        let note = try core.createNote(title: "Test", folder: "")
+        let app = AppState()
+        app.core = core
+        guard let editor = app.editorController(for: note.id) else { fatalError("missing editor") }
+        let view = MarkdownNSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let scroll = NSScrollView(frame: view.frame)
+        scroll.documentView = view
+        editor.attach(textView: view, scrollView: scroll, initialScrollPosition: 0)
+        editor.loadIfNeeded()
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        precondition(editor.isLoaded, "editor did not load")
+
+        view.string = editor.text + "first\n"
+        editor.handleTextDidChange()
+        editor.flushSave()
+        view.string += "second\n"
+        editor.handleTextDidChange()
+        precondition(editor.flushSaveSync(), "final save failed")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let saved = try core.readNote(id: note.id)
+        precondition(saved.text.contains("first\nsecond\n"))
+
+        _ = try core.saveNote(id: note.id, text: "external change\n")
+        view.string += "unsaved\n"
+        editor.handleTextDidChange()
+        let delegate = AppDelegate()
+        delegate.appState = app
+        precondition(delegate.applicationShouldTerminate(NSApp) == .terminateCancel)
+        precondition(editor.isDirty && view.string.contains("unsaved"))
+        let external = try core.readNote(id: note.id)
+        precondition(external.text.contains("external change"))
+
+        let code = "😀\n```\n甲\n```\n" as NSString
+        let boxes = highlight(text: code as String, themeId: "default-light").codeBoxes
+        precondition(EditorKeyHandler.isSelectionInsideCodeBox(
+            NSRange(location: 7, length: 0), in: code, codeBoxes: boxes, isHighlightUpToDate: true
+        ))
+        precondition(!EditorKeyHandler.isSelectionInsideCodeBox(
+            NSRange(location: 9, length: 0), in: code, codeBoxes: boxes, isHighlightUpToDate: true
+        ))
+        print("SaveSmoke passed")
+    }
+}

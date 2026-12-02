@@ -416,6 +416,20 @@ impl Vault {
     pub fn save_note(&self, id: NoteId, text: &str) -> Result<()> {
         let _guard = self.lock()?;
         let note = self.read_note(id)?;
+        self.save_note_from(&note, text)
+    }
+
+    pub fn save_note_if_unchanged(&self, id: NoteId, text: &str, expected: &str) -> Result<Note> {
+        let _guard = self.lock()?;
+        let note = self.read_note(id)?;
+        if note.text != normalize(expected) {
+            return Err(io::Error::other("筆記已在其他位置修改，請先保留並合併編輯內容").into());
+        }
+        self.save_note_from(&note, text)?;
+        self.read_note(id)
+    }
+
+    fn save_note_from(&self, note: &Note, text: &str) -> Result<()> {
         let text = normalize(text);
         let parsed = FrontMatter::parse(&text);
         let previous = FrontMatter::parse(&note.text);

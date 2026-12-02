@@ -1,7 +1,17 @@
 import SwiftUI
 
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var appState: AppState?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        appState?.saveBeforeTermination() == false ? .terminateCancel : .terminateNow
+    }
+}
+
 @main
 struct NotepadApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var appState = AppState()
     @StateObject private var syncController = SyncController()
 
@@ -12,6 +22,7 @@ struct NotepadApp: App {
                 .environmentObject(syncController)
                 .preferredColorScheme(appState.preferredColorScheme)
                 .frame(minWidth: 720, minHeight: 480)
+                .onAppear { appDelegate.appState = appState }
         }
         .defaultSize(width: 1100, height: 760)
         .commands {

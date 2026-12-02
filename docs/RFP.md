@@ -1,6 +1,6 @@
 A note-taking app
 
-0. Support MacOS/iOS/Windows
+0. Support MacOS/iOS
 1. Base on Rust
 2. Support markdown format
 3. Sync via WebDav/Onedrive/Googledrive/Dropbox
@@ -15,10 +15,10 @@ A note-taking app
 
 | # | 原始需求 | 解讀／調整 |
 |---|---|---|
-| 0 | 支援 macOS／iOS／Windows | **第一階段只做 macOS 和 Windows**；iOS／iPadOS 移到未來階段 |
-| 1 | 以 Rust 開發 | Rust 核心負責所有邏輯，介面用各平台原生技術（SwiftUI／WinUI 3） |
+| 0 | 支援 macOS／iOS | **第一階段只做 macOS**；iOS／iPadOS 移到未來階段 |
+| 1 | 以 Rust 開發 | Rust 核心負責所有邏輯，介面使用 SwiftUI |
 | 2 | 支援 Markdown | 筆記存成純 `.md` 檔；編輯模式有語法上色和格式工具列，按按鈕切換到預覽 |
-| 3 | 同步 WebDAV／OneDrive／Google Drive／Dropbox | 依序實作：WebDAV → OneDrive → Dropbox → Google Drive；衝突時自動三方合併 |
+| 3 | 同步 WebDAV | 支援自動三方合併；OneDrive、Dropbox、Google Drive 的 M5 已取消 |
 | 4 | 支援流程圖 | 用 Mermaid 流程圖實作，與第 5 點合併 |
 | 5 | 支援 Mermaid | 在預覽模式中渲染 |
 
@@ -46,16 +46,17 @@ A note-taking app
 ### 專案性質與交付
 
 - 個人自用
-- 在 Mac 和 Windows 上各自開發、編譯
+- 在 Mac 上開發、編譯
 - 單一 git repo
 - 不簽章，直接執行
 
 ### 進度（2026-12-02）
 
-- ✅ M1、M2：Rust 核心（儲存、Markdown 轉換、語法上色、格式工具列、主題、字數、索引、三方合併、同步引擎、WebDAV）與測試用 CLI；含 FFI 共 137 個測試通過
+- ✅ M1、M2：Rust 核心（儲存、Markdown 轉換、語法上色、格式工具列、主題、字數、索引、三方合併、同步引擎、WebDAV）與測試用 CLI；目前全工作區測試、Clippy 與格式檢查已通過。
 - ✅ Mermaid 11.17.2 已加入預覽資源
-- 🟡 M3 macOS App、M4 Windows App：程式碼已寫完，待在 Mac／Windows 上編譯與測試
+- 🟡 M3 macOS App：Apple Silicon Release 已編譯並啟動，儲存保護已通過隔離測試，其餘介面待實機驗收。
 - ✅ WebDAV 本機實測通過（中文路徑、圖片、合併、衝突、垃圾桶、錯誤處理）
-- ⏸ 目前暫停：`CodeBoxRange` 補欄位（C3）部分完成；所有工作已停止，變更尚未 commit
-- ⏭ 之後：M5 OneDrive → Dropbox → Google Drive
+- 🟡 C3：核心、FFI 與 macOS App 已接上 `CodeBoxRange` 新欄位；highlight 和 FFI 測試及 Mac ARM64 App 編譯已通過。
+- 🟡 儲存缺陷修復：macOS 背景儲存、條件儲存及結束前保護已通過隔離測試。
+- ⛔ M5（OneDrive、Dropbox、Google Drive）已取消。
 - 詳見 `ARCHITECTURE.md` 第 9 章與 `WORKPLAN.md`

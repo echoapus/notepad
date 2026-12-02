@@ -182,15 +182,6 @@ fn local_asset_base(input: &Path) -> Result<String, CliError> {
     let path = root
         .to_str()
         .ok_or_else(|| CliError::Runtime("圖片路徑不是 UTF-8".into()))?;
-    let path = if cfg!(windows) {
-        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
-        let path = path
-            .strip_prefix(r"UNC\")
-            .map_or_else(|| path.to_owned(), |rest| format!("//{rest}"));
-        path.replace('\\', "/")
-    } else {
-        path.to_owned()
-    };
     let mut url = if path.starts_with("//") {
         "file:".to_owned()
     } else if path.starts_with('/') {

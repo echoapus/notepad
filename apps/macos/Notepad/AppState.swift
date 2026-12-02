@@ -349,12 +349,12 @@ final class AppState: ObservableObject {
         }
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        saveVaultBookmark(for: url)
         openVault(at: url, isSecurityScoped: false)
     }
 
     func openVault(at url: URL, isSecurityScoped: Bool = false) {
-        stopActiveVaultResources()
+        guard stopActiveVaultResources() else { return }
+        if !isSecurityScoped { saveVaultBookmark(for: url) }
         vaultOpenGeneration &+= 1
         let openGeneration = vaultOpenGeneration
 
@@ -664,9 +664,10 @@ final class AppState: ObservableObject {
         if activePreviewPrintHandler?.tabID == id {
             activePreviewPrintHandler = nil
         }
-        if let controller = editorControllers.removeValue(forKey: id) {
+        if let controller = editorControllers[id] {
+            guard controller.flushSaveSync() else { return }
             tabs[index].scrollPosition = controller.currentScrollPosition
-            controller.flushSave()
+            editorControllers.removeValue(forKey: id)
         }
         let removed = tabs.remove(at: index)
 
@@ -1021,21 +1022,27 @@ final class AppState: ObservableObject {
 
     // MARK: - Private Helpers
 
+    func saveBeforeTermination() -> Bool {
+        for controller in editorControllers.values {
+            guard controller.flushSaveSync() else { return false }
+        }
+        return true
+    }
+
     private func shutdown() {
         stopActiveVaultResources()
         persistTabs()
     }
 
-    private func stopActiveVaultResources() {
+    @discardableResult
+    private func stopActiveVaultResources() -> Bool {
+        guard saveBeforeTermination() else { return false }
         syncController?.stop()
 
         for idx in tabs.indices {
             if let controller = editorControllers[tabs[idx].id] {
                 tabs[idx].scrollPosition = controller.currentScrollPosition
             }
-        }
-        for controller in editorControllers.values {
-            controller.flushSaveSync()
         }
         editorControllers.removeAll()
         pendingPrintTabID = nil
@@ -1050,6 +1057,7 @@ final class AppState: ObservableObject {
             scopedURL.stopAccessingSecurityScopedResource()
             activeSecurityScopedURL = nil
         }
+        return true
     }
 
     private func startWatchingVault(_ core: NotepadCore) {
