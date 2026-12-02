@@ -1,0 +1,813 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::str;
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+use notepad_index::{Entry, Index, SyncState};
+use notepad_merge::{conflict_text, merge, MergeResult};
+use notepad_vault::{
+    canonical_id, fs as vault_fs, is_markdown, normalize, note_id, portable_path, stem, NoteId,
+    Vault,
+};
+
+use crate::journal::{ConflictCopy, Pending, Resolution};
+use crate::remote::{etag, ignored, read_file, validate_path};
+use crate::{Error, RemoteFile, RemoteStorage, Result};
+
+#[derive(Debug, Default, Eq, PartialEq)]
+pub struct SyncReport {
+    pub uploaded: usize,
+    pub downloaded: usize,
+    pub moved: usize,
+    pub deleted_local: usize,
+    pub deleted_remote: usize,
+    pub merged: usize,
+    /// Newly synchronized conflict copy paths, relative to the vault.
+    pub conflicts: Vec<PathBuf>,
+}
+
+/// Synchronize a vault against its configured remote. Completed files are checkpointed
+/// individually. A later call resumes an interrupted merge or conflict copy.
+pub fn sync(vault: &Vault, remote: &dyn RemoteStorage) -> Result<SyncReport> {
+    if remote
+        .local_root()
+        .is_some_and(|root| root.starts_with(vault.root()) || vault.root().starts_with(root))
+    {
+        return Err(Error::Invalid("vault and remote folders overlap".into()));
+    }
+
+    let guard = vault_fs::lock_file(&state_path(vault, "sync.guard")?)?;
+    match guard.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(Error::Busy),
+        Err(TryLockError::Error(error)) => return Err(error.into()),
+    }
+
+    let base = state_path(vault, "base")?;
+    fs::create_dir_all(&base)?;
+    let identity_path = state_path(vault, "sync-remote")?;
+    if let Some(previous) = read_file(&identity_path)? {
+        if remote.identity().as_deref().map(str::as_bytes) != Some(previous.as_slice()) {
+            return Err(Error::Invalid(
+                "sync state belongs to a different remote".into(),
+            ));
+        }
+    } else if let Some(identity) = remote.identity() {
+        vault_fs::atomic_write(&identity_path, identity.as_bytes())?;
+    }
+
+    let cache_path = state_path(vault, "sync-etags")?;
+    let cached = read_file(&cache_path)?
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let mut engine = Engine {
+        vault,
+        remote,
+        base,
+        journal: state_path(vault, "sync-pending")?,
+        index: Index::open(vault)?,
+        report: SyncReport::default(),
+        cached,
+    };
+    let result = (|| {
+        if let Some(mut pending) = Pending::load(&engine.journal)? {
+            let _ = engine.apply_pending(&mut pending)?;
+        }
+        engine.run()
+    })();
+    result?;
+    vault_fs::atomic_write(&cache_path, &serde_json::to_vec(&engine.cached)?)?;
+    Ok(engine.report)
+}
+
+#[derive(Default)]
+struct Listing {
+    files: BTreeSet<String>,
+    dirs: BTreeSet<String>,
+}
+
+impl Listing {
+    fn disk(root: &Path) -> Result<Self> {
+        let mut listing = Self::default();
+        for (path, is_dir) in vault_fs::walk(root, &[])? {
+            listing.insert(portable_path(&path), is_dir)?;
+        }
+        Ok(listing)
+    }
+
+    fn remote(remote: &dyn RemoteStorage) -> Result<Self> {
+        let mut listing = Self::default();
+        for entry in remote.list()? {
+            listing.insert(entry.path, entry.is_dir)?;
+        }
+        Ok(listing)
+    }
+
+    fn insert(&mut self, path: String, directory: bool) -> Result<()> {
+        validate_path(&path)?;
+        if ignored(&path) {
+            return Ok(());
+        }
+        if self.files.contains(&path) || self.dirs.contains(&path) {
+            return Err(Error::Invalid(format!("duplicate listing entry: {path}")));
+        }
+        if directory {
+            self.dirs.insert(path);
+        } else {
+            self.files.insert(path);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedVersion {
+    tag: String,
+    hash: String,
+}
+
+struct Engine<'a> {
+    vault: &'a Vault,
+    remote: &'a dyn RemoteStorage,
+    base: PathBuf,
+    journal: PathBuf,
+    index: Index,
+    report: SyncReport,
+    cached: BTreeMap<String, CachedVersion>,
+}
+
+#[derive(Clone, Copy)]
+struct Move<'a> {
+    to: &'a str,
+    local_moved: bool,
+}
+
+impl Engine<'_> {
+    fn run(&mut self) -> Result<()> {
+        let local = {
+            let _guard = self.vault.lock()?;
+            Listing::disk(self.vault.root())?
+        };
+        let remote = Listing::remote(self.remote)?;
+        let base = Listing::disk(&self.base)?;
+
+        let files: BTreeSet<_> = local
+            .files
+            .union(&remote.files)
+            .chain(base.files.iter())
+            .map(String::as_str)
+            .collect();
+        let dirs: BTreeSet<_> = local
+            .dirs
+            .union(&remote.dirs)
+            .chain(base.dirs.iter())
+            .map(String::as_str)
+            .collect();
+        for &path in &files {
+            if dirs.contains(path) {
+                return Err(Error::Invalid(format!(
+                    "file and directory share a path: {path}"
+                )));
+            }
+        }
+        if cfg!(any(windows, target_os = "macos")) {
+            let mut spellings = BTreeMap::new();
+            for &path in files.iter().chain(&dirs) {
+                if let Some(previous) = spellings.insert(path.to_lowercase(), path) {
+                    return Err(Error::Invalid(format!(
+                        "paths differ only by case: {previous}, {path}"
+                    )));
+                }
+            }
+        }
+        {
+            let _guard = self.vault.lock()?;
+            for entry in self.index.entries()? {
+                if !checked(self.vault.root(), &portable_path(&entry.path))?.is_file() {
+                    self.index.remove(entry.id)?;
+                }
+            }
+        }
+        for &path in &dirs {
+            if !base.dirs.contains(path)
+                && (local.dirs.contains(path) || remote.dirs.contains(path))
+            {
+                if !remote.dirs.contains(path) {
+                    self.remote.mkdir(path)?;
+                }
+                let _guard = self.vault.lock()?;
+                if !local.dirs.contains(path) {
+                    fs::create_dir_all(checked(self.vault.root(), path)?)?;
+                }
+                fs::create_dir_all(checked(&self.base, path)?)?;
+            }
+        }
+
+        self.inherit_move_bases(&local, &remote, &base)?;
+        let moves = find_moves(&local, &remote, &base);
+        let mut moved = BTreeSet::new();
+        for (&from, &movement) in &moves {
+            if self.try_move(from, movement)? {
+                moved.extend([from, movement.to]);
+            }
+        }
+
+        let mut files: Vec<_> = files.into_iter().collect();
+        files.sort_by_key(|&path| {
+            let removal = base.files.contains(path)
+                && (!local.files.contains(path) || !remote.files.contains(path));
+            (removal, trash_metadata(path), path)
+        });
+        for path in files {
+            if !moved.contains(path) {
+                self.reconcile(path, moves.get(path).copied())?;
+            }
+        }
+        if base
+            .dirs
+            .iter()
+            .any(|path| !local.dirs.contains(path) || !remote.dirs.contains(path))
+        {
+            self.remove_empty_dirs(&base)?;
+        }
+        Ok(())
+    }
+
+    fn inherit_move_bases(&self, local: &Listing, remote: &Listing, base: &Listing) -> Result<()> {
+        // Both sides may have moved a file independently, or a rename may have
+        // completed just before interruption. Carry the ancestor to its new path.
+        let mut removed = BTreeMap::new();
+        for old in &base.files {
+            if !local.files.contains(old) && !remote.files.contains(old) {
+                if let Some(key) = move_key(old) {
+                    removed
+                        .entry(key)
+                        .and_modify(|source| *source = None)
+                        .or_insert(Some(old.as_str()));
+                }
+            }
+        }
+        for path in local.files.intersection(&remote.files) {
+            if base.files.contains(path) {
+                continue;
+            }
+            let Some(old) = move_key(path).and_then(|key| removed.get(&key).copied().flatten())
+            else {
+                continue;
+            };
+            if let Some(bytes) = self.base_file(old)? {
+                vault_fs::atomic_write(&checked(&self.base, path)?, &bytes)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn try_move(&mut self, from: &str, movement: Move<'_>) -> Result<bool> {
+        let to = movement.to;
+        let source = checked(self.vault.root(), from)?;
+        let destination = checked(self.vault.root(), to)?;
+        let Some(base) = self.base_file(from)? else {
+            return Ok(false);
+        };
+        let remote = self.remote_file(from)?;
+        let new_remote = self.remote_file(to)?;
+        let guard = self.vault.lock()?;
+        let local = read_file(&source)?.map(|bytes| normalize_bytes(from, bytes));
+        let new_local = read_file(&destination)?.map(|bytes| normalize_bytes(to, bytes));
+        if movement.local_moved {
+            let Some(remote) = remote else {
+                return Ok(false);
+            };
+            if local.is_some()
+                || new_remote.is_some()
+                || new_local.as_deref() != Some(base.as_slice())
+                || remote.bytes != base
+            {
+                return Ok(false);
+            }
+            drop(guard);
+            self.remote.move_file(from, to, remote.etag.as_deref())?;
+            let _guard = self.vault.lock()?;
+            if read_file(&source)?.map(|bytes| normalize_bytes(from, bytes)) != local
+                || read_file(&destination)?.map(|bytes| normalize_bytes(to, bytes)) != new_local
+            {
+                return Err(Error::Changed(to.into()));
+            }
+            self.checkpoint(to, Some(&base))?;
+            self.checkpoint(from, None)?;
+        } else {
+            if remote.is_some()
+                || new_local.is_some()
+                || new_remote.as_ref().map(|file| file.bytes.as_slice()) != Some(base.as_slice())
+                || local.as_deref() != Some(base.as_slice())
+            {
+                return Ok(false);
+            }
+            fs::create_dir_all(destination.parent().expect("move destination"))?;
+            fs::rename(source, destination)?;
+            self.checkpoint(to, Some(&base))?;
+            self.checkpoint(from, None)?;
+        }
+        self.report.moved += 1;
+        Ok(true)
+    }
+
+    fn reconcile(&mut self, path: &str, movement: Option<Move<'_>>) -> Result<()> {
+        let file = checked(self.vault.root(), path)?;
+        let base = self.base_file(path)?;
+        let remote = self.remote_file(path)?;
+        let moved_destination = self.move_destination_exists(movement)?;
+        let guard = self.vault.lock()?;
+        let local = read_file(&file)?.map(|bytes| normalize_bytes(path, bytes));
+        let remote_bytes = remote.as_ref().map(|file| file.bytes.as_slice());
+        let local_bytes = local.as_deref();
+        if local_bytes == remote_bytes && (local_bytes.is_none() || base.is_some()) {
+            return self.checkpoint(path, local_bytes);
+        }
+        if base.is_some() && remote_bytes == base.as_deref() {
+            drop(guard);
+            self.write_remote(path, remote.as_ref(), local_bytes)?;
+            let _guard = self.vault.lock()?;
+            self.check_local(path, local_bytes)?;
+            return self.checkpoint(path, local_bytes);
+        }
+        if base.is_some() && local_bytes == base.as_deref() {
+            self.write_local(&file, remote_bytes)?;
+            return self.checkpoint(path, remote_bytes);
+        }
+
+        let (resolution, copy) = match (local_bytes, remote_bytes) {
+            // Journal initial transfers so a completed write can be distinguished
+            // from an independent creation if interrupted before checkpointing.
+            (Some(_), None) if base.is_none() => (Resolution::KeepLocal, None),
+            (None, Some(_)) if base.is_none() => (Resolution::KeepRemote, None),
+            (Some(local), Some(remote)) => {
+                let merged = base
+                    .as_deref()
+                    .filter(|_| !trash_metadata(path))
+                    .and_then(|base| {
+                        Some((
+                            as_text(path, base)?,
+                            as_text(path, local)?,
+                            as_text(path, remote)?,
+                        ))
+                    })
+                    .map(|(base, local, remote)| merge(base, local, remote));
+                if let Some(MergeResult::Clean(text)) = merged {
+                    (Resolution::Merge(text.into_bytes()), None)
+                } else {
+                    (
+                        Resolution::KeepLocal,
+                        Some(self.conflict_copy(path, path, remote)?),
+                    )
+                }
+            }
+            // Preserve edits racing a move or purge without recreating the old trash payload.
+            (Some(edited), None) | (None, Some(edited))
+                if first_component(path).eq_ignore_ascii_case(".trash") || moved_destination =>
+            {
+                let destination = movement.map_or(path, |movement| movement.to);
+                (
+                    Resolution::Delete,
+                    Some(self.conflict_copy(path, destination, edited)?),
+                )
+            }
+            // Deletion racing an edit keeps the edited version.
+            (Some(local), None) => {
+                drop(guard);
+                self.write_remote(path, None, Some(local))?;
+                let _guard = self.vault.lock()?;
+                self.check_local(path, Some(local))?;
+                return self.checkpoint(path, Some(local));
+            }
+            (None, Some(remote)) => {
+                self.write_local(&file, Some(remote))?;
+                return self.checkpoint(path, Some(remote));
+            }
+            (None, None) => unreachable!("matching absence handled above"),
+        };
+        let mut pending = Pending {
+            path: path.into(),
+            local: local_bytes.map(etag),
+            remote: remote_bytes.map(etag),
+            resolution,
+            copy,
+        };
+        pending.save(&self.journal)?;
+        drop(guard);
+        if !self.apply_pending(&mut pending)? {
+            return Err(Error::Changed(path.into()));
+        }
+        Ok(())
+    }
+
+    fn apply_pending(&mut self, pending: &mut Pending) -> Result<bool> {
+        let path = &pending.path;
+        let file = checked(self.vault.root(), path)?;
+        while let Some(copy) = &mut pending.copy {
+            if path == &copy.path {
+                return Err(Error::Invalid(format!(
+                    "conflict copy matches source: {path}"
+                )));
+            }
+            if self.stage_copy(copy)? {
+                self.report.conflicts.push(PathBuf::from(&copy.path));
+                break;
+            }
+            // A partially published copy can itself be edited before retry.
+            let previous = Path::new(&copy.path);
+            copy.path = new_copy_path(previous.parent().expect("relative copy path"), previous);
+            pending.save(&self.journal)?;
+        }
+
+        let remote = self.remote_file(path)?;
+        let guard = self.vault.lock()?;
+        let local = read_file(&file)?.map(|bytes| normalize_bytes(path, bytes));
+        let remote_bytes = remote.as_ref().map(|file| file.bytes.as_slice());
+        let output = match &pending.resolution {
+            Resolution::Merge(bytes) => Some(bytes.as_slice()),
+            Resolution::KeepLocal => local.as_deref(),
+            Resolution::KeepRemote => remote_bytes,
+            Resolution::Delete => None,
+        };
+        let local_changed = local.as_deref().map(etag) != pending.local;
+        let remote_changed = remote_bytes.map(etag) != pending.remote;
+        if (local_changed
+            && (matches!(&pending.resolution, Resolution::KeepLocal) || local.as_deref() != output))
+            || (remote_changed
+                && (matches!(&pending.resolution, Resolution::KeepRemote)
+                    || remote_bytes != output))
+        {
+            // Another edit superseded the saved inputs. Leave the old base for reclassification.
+            vault_fs::remove_file(&self.journal)?;
+            return Ok(false);
+        }
+        drop(guard);
+        if remote_bytes != output {
+            self.write_remote(path, remote.as_ref(), output)?;
+        }
+        let _guard = self.vault.lock()?;
+        self.check_local(path, local.as_deref())?;
+        if local.as_deref() != output {
+            self.write_local(&file, output)?;
+        }
+        self.checkpoint(path, output)?;
+        if matches!(&pending.resolution, Resolution::Merge(_)) {
+            self.report.merged += 1;
+        }
+        vault_fs::remove_file(&self.journal)?;
+        Ok(true)
+    }
+
+    fn stage_copy(&mut self, copy: &ConflictCopy) -> Result<bool> {
+        let destination = checked(self.vault.root(), &copy.path)?;
+        let bytes = copy.bytes.as_slice();
+        // Once checkpointed, ordinary reconciliation owns further edits to the copy.
+        if read_file(&checked(&self.base, &copy.path)?)?.as_deref() == Some(bytes) {
+            return Ok(true);
+        }
+        let remote = self.remote.get(&copy.path)?;
+        let guard = self.vault.lock()?;
+        let local = read_file(&destination)?;
+        if local.as_deref().is_some_and(|local| local != bytes)
+            || remote
+                .as_ref()
+                .is_some_and(|remote| remote.bytes.as_slice() != bytes)
+        {
+            return Ok(false);
+        }
+        drop(guard);
+        if remote.is_none() {
+            self.write_remote(&copy.path, None, Some(bytes))?;
+        }
+        let _guard = self.vault.lock()?;
+        if read_file(&destination)? != local {
+            return Ok(false);
+        }
+        if local.is_none() {
+            self.write_local(&destination, Some(bytes))?;
+        }
+        self.checkpoint(&copy.path, Some(bytes))?;
+        Ok(true)
+    }
+
+    fn move_destination_exists(&self, movement: Option<Move<'_>>) -> Result<bool> {
+        let Some(Move { to, .. }) = movement else {
+            return Ok(false);
+        };
+        let remote_exists = self.remote.get(to)?.is_some();
+        let _guard = self.vault.lock()?;
+        Ok(remote_exists && read_file(&checked(self.vault.root(), to)?)?.is_some())
+    }
+
+    fn conflict_copy(&self, path: &str, destination: &str, bytes: &[u8]) -> Result<ConflictCopy> {
+        let original = Path::new(path);
+        let mut parent = Path::new(destination).parent().expect("relative path");
+        if first_component(destination).eq_ignore_ascii_case(".trash") || trash_metadata(path) {
+            parent = Path::new("");
+        }
+        let copy_path = new_copy_path(parent, original);
+        let bytes = match as_text(path, bytes) {
+            Some(text) if is_markdown(original) && !attachment(path) => {
+                conflict_text(text, stem(original), SystemTime::now()).into_bytes()
+            }
+            _ => bytes.to_vec(),
+        };
+        validate_path(&copy_path)?;
+        Ok(ConflictCopy {
+            path: copy_path,
+            bytes,
+        })
+    }
+
+    fn remote_file(&mut self, path: &str) -> Result<Option<RemoteFile>> {
+        // A crash can leave the base and validator cache at different versions.
+        let cached = match (self.cached.get(path), self.base_file(path)?) {
+            (Some(version), Some(bytes)) if etag(&bytes) == version.hash => Some(RemoteFile {
+                bytes,
+                etag: Some(version.tag.clone()),
+            }),
+            _ => None,
+        };
+        let file = self.remote.get_cached(path, cached)?.map(|mut file| {
+            file.bytes = normalize_bytes(path, file.bytes);
+            file
+        });
+        self.cached.remove(path);
+        if let Some(file) = &file {
+            if let Some(tag) = &file.etag {
+                self.cached.insert(
+                    path.into(),
+                    CachedVersion {
+                        tag: tag.clone(),
+                        hash: etag(&file.bytes),
+                    },
+                );
+            }
+        }
+        Ok(file)
+    }
+
+    fn check_local(&self, path: &str, expected: Option<&[u8]>) -> Result<()> {
+        let current = read_file(&checked(self.vault.root(), path)?)?
+            .map(|bytes| normalize_bytes(path, bytes));
+        if current.as_deref() != expected {
+            return Err(Error::Changed(path.into()));
+        }
+        Ok(())
+    }
+
+    fn base_file(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        Ok(read_file(&checked(&self.base, path)?)?.map(|bytes| normalize_bytes(path, bytes)))
+    }
+
+    fn write_remote(
+        &mut self,
+        path: &str,
+        previous: Option<&RemoteFile>,
+        bytes: Option<&[u8]>,
+    ) -> Result<()> {
+        match (previous, bytes) {
+            (Some(previous), Some(bytes)) => {
+                self.remote.put(path, bytes, previous.etag.as_deref())?;
+                self.report.uploaded += 1;
+            }
+            (None, Some(bytes)) => {
+                self.remote.create(path, bytes)?;
+                self.report.uploaded += 1;
+            }
+            (Some(previous), None) => {
+                self.remote.delete(path, previous.etag.as_deref())?;
+                self.report.deleted_remote += 1;
+            }
+            (None, None) => {}
+        }
+        Ok(())
+    }
+
+    fn write_local(&mut self, path: &Path, bytes: Option<&[u8]>) -> Result<()> {
+        if let Some(bytes) = bytes {
+            vault_fs::atomic_write(path, bytes)?;
+            self.report.downloaded += 1;
+        } else {
+            vault_fs::remove_file(path)?;
+            self.report.deleted_local += 1;
+        }
+        Ok(())
+    }
+
+    fn checkpoint(&mut self, path: &str, bytes: Option<&[u8]>) -> Result<()> {
+        let base = checked(&self.base, path)?;
+        if let Some(bytes) = bytes {
+            if read_file(&base)?.as_deref() != Some(bytes) {
+                vault_fs::atomic_write(&base, bytes)?;
+            }
+        } else {
+            vault_fs::remove_file(&base)?;
+            self.cached.remove(path);
+        }
+        let relative = Path::new(path);
+        if !is_markdown(relative)
+            || ["assets", ".trash"]
+                .iter()
+                .any(|name| first_component(path).eq_ignore_ascii_case(name))
+        {
+            return Ok(());
+        }
+        if let Some(bytes) = bytes.filter(|bytes| str::from_utf8(bytes).is_ok()) {
+            let note = self.vault.read_path(relative)?;
+            let state = if note.text.as_bytes() == bytes {
+                SyncState::Synced
+            } else {
+                SyncState::Modified
+            };
+            let entry = Entry::from_note(&note, state);
+            if self.index.get(entry.id)?.as_ref() != Some(&entry) {
+                self.index.upsert(&entry)?;
+            }
+        } else {
+            let id = note_id(relative);
+            if self
+                .index
+                .get(id)?
+                .is_some_and(|entry| entry.path.as_path() == relative)
+            {
+                self.index.remove(id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_empty_dirs(&self, old_base: &Listing) -> Result<()> {
+        let remote = Listing::remote(self.remote)?;
+        let local = {
+            let _guard = self.vault.lock()?;
+            Listing::disk(self.vault.root())?
+        };
+        let mut local_dirs = local.dirs;
+        let mut remote_dirs = remote.dirs;
+        for path in old_base.dirs.iter().rev() {
+            if path.eq_ignore_ascii_case(".trash") || path.eq_ignore_ascii_case("assets") {
+                continue;
+            }
+            let prefix = format!("{path}/");
+            let local_exists = local_dirs.contains(path);
+            let remote_exists = remote_dirs.contains(path);
+            if local_exists && !remote_exists && !has_child(&local.files, &local_dirs, &prefix) {
+                let _guard = self.vault.lock()?;
+                match fs::remove_dir(checked(self.vault.root(), path)?) {
+                    Ok(()) => {
+                        local_dirs.remove(path);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                    Err(error) => return Err(error.into()),
+                }
+            } else if remote_exists
+                && !local_exists
+                && !has_child(&remote.files, &remote_dirs, &prefix)
+            {
+                match self.remote.remove_empty_dir(path) {
+                    Ok(()) => {
+                        remote_dirs.remove(path);
+                    }
+                    Err(Error::Io(error)) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            if !local_dirs.contains(path) && !remote_dirs.contains(path) {
+                match fs::remove_dir(checked(&self.base, path)?) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn has_child(files: &BTreeSet<String>, dirs: &BTreeSet<String>, prefix: &str) -> bool {
+    files
+        .range(prefix.to_owned()..)
+        .next()
+        .is_some_and(|path| path.starts_with(prefix))
+        || dirs
+            .range(prefix.to_owned()..)
+            .next()
+            .is_some_and(|path| path.starts_with(prefix))
+}
+
+fn checked(root: &Path, path: &str) -> Result<PathBuf> {
+    validate_path(path)?;
+    if ignored(path) {
+        return Err(Error::Invalid(format!("ignored sync path: {path}")));
+    }
+    Ok(vault_fs::checked_path(root, Path::new(path))?)
+}
+
+fn state_path(vault: &Vault, name: &str) -> Result<PathBuf> {
+    Ok(vault_fs::checked_path(
+        vault.root(),
+        &Path::new(".notepad").join(name),
+    )?)
+}
+
+fn new_copy_path(parent: &Path, original: &Path) -> String {
+    let mut path = parent.join(NoteId::generate().to_string());
+    if let Some(extension) = original.extension() {
+        path.set_extension(extension);
+    }
+    portable_path(&path)
+}
+
+fn first_component(path: &str) -> &str {
+    path.split('/').next().unwrap_or_default()
+}
+
+fn trash_metadata(path: &str) -> bool {
+    first_component(path).eq_ignore_ascii_case(".trash")
+        && (path.ends_with(".meta") || path.ends_with(".purged"))
+}
+
+fn attachment(path: &str) -> bool {
+    first_component(path).eq_ignore_ascii_case("assets")
+        || path.starts_with(".trash/assets/")
+        || path.starts_with(".trash/images/")
+}
+
+fn as_text<'a>(path: &str, bytes: &'a [u8]) -> Option<&'a str> {
+    let opaque = Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            [
+                "apng", "avif", "bin", "bmp", "gif", "heic", "heif", "ico", "jpeg", "jpg", "jxl",
+                "pdf", "png", "svgz", "tif", "tiff", "webp",
+            ]
+            .iter()
+            .any(|format| ext.eq_ignore_ascii_case(format))
+        });
+    if opaque {
+        return None;
+    }
+    let text = str::from_utf8(bytes).ok()?;
+    (!text
+        .chars()
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')))
+    .then_some(text)
+}
+
+fn normalize_bytes(path: &str, bytes: Vec<u8>) -> Vec<u8> {
+    match as_text(path, &bytes) {
+        Some(text) if text.contains('\r') || text.starts_with('\u{feff}') => {
+            normalize(text).into_bytes()
+        }
+        _ => bytes,
+    }
+}
+
+fn move_key(path: &str) -> Option<(NoteId, String)> {
+    let path = Path::new(path);
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let id = if is_markdown(path) {
+        note_id(path)
+    } else {
+        canonical_id(stem(path))?
+    };
+    Some((id, extension))
+}
+
+fn find_moves<'a>(
+    local: &'a Listing,
+    remote: &'a Listing,
+    base: &'a Listing,
+) -> BTreeMap<&'a str, Move<'a>> {
+    let mut moves = BTreeMap::new();
+    for (moved, stayed, local_moved) in [(local, remote, true), (remote, local, false)] {
+        let mut destinations = BTreeMap::new();
+        for path in &moved.files {
+            if !base.files.contains(path) || stayed.files.contains(path) {
+                if let Some(key) = move_key(path) {
+                    destinations
+                        .entry(key)
+                        .and_modify(|destination| *destination = None)
+                        .or_insert(Some(path.as_str()));
+                }
+            }
+        }
+        for path in base.files.difference(&moved.files) {
+            if stayed.files.contains(path) {
+                if let Some(to) =
+                    move_key(path).and_then(|key| destinations.get(&key).copied().flatten())
+                {
+                    moves.insert(path.as_str(), Move { to, local_moved });
+                }
+            }
+        }
+    }
+    moves
+}

@@ -1,0 +1,185 @@
+import SwiftUI
+
+struct TabbedEditorArea: View {
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !appState.tabs.isEmpty {
+                TabBarView()
+                Divider()
+            }
+
+            if let selectedTab = appState.selectedTab {
+                switch selectedTab.mode {
+                case .edit:
+                    if let controller = appState.editorController(for: selectedTab.noteID) {
+                        EditorTabContentView(tab: selectedTab, controller: controller)
+                            .id(selectedTab.id)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ProgressView("載入中…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                case .preview:
+                    if let controller = appState.editorController(for: selectedTab.noteID),
+                       let vaultPath = appState.vaultPath
+                    {
+                        PreviewTabContentView(
+                            tab: selectedTab,
+                            controller: controller,
+                            vaultPath: vaultPath
+                        )
+                        .id(selectedTab.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ProgressView("載入中…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            } else {
+                ContentUnavailableView {
+                    Label("沒有開啟的筆記", systemImage: "doc.text")
+                } description: {
+                    Text("從左側列表選擇筆記，或按下 ⌘N 建立新筆記。")
+                } actions: {
+                    Button("新增筆記") {
+                        appState.createNote()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            Divider()
+
+            if let selectedTab = appState.selectedTab,
+               let controller = appState.editorController(for: selectedTab.noteID)
+            {
+                TabStatusBarView(
+                    controller: controller,
+                    showSelection: selectedTab.mode == .edit,
+                    openNote: { appState.openNote(id: $0) }
+                )
+            } else {
+                StatusBarView(
+                    words: nil,
+                    selectionWords: nil,
+                    lastSaved: nil,
+                    openNote: { appState.openNote(id: $0) }
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: colorScheme, initial: true) { _, newScheme in
+            appState.updateAppearance(isDark: newScheme == .dark)
+        }
+    }
+}
+
+private struct EditorTabContentView: View {
+    @EnvironmentObject private var appState: AppState
+
+    let tab: NoteTab
+    @ObservedObject var controller: EditorController
+
+    var body: some View {
+        VStack(spacing: 0) {
+            FormatToolbar(controller: controller) {
+                appState.updateTabMode(id: tab.id, mode: .preview)
+            }
+            Divider()
+
+            ZStack {
+                MarkdownEditorView(
+                    controller: controller,
+                    initialScrollPosition: tab.scrollPosition,
+                    onScrollPositionChange: { scrollY in
+                        Task { @MainActor in
+                            appState.updateTabScrollPosition(id: tab.id, scrollPosition: scrollY)
+                        }
+                    },
+                    onAppearanceChange: { isDark in
+                        Task { @MainActor in
+                            appState.updateAppearance(isDark: isDark)
+                        }
+                    }
+                )
+
+                if controller.isLoading && !controller.isLoaded {
+                    ProgressView("載入中…")
+                        .padding(16)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+private struct PreviewTabContentView: View {
+    @EnvironmentObject private var appState: AppState
+
+    let tab: NoteTab
+    @ObservedObject var controller: EditorController
+    let vaultPath: String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PreviewToolbar {
+                appState.updateTabMode(id: tab.id, mode: .edit)
+            }
+            Divider()
+
+            ZStack {
+                if controller.isLoaded {
+                    PreviewView(
+                        tabID: tab.id,
+                        noteTitle: tab.title,
+                        markdown: controller.text,
+                        themeID: appState.themeID,
+                        vaultPath: vaultPath,
+                        initialScrollPosition: tab.scrollPosition,
+                        appState: appState,
+                        onScrollPositionChange: { scrollY in
+                            Task { @MainActor in
+                                appState.updateTabScrollPosition(id: tab.id, scrollPosition: scrollY)
+                            }
+                        },
+                        onAppearanceChange: { isDark in
+                            Task { @MainActor in
+                                appState.updateAppearance(isDark: isDark)
+                            }
+                        }
+                    )
+                } else {
+                    ProgressView("載入中…")
+                        .padding(16)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onAppear {
+            if !controller.isLoaded {
+                controller.loadIfNeeded()
+            }
+        }
+    }
+}
+
+private struct TabStatusBarView: View {
+    @ObservedObject var controller: EditorController
+    let showSelection: Bool
+    let openNote: (String) -> Void
+
+    var body: some View {
+        StatusBarView(
+            words: controller.isLoaded ? controller.documentStats.total : nil,
+            selectionWords: showSelection ? controller.selectionStats?.total : nil,
+            lastSaved: controller.lastSaved,
+            openNote: openNote
+        )
+    }
+}

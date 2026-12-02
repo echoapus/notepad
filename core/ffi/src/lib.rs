@@ -1,0 +1,83 @@
+uniffi::setup_scaffolding!();
+
+mod editor;
+mod notes;
+mod preview;
+mod sync;
+#[cfg(test)]
+mod tests;
+mod watch;
+
+pub use editor::*;
+pub use notes::*;
+pub use preview::*;
+pub use sync::*;
+pub use watch::VaultListener;
+
+#[derive(uniffi::Error, thiserror::Error, Debug)]
+pub enum CoreError {
+    #[error("{message}")]
+    NotFound { message: String },
+    #[error("{message}")]
+    InvalidInput { message: String },
+    #[error("{message}")]
+    Io { message: String },
+    #[error("{message}")]
+    Sync { message: String },
+    #[error("{message}")]
+    Auth { message: String },
+    #[error("{message}")]
+    Unsupported { message: String },
+}
+
+impl From<std::io::Error> for CoreError {
+    fn from(error: std::io::Error) -> Self {
+        use std::io::ErrorKind;
+
+        let message = error.to_string();
+        match error.kind() {
+            ErrorKind::NotFound => Self::NotFound { message },
+            ErrorKind::InvalidInput
+            | ErrorKind::AlreadyExists
+            | ErrorKind::NotADirectory
+            | ErrorKind::DirectoryNotEmpty => Self::InvalidInput { message },
+            ErrorKind::Unsupported => Self::Unsupported { message },
+            _ => Self::Io { message },
+        }
+    }
+}
+
+impl From<notepad_vault::Error> for CoreError {
+    fn from(error: notepad_vault::Error) -> Self {
+        use notepad_vault::Error;
+
+        let message = error.to_string();
+        match error {
+            Error::Io(error) => error.into(),
+            Error::Missing(_) => Self::NotFound { message },
+            Error::InvalidPath(_) | Error::Exists(_) => Self::InvalidInput { message },
+            Error::Utf8(_) | Error::Watch(_) | Error::InvalidTrash(_) => Self::Io { message },
+        }
+    }
+}
+
+impl From<notepad_index::Error> for CoreError {
+    fn from(error: notepad_index::Error) -> Self {
+        use notepad_index::Error;
+
+        match error {
+            Error::Vault(error) => error.into(),
+            Error::Io(error) => error.into(),
+            Error::Sql(error) => Self::Io {
+                message: error.to_string(),
+            },
+            Error::UnsupportedSchema(_) => Self::Unsupported {
+                message: error.to_string(),
+            },
+        }
+    }
+}
+
+fn count_u32(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}

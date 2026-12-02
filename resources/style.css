@@ -1,0 +1,548 @@
+/* 預覽頁共用樣式表（對應 notepad-theme 輸出的 CSS 變數與 notepad-markdown 輸出結構） */
+
+/* 預設淺色主題變數（與 resources/themes/default-light.toml 一致；使用 :where 保持 0 權重，確保 #theme-vars 的 :root 規則必定覆寫） */
+:where(:root) {
+  --accent: #0969da;
+  --bg: #ffffff;
+  --blockquote-bg: #f6f8fa;
+  --blockquote-border: #d0d7de;
+  --blockquote-fg: #57606a;
+  --border: #d0d7de;
+  --code-bg: #f6f8fa;
+  --code-border: #d0d7de;
+  --code-fg: #1f2328;
+  --code-header-bg: #eaeef2;
+  --code-label: #57606a;
+  --fg: #1f2328;
+  --heading: #1f2328;
+  --inline-code-bg: #eff1f3;
+  --inline-code-fg: #1f2328;
+  --link: #0969da;
+  --link-hover: #0550ae;
+  --mermaid-bg: #f6f8fa;
+  --muted: #656d76;
+  --table-border: #d0d7de;
+  --table-header-bg: #f6f8fa;
+  --table-stripe-bg: #f6f8fa;
+}
+
+/* 預設深色主題變數（與 resources/themes/default-dark.toml 一致；同樣保持 0 權重） */
+:where(:root[data-theme="dark"]) {
+  --accent: #58a6ff;
+  --bg: #0d1117;
+  --blockquote-bg: #161b22;
+  --blockquote-border: #30363d;
+  --blockquote-fg: #8b949e;
+  --border: #30363d;
+  --code-bg: #161b22;
+  --code-border: #30363d;
+  --code-fg: #e6edf3;
+  --code-header-bg: #21262d;
+  --code-label: #8b949e;
+  --fg: #e6edf3;
+  --heading: #f0f6fc;
+  --inline-code-bg: #21262d;
+  --inline-code-fg: #e6edf3;
+  --link: #58a6ff;
+  --link-hover: #79c0ff;
+  --mermaid-bg: #161b22;
+  --muted: #8b949e;
+  --table-border: #30363d;
+  --table-header-bg: #161b22;
+  --table-stripe-bg: #161b22;
+}
+
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC",
+    "Microsoft JhengHei", "Segoe UI", "Hiragino Sans", "Helvetica Neue", Arial,
+    sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Cascadia Code",
+    "JetBrains Mono", Menlo, Consolas, "Noto Sans Mono CJK TC", monospace;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.75;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 內文區限制約 40 個中文字／80 個英文字寬並置中 */
+main#content {
+  max-width: 80ch;
+  margin: 0 auto;
+  padding: 2rem 1.5rem 4rem;
+  overflow-wrap: break-word;
+}
+
+main#content > :first-child {
+  margin-top: 0;
+}
+
+main#content > :last-child {
+  margin-bottom: 0;
+}
+
+/* 標題 */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  color: var(--heading);
+  font-weight: 600;
+  line-height: 1.35;
+  margin-top: 1.6em;
+  margin-bottom: 0.6em;
+}
+
+h1 {
+  font-size: 1.875em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border);
+}
+
+h2 {
+  font-size: 1.5em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--border);
+}
+
+h3 {
+  font-size: 1.25em;
+}
+
+h4 {
+  font-size: 1.1em;
+}
+
+h5 {
+  font-size: 1em;
+}
+
+h6 {
+  font-size: 0.925em;
+  color: var(--muted);
+}
+
+/* 段落與文字樣式 */
+p {
+  margin: 0 0 1em;
+}
+
+a {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+a:hover,
+a:focus-visible {
+  color: var(--link-hover);
+}
+
+a:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+strong {
+  font-weight: 600;
+}
+
+del {
+  color: var(--muted);
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 2em 0;
+}
+
+/* 清單與待辦核取方塊 */
+ul,
+ol {
+  margin: 0 0 1em;
+  padding-left: 1.75em;
+}
+
+li {
+  margin: 0.25em 0;
+}
+
+li > ul,
+li > ol {
+  margin-top: 0.25em;
+  margin-bottom: 0.25em;
+}
+
+li > p {
+  margin-bottom: 0.4em;
+}
+
+li > p:last-child {
+  margin-bottom: 0;
+}
+
+li:has(> input[type="checkbox"]) {
+  list-style: none;
+  margin-left: -1.35em;
+}
+
+input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 1em;
+  height: 1em;
+  margin: 0 0.45em 0 0;
+  vertical-align: -0.12em;
+}
+
+/* 引用 */
+blockquote {
+  margin: 1.25em 0;
+  padding: 0.65em 1.1em;
+  border-left: 4px solid var(--blockquote-border);
+  border-radius: 0 6px 6px 0;
+  background-color: var(--blockquote-bg);
+  color: var(--blockquote-fg);
+}
+
+blockquote > :first-child {
+  margin-top: 0;
+}
+
+blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* 表格 */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.25em 0;
+  font-size: 0.95em;
+}
+
+th,
+td {
+  border: 1px solid var(--table-border);
+  padding: 0.5em 0.75em;
+  text-align: left;
+  vertical-align: top;
+}
+
+thead th {
+  background-color: var(--table-header-bg);
+  color: var(--heading);
+  font-weight: 600;
+}
+
+tbody tr:nth-child(even) {
+  background-color: var(--table-stripe-bg);
+}
+
+/* 圖片 */
+img {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+  border-radius: 4px;
+}
+
+p > img:only-child {
+  display: block;
+  margin: 0 auto;
+}
+
+/* 行內程式碼 */
+:not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  color: var(--inline-code-fg);
+  background-color: var(--inline-code-bg);
+  padding: 0.15em 0.4em;
+  border-radius: 4px;
+}
+
+/* Code box（對應 notepad-markdown 輸出的 .codebox 結構） */
+.codebox {
+  margin: 1.25em 0;
+  border: 1px solid var(--code-border);
+  border-radius: 8px;
+  background-color: var(--code-bg);
+  overflow: hidden;
+}
+
+.codebox-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 2.15rem;
+  padding: 0.35rem 0.75rem;
+  background-color: var(--code-header-bg);
+  border-bottom: 1px solid var(--code-border);
+}
+
+.codebox-lang {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--code-label);
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.codebox-copy {
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--code-border);
+  border-radius: 5px;
+  color: var(--code-label);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  line-height: 1.2;
+  padding: 0.22rem 0.6rem;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s ease, color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.codebox-copy:hover {
+  color: var(--fg);
+  background-color: var(--code-bg);
+  border-color: var(--accent);
+}
+
+.codebox-copy.is-copied {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.codebox pre {
+  margin: 0;
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+  background: transparent;
+  color: var(--code-fg);
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  line-height: 1.6;
+  tab-size: 4;
+}
+
+.codebox pre code {
+  display: block;
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  white-space: pre;
+}
+
+/* Mermaid 圖表區塊 */
+pre.mermaid {
+  margin: 1.5em auto;
+  padding: 1.25rem;
+  background-color: var(--mermaid-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  overflow-x: auto;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  color: var(--fg);
+}
+
+pre.mermaid svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+}
+
+/* Mermaid 佔位提示（未打包 mermaid.min.js 時） */
+.mermaid-notice {
+  margin: 1.5em auto;
+  padding: 1rem 1.25rem;
+  background-color: var(--mermaid-bg);
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 0.9rem;
+}
+
+/* Mermaid 單區塊渲染錯誤提示（不中斷整頁） */
+.mermaid-error {
+  margin: 1.5em auto;
+  padding: 0.9rem 1.1rem;
+  background-color: var(--mermaid-bg);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 6px;
+  text-align: left;
+}
+
+.mermaid-error-title {
+  font-weight: 600;
+  color: var(--heading);
+  margin-bottom: 0.35rem;
+}
+
+.mermaid-error-message {
+  margin: 0 0 0.6rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+  white-space: pre-wrap;
+}
+
+.mermaid-error-source {
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  background-color: var(--code-bg);
+  border: 1px solid var(--code-border);
+  border-radius: 4px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--code-fg);
+}
+
+/* 註腳（pulldown-cmark ENABLE_FOOTNOTES） */
+.footnote-reference a {
+  text-decoration: none;
+  padding: 0 0.15em;
+}
+
+.footnote-definition {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin: 0.6em 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.footnote-definition-label {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+.footnote-definition > p {
+  margin: 0;
+}
+
+/* 列印／匯出 PDF 樣式：白底黑字、隱藏複製按鈕、長程式碼換行、避免區塊跨頁切斷 */
+@media print {
+  html:root {
+    --accent: #000000;
+    --bg: #ffffff;
+    --blockquote-bg: #ffffff;
+    --blockquote-border: #666666;
+    --blockquote-fg: #222222;
+    --border: #999999;
+    --code-bg: #ffffff;
+    --code-border: #999999;
+    --code-fg: #000000;
+    --code-header-bg: #f5f5f5;
+    --code-label: #333333;
+    --fg: #000000;
+    --heading: #000000;
+    --inline-code-bg: #f2f2f2;
+    --inline-code-fg: #000000;
+    --link: #000000;
+    --link-hover: #000000;
+    --mermaid-bg: #ffffff;
+    --muted: #333333;
+    --table-border: #999999;
+    --table-header-bg: #f2f2f2;
+    --table-stripe-bg: #ffffff;
+    color-scheme: light;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 11pt;
+  }
+
+  main#content {
+    max-width: none;
+    padding: 0;
+  }
+
+  a {
+    color: #000000 !important;
+    text-decoration: underline;
+  }
+
+  .codebox-copy {
+    display: none !important;
+  }
+
+  .codebox pre,
+  .codebox pre code {
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    overflow-x: visible !important;
+  }
+
+  /* 深色主題下 syntect 產出的淺色行內 span 在列印時改為純黑 */
+  .codebox pre,
+  .codebox pre code,
+  .codebox pre code span {
+    color: #000000 !important;
+    background: transparent !important;
+  }
+
+  .codebox,
+  pre.mermaid,
+  .mermaid-notice,
+  .mermaid-error,
+  blockquote,
+  img,
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+}

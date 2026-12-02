@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "cli", "ffi"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+
+# 降低編譯記憶體用量（小機器）
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

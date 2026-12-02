@@ -1,0 +1,141 @@
+<ContentDialog
+    x:Class="Notepad.Views.TrashDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="垃圾桶"
+    CloseButtonText="關閉"
+    DefaultButton="Close"
+    Opened="TrashDialog_Opened"
+    Closed="TrashDialog_Closed">
+    <Grid MinWidth="460" MaxWidth="540" RowDefinitions="Auto,*,Auto,Auto" RowSpacing="10">
+        <!-- 頂部數量提示 -->
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*" ColumnSpacing="8">
+            <FontIcon Glyph="&#xE74D;"
+                      FontSize="14"
+                      Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                      VerticalAlignment="Center" />
+            <TextBlock x:Name="CountText"
+                       Grid.Column="1"
+                       FontSize="12"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       VerticalAlignment="Center" />
+        </Grid>
+
+        <!-- 內容區：載入中 / 空狀態 / 項目清單 -->
+        <Grid Grid.Row="1" MinHeight="220" MaxHeight="320">
+            <StackPanel x:Name="LoadingPanel"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Spacing="10"
+                        Visibility="Collapsed">
+                <ProgressRing IsActive="True" Width="28" Height="28" />
+                <TextBlock Text="正在載入垃圾桶…"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+
+            <StackPanel x:Name="EmptyPanel"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Spacing="8"
+                        Padding="16"
+                        Visibility="Collapsed">
+                <FontIcon Glyph="&#xE74D;"
+                          FontSize="32"
+                          Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <TextBlock Text="垃圾桶是空的"
+                           FontWeight="SemiBold"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           HorizontalAlignment="Center" />
+                <TextBlock Text="已刪除的筆記會保留於 .trash/ 並同步，超過 30 天將自動清空。"
+                           FontSize="12"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           TextAlignment="Center"
+                           TextWrapping="Wrap"
+                           MaxWidth="340" />
+            </StackPanel>
+
+            <ScrollViewer x:Name="ListScrollViewer"
+                          VerticalScrollBarVisibility="Auto"
+                          Visibility="Collapsed">
+                <StackPanel x:Name="EntriesPanel" Spacing="8" Padding="0,0,8,0" />
+            </ScrollViewer>
+        </Grid>
+
+        <!-- 錯誤或狀態訊息列 -->
+        <Grid Grid.Row="2">
+            <Border x:Name="ErrorBanner"
+                    Visibility="Collapsed"
+                    Background="{ThemeResource SystemFillColorCautionBackgroundBrush}"
+                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="10,6">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                    <FontIcon Glyph="&#xE7BA;"
+                              FontSize="14"
+                              Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                              VerticalAlignment="Center" />
+                    <TextBlock x:Name="ErrorText"
+                               Grid.Column="1"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               VerticalAlignment="Center" />
+                    <Button x:Name="RetryButton"
+                            Grid.Column="2"
+                            Content="重試"
+                            Click="RetryButton_Click" />
+                </Grid>
+            </Border>
+
+            <TextBlock x:Name="StatusText"
+                       FontSize="12"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       TextWrapping="Wrap"
+                       Visibility="Collapsed" />
+        </Grid>
+
+        <!-- 底部資訊與全部永久刪除 -->
+        <Grid Grid.Row="3" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <TextBlock Text="超過 30 天的項目會於啟動時自動清空"
+                       FontSize="12"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       VerticalAlignment="Center"
+                       TextWrapping="Wrap" />
+
+            <ProgressRing x:Name="EmptyingRing"
+                          Grid.Column="1"
+                          Width="18"
+                          Height="18"
+                          IsActive="False"
+                          Visibility="Collapsed"
+                          VerticalAlignment="Center" />
+
+            <Button x:Name="EmptyAllButton"
+                    Grid.Column="2"
+                    Content="全部永久刪除"
+                    IsEnabled="False">
+                <Button.Flyout>
+                    <Flyout x:Name="ConfirmEmptyFlyout" Placement="Top">
+                        <StackPanel Width="300" Spacing="10">
+                            <TextBlock Text="永久刪除垃圾桶內的所有項目？"
+                                       FontWeight="SemiBold"
+                                       TextWrapping="Wrap" />
+                            <TextBlock Text="這項操作無法復原，也會同步到其他裝置。"
+                                       FontSize="12"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal"
+                                        HorizontalAlignment="Right"
+                                        Spacing="8">
+                                <Button Content="取消" Click="CancelEmptyButton_Click" />
+                                <Button Content="全部永久刪除"
+                                        Style="{ThemeResource AccentButtonStyle}"
+                                        Click="ConfirmEmptyButton_Click" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
+        </Grid>
+    </Grid>
+</ContentDialog>

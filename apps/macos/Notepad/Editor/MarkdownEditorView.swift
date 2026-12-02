@@ -1,0 +1,760 @@
+import AppKit
+import SwiftUI
+
+/// TextKit 2 專用的純文字 Markdown `NSTextView` 子類別，負責透過 `CodeBoxRenderer` 繪製程式碼方框與右上角語言標籤、
+/// 處理 code box 與清單／引用鍵盤行為、圖片貼上與拖放、行寬置中縮排以及語言標籤點擊彈出選單
+final class MarkdownNSTextView: NSTextView {
+    static let defaultHorizontalInset: CGFloat = 24
+    static let defaultVerticalInset: CGFloat = 20
+    static let minimumReadableLineWidth: CGFloat = 480
+    static let targetCJKCharactersPerLine: CGFloat = 40
+
+    var codeBoxes: [CodeBoxRange] = []
+    var isCodeBoxesUpToDate: Bool = false
+    var editorBackgroundColor: NSColor = .textBackgroundColor
+    var badgeForegroundColor: NSColor = .textColor
+    var hoveredCodeBoxIndex: Int?
+    var onEffectiveAppearanceChanged: ((Bool) -> Void)?
+    var onSelectCodeBoxLanguage: ((CodeBoxRange, String) -> Void)?
+    var onImportImageFiles: (([URL], Int?) -> Void)?
+    var onImportImageData: ((Data, Int?) -> Void)?
+
+    private(set) var limitLineWidth: Bool = true
+    private(set) var lineWidthReferenceFont: NSFont = NSFont.systemFont(ofSize: 14)
+
+    private var cachedCodeBoxLayouts: [CodeBoxVisualLayout] = []
+    private var cachedLayoutsVisibleRect: NSRect = .zero
+    private var badgeTrackingArea: NSTrackingArea?
+    private var languagePopover: NSPopover?
+    private var isUpdatingLineWidthInset: Bool = false
+    private var imageDropInsertionIndex: Int?
+    private var isHandlingImageDrop: Bool = false
+
+    func updateCodeBoxes(_ boxes: [CodeBoxRange], isUpToDate: Bool = true) {
+        codeBoxes = boxes
+        isCodeBoxesUpToDate = isUpToDate
+        cachedCodeBoxLayouts = []
+        cachedLayoutsVisibleRect = .zero
+        if let hovered = hoveredCodeBoxIndex, hovered >= boxes.count {
+            hoveredCodeBoxIndex = nil
+        }
+        needsDisplay = true
+    }
+
+    func dismissLanguagePopover() {
+        if let popover = languagePopover {
+            if popover.isShown {
+                popover.performClose(nil)
+            }
+            languagePopover = nil
+        }
+    }
+
+    /// 透過 AppKit 復原安全路徑（shouldChangeText / replaceCharacters / didChangeText）套用單次文字修改
+    @discardableResult
+    func applyUndoSafeEdit(
+        in replaceRange: NSRange,
+        replacement: String,
+        newSelection: NSRange
+    ) -> Bool {
+        guard isEditable else { return false }
+        let currentLength = (string as NSString).length
+        let safeLoc = max(0, min(replaceRange.location, currentLength))
+        let safeLen = max(0, min(replaceRange.length, currentLength - safeLoc))
+        let safeRange = NSRange(location: safeLoc, length: safeLen)
+
+        guard shouldChangeText(in: safeRange, replacementString: replacement) else {
+            return false
+        }
+        replaceCharacters(in: safeRange, with: replacement)
+        didChangeText()
+
+        let updatedLength = (string as NSString).length
+        let selLoc = max(0, min(newSelection.location, updatedLength))
+        let selLen = max(0, min(newSelection.length, updatedLength - selLoc))
+        let clampedSelection = NSRange(location: selLoc, length: selLen)
+        setSelectedRange(clampedSelection)
+        scrollRangeToVisible(clampedSelection)
+        return true
+    }
+
+    /// 依目前可用寬度、行寬限制開關與基準字型計算水平 `textContainerInset`
+    static func horizontalTextContainerInset(
+        availableWidth: CGFloat,
+        limitLineWidth: Bool,
+        font: NSFont,
+        lineFragmentPadding: CGFloat
+    ) -> CGFloat {
+        guard limitLineWidth, availableWidth > defaultHorizontalInset * 2 else {
+            return defaultHorizontalInset
+        }
+        let cjkCharWidth = ("中" as NSString).size(withAttributes: [.font: font]).width
+        let readableWidth = max(minimumReadableLineWidth, ceil(cjkCharWidth * targetCJKCharactersPerLine))
+        let targetContainerWidth = readableWidth + lineFragmentPadding * 2
+        let centeredInset = floor((availableWidth - targetContainerWidth) / 2)
+        return max(defaultHorizontalInset, centeredInset)
+    }
+
+    func updateLineWidthConfiguration(limitLineWidth: Bool, referenceFont: NSFont) {
+        self.limitLineWidth = limitLineWidth
+        self.lineWidthReferenceFont = referenceFont
+        updateLineWidthInsetIfNeeded(availableWidth: currentAvailableWidthForInset)
+    }
+
+    func updateLineWidthInsetIfNeeded(availableWidth: CGFloat) {
+        guard !isUpdatingLineWidthInset else { return }
+        isUpdatingLineWidthInset = true
+        defer { isUpdatingLineWidthInset = false }
+
+        let linePadding = textContainer?.lineFragmentPadding ?? 5
+        let targetHorizontalInset = Self.horizontalTextContainerInset(
+            availableWidth: availableWidth,
+            limitLineWidth: limitLineWidth,
+            font: lineWidthReferenceFont,
+            lineFragmentPadding: linePadding
+        )
+        let targetInset = NSSize(width: targetHorizontalInset, height: Self.defaultVerticalInset)
+        let insetChanged = abs(textContainerInset.width - targetInset.width) >= 0.5
+            || abs(textContainerInset.height - targetInset.height) >= 0.5
+
+        if insetChanged {
+            textContainerInset = targetInset
+        }
+
+        var containerWidthChanged = false
+        let effectiveWidth = bounds.width > 0 ? bounds.width : availableWidth
+        if effectiveWidth > targetInset.width * 2, let textContainer {
+            let targetContainerWidth = max(1, effectiveWidth - targetInset.width * 2)
+            if abs(textContainer.containerSize.width - targetContainerWidth) >= 0.5 {
+                textContainer.containerSize = NSSize(
+                    width: targetContainerWidth,
+                    height: CGFloat.greatestFiniteMagnitude
+                )
+                containerWidthChanged = true
+            }
+        }
+
+        if insetChanged || containerWidthChanged {
+            if !codeBoxes.isEmpty {
+                cachedCodeBoxLayouts = []
+                cachedLayoutsVisibleRect = .zero
+            }
+            if containerWidthChanged {
+                textLayoutManager?.textViewportLayoutController.layoutViewport()
+            }
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
+
+    private var currentAvailableWidthForInset: CGFloat {
+        if bounds.width > 0 {
+            return bounds.width
+        }
+        return enclosingScrollView?.contentSize.width ?? 0
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            dismissLanguagePopover()
+            clearImageDropIndicator()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            updateLineWidthInsetIfNeeded(availableWidth: currentAvailableWidthForInset)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let available = currentAvailableWidthForInset
+        if available > 0 {
+            updateLineWidthInsetIfNeeded(availableWidth: available)
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = abs(newSize.width - frame.size.width) >= 0.5
+        super.setFrameSize(newSize)
+        if widthChanged {
+            updateLineWidthInsetIfNeeded(availableWidth: newSize.width)
+        }
+        if !codeBoxes.isEmpty {
+            cachedCodeBoxLayouts = []
+            cachedLayoutsVisibleRect = .zero
+            needsDisplay = true
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        onEffectiveAppearanceChanged?(isDark)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = badgeTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        badgeTrackingArea = area
+    }
+
+    // MARK: - Image Paste & Drag-and-Drop
+
+    override func paste(_ sender: Any?) {
+        guard isEditable else {
+            super.paste(sender)
+            return
+        }
+
+        if let payload = EditorImagePasteboard.extractPayload(from: .general) {
+            switch payload {
+            case .fileURLs(let urls):
+                onImportImageFiles?(urls, nil)
+            case .pngData(let data):
+                onImportImageData?(data, nil)
+            }
+            return
+        }
+
+        super.paste(sender)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if isEditable, EditorImagePasteboard.hasImportableImage(in: sender.draggingPasteboard) {
+            let dropIndex = insertionIndex(for: sender)
+            if imageDropInsertionIndex != dropIndex {
+                imageDropInsertionIndex = dropIndex
+                needsDisplay = true
+            }
+            return .copy
+        }
+        clearImageDropIndicator()
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if isEditable, EditorImagePasteboard.hasImportableImage(in: sender.draggingPasteboard) {
+            let dropIndex = insertionIndex(for: sender)
+            if imageDropInsertionIndex != dropIndex {
+                imageDropInsertionIndex = dropIndex
+                needsDisplay = true
+            }
+            return .copy
+        }
+        clearImageDropIndicator()
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        clearImageDropIndicator()
+        super.draggingExited(sender)
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        clearImageDropIndicator()
+        super.draggingEnded(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if isEditable, EditorImagePasteboard.hasImportableImage(in: sender.draggingPasteboard) {
+            return true
+        }
+        return super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if isEditable, let payload = EditorImagePasteboard.extractPayload(from: sender.draggingPasteboard) {
+            let dropIndex = insertionIndex(for: sender)
+            clearImageDropIndicator()
+            isHandlingImageDrop = true
+            switch payload {
+            case .fileURLs(let urls):
+                onImportImageFiles?(urls, dropIndex)
+            case .pngData(let data):
+                onImportImageData?(data, dropIndex)
+            }
+            return true
+        }
+        clearImageDropIndicator()
+        isHandlingImageDrop = false
+        return super.performDragOperation(sender)
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        clearImageDropIndicator()
+        if isHandlingImageDrop {
+            isHandlingImageDrop = false
+            return
+        }
+        super.concludeDragOperation(sender)
+    }
+
+    private func insertionIndex(for sender: NSDraggingInfo) -> Int {
+        let viewPoint = convert(sender.draggingLocation, from: nil)
+        let rawIndex = characterIndexForInsertion(at: viewPoint)
+        let maxLength = (string as NSString).length
+        return max(0, min(rawIndex, maxLength))
+    }
+
+    private func clearImageDropIndicator() {
+        if imageDropInsertionIndex != nil {
+            imageDropInsertionIndex = nil
+            needsDisplay = true
+        }
+    }
+
+    private func caretRect(atUTF16Offset offset: Int) -> NSRect? {
+        let origin = textContainerOrigin
+        let fallbackHeight = max(lineWidthReferenceFont.pointSize + 6, 18)
+
+        guard let textLayoutManager,
+              let textContentStorage,
+              let textStorage
+        else {
+            return nil
+        }
+
+        let totalLength = textStorage.length
+        if totalLength == 0 {
+            let padding = textContainer?.lineFragmentPadding ?? 5
+            return NSRect(x: origin.x + padding, y: origin.y, width: 2, height: fallbackHeight).integral
+        }
+
+        let clamped = max(0, min(offset, totalLength))
+        let docStart = textContentStorage.documentRange.location
+        guard let loc = textContentStorage.location(docStart, offsetBy: clamped) else {
+            return nil
+        }
+
+        let range = NSTextRange(location: loc)
+        var found: NSRect?
+        textLayoutManager.enumerateTextSegments(
+            in: range,
+            type: .standard,
+            options: []
+        ) { _, segmentFrame, _, _ in
+            let height = segmentFrame.height > 1 ? segmentFrame.height : fallbackHeight
+            found = NSRect(
+                x: origin.x + segmentFrame.minX,
+                y: origin.y + segmentFrame.minY,
+                width: 2,
+                height: height
+            ).integral
+            return false
+        }
+        return found
+    }
+
+    // MARK: - Key Handling (Code Box & Markdown Markers)
+
+    override func insertTab(_ sender: Any?) {
+        guard isEditable, !hasMarkedText() else {
+            super.insertTab(sender)
+            return
+        }
+        let nsText = string as NSString
+        switch EditorKeyHandler.handleTab(
+            in: nsText,
+            selection: selectedRange(),
+            codeBoxes: codeBoxes,
+            isHighlightUpToDate: isCodeBoxesUpToDate
+        ) {
+        case .edit(let edit):
+            breakUndoCoalescing()
+            applyUndoSafeEdit(
+                in: edit.replaceRange,
+                replacement: edit.replacement,
+                newSelection: edit.newSelection
+            )
+        case .consumeOnly:
+            return
+        case .passThrough:
+            super.insertTab(sender)
+        }
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        guard isEditable, !hasMarkedText() else {
+            super.insertBacktab(sender)
+            return
+        }
+        let nsText = string as NSString
+        switch EditorKeyHandler.handleBacktab(
+            in: nsText,
+            selection: selectedRange(),
+            codeBoxes: codeBoxes,
+            isHighlightUpToDate: isCodeBoxesUpToDate
+        ) {
+        case .edit(let edit):
+            breakUndoCoalescing()
+            applyUndoSafeEdit(
+                in: edit.replaceRange,
+                replacement: edit.replacement,
+                newSelection: edit.newSelection
+            )
+        case .consumeOnly:
+            return
+        case .passThrough:
+            super.insertBacktab(sender)
+        }
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        guard isEditable, !hasMarkedText() else {
+            super.insertNewline(sender)
+            return
+        }
+        let nsText = string as NSString
+        switch EditorKeyHandler.handleEnter(
+            in: nsText,
+            selection: selectedRange(),
+            codeBoxes: codeBoxes,
+            isHighlightUpToDate: isCodeBoxesUpToDate
+        ) {
+        case .edit(let edit):
+            breakUndoCoalescing()
+            applyUndoSafeEdit(
+                in: edit.replaceRange,
+                replacement: edit.replacement,
+                newSelection: edit.newSelection
+            )
+        case .consumeOnly:
+            return
+        case .passThrough:
+            super.insertNewline(sender)
+        }
+    }
+
+    // MARK: - Code Box Badge Hover & Click
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let hit = hitTestCodeBoxBadge(at: point, refreshLayouts: false) {
+            if hoveredCodeBoxIndex != hit.index {
+                hoveredCodeBoxIndex = hit.index
+                needsDisplay = true
+            }
+            NSCursor.pointingHand.set()
+        } else {
+            if hoveredCodeBoxIndex != nil {
+                hoveredCodeBoxIndex = nil
+                needsDisplay = true
+            }
+            super.mouseMoved(with: event)
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredCodeBoxIndex != nil {
+            hoveredCodeBoxIndex = nil
+            needsDisplay = true
+        }
+        super.mouseExited(with: event)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if hitTestCodeBoxBadge(at: point, refreshLayouts: false) != nil {
+            NSCursor.pointingHand.set()
+        } else {
+            super.cursorUpdate(with: event)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if isEditable, !codeBoxes.isEmpty {
+            let point = convert(event.locationInWindow, from: nil)
+            if let hit = hitTestCodeBoxBadge(at: point, refreshLayouts: true) {
+                presentLanguagePopover(for: hit)
+                return
+            }
+        }
+        dismissLanguagePopover()
+        super.mouseDown(with: event)
+    }
+
+    private func currentCodeBoxLayouts(forceRefresh: Bool) -> [CodeBoxVisualLayout] {
+        guard !codeBoxes.isEmpty else { return [] }
+        let currentVisible = visibleRect
+        if !forceRefresh,
+           !cachedCodeBoxLayouts.isEmpty,
+           cachedLayoutsVisibleRect == currentVisible
+        {
+            return cachedCodeBoxLayouts
+        }
+        let layouts = CodeBoxRenderer.computeLayouts(
+            for: codeBoxes,
+            in: self,
+            restrictToViewport: true
+        )
+        cachedCodeBoxLayouts = layouts
+        cachedLayoutsVisibleRect = currentVisible
+        return layouts
+    }
+
+    private func hitTestCodeBoxBadge(at viewPoint: NSPoint, refreshLayouts: Bool) -> CodeBoxVisualLayout? {
+        for layout in currentCodeBoxLayouts(forceRefresh: refreshLayouts) {
+            if layout.badgeRect.contains(viewPoint) {
+                return layout
+            }
+        }
+        return nil
+    }
+
+    private func presentLanguagePopover(for layout: CodeBoxVisualLayout) {
+        dismissLanguagePopover()
+
+        let targetCodeBox = layout.codeBox
+        let currentLanguage: String
+        if targetCodeBox.isMermaid {
+            currentLanguage = "mermaid"
+        } else {
+            currentLanguage = targetCodeBox.language ?? ""
+        }
+
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+
+        let contentView = CodeLanguagePopover(
+            currentLanguage: currentLanguage,
+            onSelect: { [weak self, weak popover] token in
+                MainActor.assumeIsolated {
+                    FormatPreferences.lastCodeLanguage = token
+                    popover?.performClose(nil)
+                    self?.languagePopover = nil
+                    self?.onSelectCodeBoxLanguage?(targetCodeBox, token)
+                }
+            }
+        )
+
+        let hostingController = NSHostingController(rootView: contentView)
+        hostingController.sizingOptions = [.preferredContentSize]
+        popover.contentViewController = hostingController
+
+        languagePopover = popover
+        popover.show(relativeTo: layout.badgeRect, of: self, preferredEdge: .maxY)
+    }
+
+    // MARK: - Drawing
+
+    override func drawBackground(in rect: NSRect) {
+        editorBackgroundColor.setFill()
+        rect.fill()
+
+        if !codeBoxes.isEmpty {
+            let layouts = CodeBoxRenderer.computeLayouts(
+                for: codeBoxes,
+                in: self,
+                restrictToViewport: true
+            )
+            cachedCodeBoxLayouts = layouts
+            cachedLayoutsVisibleRect = visibleRect
+            CodeBoxRenderer.drawBackgrounds(layouts: layouts, dirtyRect: rect)
+        } else {
+            cachedCodeBoxLayouts = []
+            cachedLayoutsVisibleRect = .zero
+        }
+
+        // `drawsBackground` 固定為 false，確保 super 只繪製選取反白、尋找標記與行內底色，不覆蓋自訂背景與程式碼方框
+        super.drawBackground(in: rect)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+
+        if !codeBoxes.isEmpty {
+            let layouts = currentCodeBoxLayouts(forceRefresh: false)
+            CodeBoxRenderer.drawBadges(
+                layouts: layouts,
+                dirtyRect: dirtyRect,
+                hoveredIndex: hoveredCodeBoxIndex,
+                foregroundColor: badgeForegroundColor
+            )
+        }
+
+        if let dropIndex = imageDropInsertionIndex,
+           let indicatorRect = caretRect(atUTF16Offset: dropIndex),
+           indicatorRect.intersects(dirtyRect)
+        {
+            insertionPointColor.setFill()
+            indicatorRect.fill()
+        }
+    }
+}
+
+/// 將 TextKit 2 的 `NSScrollView` + `MarkdownNSTextView` 包裝為 SwiftUI 檢視
+struct MarkdownEditorView: NSViewRepresentable {
+    @ObservedObject var controller: EditorController
+    var initialScrollPosition: Double = 0
+    var onScrollPositionChange: ((Double) -> Void)?
+    var onAppearanceChange: ((Bool) -> Void)?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+
+        let textView = MarkdownNSTextView(usingTextLayoutManager: true)
+        configurePlainTextEditor(textView)
+        textView.onEffectiveAppearanceChanged = onAppearanceChange
+        textView.delegate = context.coordinator
+
+        scrollView.documentView = textView
+
+        context.coordinator.attach(
+            textView: textView,
+            scrollView: scrollView,
+            to: controller,
+            initialScrollPosition: initialScrollPosition,
+            onScrollPositionChange: onScrollPositionChange
+        )
+
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.onScrollPositionChange = onScrollPositionChange
+
+        guard let textView = scrollView.documentView as? MarkdownNSTextView else { return }
+        textView.onEffectiveAppearanceChanged = onAppearanceChange
+
+        if context.coordinator.controller !== controller {
+            context.coordinator.detach()
+            context.coordinator.attach(
+                textView: textView,
+                scrollView: scrollView,
+                to: controller,
+                initialScrollPosition: initialScrollPosition,
+                onScrollPositionChange: onScrollPositionChange
+            )
+        }
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    private func configurePlainTextEditor(_ textView: MarkdownNSTextView) {
+        textView.drawsBackground = false
+
+        // 純文字編輯器設定：停用富文本與自動取代
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.allowsImageEditing = false
+        textView.usesFontPanel = false
+        textView.usesRuler = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.isGrammarCheckingEnabled = false
+        textView.isAutomaticDataDetectionEnabled = false
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.smartInsertDeleteEnabled = false
+
+        // 啟用復原與內建尋找列
+        textView.allowsUndo = true
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
+
+        // 垂直自動延展、水平隨視窗換行
+        textView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainerInset = NSSize(
+            width: MarkdownNSTextView.defaultHorizontalInset,
+            height: MarkdownNSTextView.defaultVerticalInset
+        )
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(
+            width: 0,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+
+        // 註冊檔案網址與點陣圖拖放型別，支援拖入圖片檔至游標位置
+        var draggedTypes = textView.registeredDraggedTypes
+        for type: NSPasteboard.PasteboardType in [.fileURL, .png, .tiff] where !draggedTypes.contains(type) {
+            draggedTypes.append(type)
+        }
+        textView.registerForDraggedTypes(draggedTypes)
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        @MainActor weak var controller: EditorController?
+        @MainActor weak var textView: MarkdownNSTextView?
+        @MainActor weak var scrollView: NSScrollView?
+        @MainActor var onScrollPositionChange: ((Double) -> Void)?
+
+        override init() {
+            super.init()
+        }
+
+        @MainActor
+        func attach(
+            textView: MarkdownNSTextView,
+            scrollView: NSScrollView,
+            to controller: EditorController,
+            initialScrollPosition: Double,
+            onScrollPositionChange: ((Double) -> Void)?
+        ) {
+            self.controller = controller
+            self.textView = textView
+            self.scrollView = scrollView
+            self.onScrollPositionChange = onScrollPositionChange
+
+            controller.attach(
+                textView: textView,
+                scrollView: scrollView,
+                initialScrollPosition: initialScrollPosition
+            )
+        }
+
+        @MainActor
+        func detach() {
+            guard let controller else { return }
+            let scrollY = controller.detach()
+            onScrollPositionChange?(scrollY)
+            self.controller = nil
+            self.textView = nil
+            self.scrollView = nil
+        }
+
+        @MainActor
+        func textDidChange(_ notification: Notification) {
+            controller?.handleTextDidChange()
+        }
+
+        @MainActor
+        func textViewDidChangeSelection(_ notification: Notification) {
+            controller?.handleSelectionDidChange()
+        }
+    }
+}

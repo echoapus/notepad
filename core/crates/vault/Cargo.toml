@@ -1,0 +1,13 @@
+[package]
+name = "notepad-vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+notify = "9.0.0"
+thiserror.workspace = true
+ulid = { version = "3.0.0", features = ["std"] }
+time = { version = "0.3.55", features = ["formatting", "parsing"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+percent-encoding = "2.3.2"

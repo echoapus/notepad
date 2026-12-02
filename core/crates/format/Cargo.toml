@@ -1,0 +1,8 @@
+[package]
+name = "notepad-format"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+notepad-highlight = { path = "../highlight" }

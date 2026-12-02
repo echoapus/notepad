@@ -1,0 +1,277 @@
+<UserControl
+    x:Class="Notepad.Views.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid MinWidth="480" MaxWidth="600" MinHeight="420">
+        <Pivot x:Name="SettingsPivot">
+            <!-- 分頁 1：同步帳號 -->
+            <PivotItem Header="同步帳號">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,12,8,12">
+                    <StackPanel Spacing="14">
+                        <ComboBox x:Name="SyncKindCombo"
+                                  Header="同步方式"
+                                  HorizontalAlignment="Stretch"
+                                  SelectionChanged="SyncKindCombo_SelectionChanged">
+                            <ComboBoxItem Content="不使用同步" Tag="None" />
+                            <ComboBoxItem Content="WebDAV" Tag="WebDav" />
+                            <ComboBoxItem Content="本機資料夾" Tag="LocalDir" />
+                        </ComboBox>
+
+                        <StackPanel x:Name="WebDavFieldsPanel" Spacing="10" Visibility="Collapsed">
+                            <TextBox x:Name="WebDavUrlBox"
+                                     Header="伺服器網址"
+                                     PlaceholderText="https://example.com/remote.php/dav/files/user/Notes"
+                                     TextChanged="SyncDraft_Changed" />
+                            <TextBox x:Name="WebDavUsernameBox"
+                                     Header="帳號"
+                                     PlaceholderText="輸入 WebDAV 帳號"
+                                     TextChanged="SyncDraft_Changed" />
+                            <PasswordBox x:Name="WebDavPasswordBox"
+                                         Header="密碼"
+                                         PlaceholderText="輸入 WebDAV 密碼（留空以保留已儲存密碼）"
+                                         PasswordChanged="SyncPassword_Changed" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="LocalDirFieldsPanel" Spacing="10" Visibility="Collapsed">
+                            <TextBox x:Name="LocalDirPathBox"
+                                     Header="同步資料夾路徑"
+                                     PlaceholderText="例如 C:\Users\Name\SyncNotes"
+                                     TextChanged="SyncDraft_Changed" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button x:Name="TestConnectionButton"
+                                    Content="測試連線"
+                                    Visibility="Collapsed"
+                                    Click="TestConnectionButton_Click" />
+                            <Button x:Name="SaveSyncButton"
+                                    Content="儲存"
+                                    Style="{ThemeResource AccentButtonStyle}"
+                                    Click="SaveSyncButton_Click" />
+                            <Button x:Name="SignOutButton"
+                                    Content="登出"
+                                    Visibility="Collapsed"
+                                    Click="SignOutButton_Click" />
+                            <ProgressRing x:Name="AccountBusyRing"
+                                          Width="18"
+                                          Height="18"
+                                          IsActive="False"
+                                          Visibility="Collapsed"
+                                          VerticalAlignment="Center" />
+                        </StackPanel>
+
+                        <TextBlock x:Name="AccountMessageText"
+                                   FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="Wrap"
+                                   Visibility="Collapsed" />
+
+                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4" />
+
+                        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" RowSpacing="8" ColumnSpacing="16">
+                            <TextBlock Grid.Row="0" Grid.Column="0"
+                                       Text="同步狀態"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="SyncStatusValueText"
+                                       Grid.Row="0" Grid.Column="1"
+                                       Text="未啟用同步"
+                                       TextWrapping="Wrap" />
+
+                            <TextBlock Grid.Row="1" Grid.Column="0"
+                                       Text="上次同步"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="LastSyncValueText"
+                                       Grid.Row="1" Grid.Column="1"
+                                       Text="尚未同步"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </Grid>
+
+                        <Button x:Name="SyncNowButton"
+                                Content="立即同步"
+                                IsEnabled="False"
+                                Click="SyncNowButton_Click" />
+                    </StackPanel>
+                </ScrollViewer>
+            </PivotItem>
+
+            <!-- 分頁 2：外觀 -->
+            <PivotItem Header="外觀">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,12,8,12">
+                    <StackPanel Spacing="14">
+                        <ComboBox x:Name="ThemeFamilyCombo"
+                                  Header="配色主題"
+                                  HorizontalAlignment="Stretch"
+                                  DisplayMemberPath="DisplayName"
+                                  SelectionChanged="AppearanceSetting_Changed" />
+
+                        <ComboBox x:Name="AppearanceCombo"
+                                  Header="外觀"
+                                  HorizontalAlignment="Stretch"
+                                  SelectionChanged="AppearanceSetting_Changed">
+                            <ComboBoxItem Content="跟隨系統" Tag="system" />
+                            <ComboBoxItem Content="淺色" Tag="light" />
+                            <ComboBoxItem Content="深色" Tag="dark" />
+                        </ComboBox>
+
+                        <ComboBox x:Name="EditorFontCombo"
+                                  Header="編輯器字型"
+                                  HorizontalAlignment="Stretch"
+                                  IsEditable="True"
+                                  SelectionChanged="EditorFontCombo_SelectionChanged"
+                                  TextSubmitted="EditorFontCombo_TextSubmitted"
+                                  LostFocus="EditorFontCombo_LostFocus" />
+
+                        <NumberBox x:Name="EditorFontSizeBox"
+                                   Header="編輯器字級（pt）"
+                                   Value="14"
+                                   Minimum="8"
+                                   Maximum="48"
+                                   SmallChange="1"
+                                   SpinButtonPlacementMode="Inline"
+                                   ValidationMode="InvalidInputOverwritten"
+                                   ValueChanged="EditorFontSizeBox_ValueChanged" />
+
+                        <ToggleSwitch x:Name="LimitLineWidthToggle"
+                                      Header="限制行寬"
+                                      OnContent="開啟"
+                                      OffContent="關閉"
+                                      IsOn="True"
+                                      Toggled="LimitLineWidthToggle_Toggled" />
+                    </StackPanel>
+                </ScrollViewer>
+            </PivotItem>
+
+            <!-- 分頁 3：編輯器 -->
+            <PivotItem Header="編輯器">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,12,8,12">
+                    <StackPanel Spacing="14">
+                        <NumberBox x:Name="TabWidthBox"
+                                   Header="Tab 寬度（空格數）"
+                                   Value="4"
+                                   Minimum="1"
+                                   Maximum="8"
+                                   SmallChange="1"
+                                   SpinButtonPlacementMode="Inline"
+                                   ValidationMode="InvalidInputOverwritten"
+                                   ValueChanged="EditorSettingNumber_ValueChanged" />
+
+                        <NumberBox x:Name="AutosaveDelayBox"
+                                   Header="自動儲存延遲（秒）"
+                                   Value="1"
+                                   Minimum="0.5"
+                                   Maximum="10"
+                                   SmallChange="0.5"
+                                   SpinButtonPlacementMode="Inline"
+                                   ValidationMode="InvalidInputOverwritten"
+                                   ValueChanged="EditorSettingNumber_ValueChanged" />
+
+                        <ComboBox x:Name="DefaultLanguageCombo"
+                                  Header="程式碼區塊預設語言"
+                                  HorizontalAlignment="Stretch"
+                                  DisplayMemberPath="Name"
+                                  SelectionChanged="DefaultLanguageCombo_SelectionChanged" />
+                    </StackPanel>
+                </ScrollViewer>
+            </PivotItem>
+
+            <!-- 分頁 4：Vault -->
+            <PivotItem Header="Vault">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,12,8,12">
+                    <StackPanel Spacing="14">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="目前位置"
+                                       FontSize="13"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="VaultPathText"
+                                       Text="尚未選擇"
+                                       FontFamily="Consolas"
+                                       FontSize="12"
+                                       TextWrapping="Wrap"
+                                       IsTextSelectionEnabled="True" />
+                        </StackPanel>
+
+                        <Button x:Name="ChangeVaultButton"
+                                Content="更換位置…"
+                                Click="ChangeVaultButton_Click" />
+
+                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button x:Name="CleanUnusedImagesButton"
+                                    Content="清理未使用的圖片…"
+                                    Click="CleanUnusedImagesButton_Click" />
+
+                            <Button x:Name="EmptyTrashButton"
+                                    Content="清空垃圾桶…">
+                                <Button.Flyout>
+                                    <Flyout x:Name="EmptyTrashConfirmFlyout" Placement="Bottom">
+                                        <StackPanel Width="300" Spacing="10">
+                                            <TextBlock Text="永久刪除垃圾桶內的所有項目？"
+                                                       FontWeight="SemiBold"
+                                                       TextWrapping="Wrap" />
+                                            <TextBlock Text="這項操作無法復原，也會同步到其他裝置。"
+                                                       FontSize="12"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                       TextWrapping="Wrap" />
+                                            <StackPanel Orientation="Horizontal"
+                                                        HorizontalAlignment="Right"
+                                                        Spacing="8">
+                                                <Button Content="取消" Click="CancelEmptyTrashButton_Click" />
+                                                <Button Content="永久刪除全部"
+                                                        Style="{ThemeResource AccentButtonStyle}"
+                                                        Click="ConfirmEmptyTrashButton_Click" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Flyout>
+                                </Button.Flyout>
+                            </Button>
+
+                            <ProgressRing x:Name="VaultBusyRing"
+                                          Width="18"
+                                          Height="18"
+                                          IsActive="False"
+                                          Visibility="Collapsed"
+                                          VerticalAlignment="Center" />
+                        </StackPanel>
+
+                        <!-- 內嵌未使用圖片核取清單（相容於 ContentDialog 與獨立視窗） -->
+                        <Border x:Name="UnusedImagesPanel"
+                                Visibility="Collapsed"
+                                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="12">
+                            <StackPanel Spacing="10">
+                                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                                    <TextBlock Text="選擇要移到垃圾桶的圖片"
+                                               FontWeight="SemiBold"
+                                               VerticalAlignment="Center" />
+                                    <Button Grid.Column="1" Content="全選" Click="SelectAllImagesButton_Click" />
+                                    <Button Grid.Column="2" Content="取消全選" Click="ClearSelectedImagesButton_Click" />
+                                </Grid>
+
+                                <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="UnusedImagesListPanel" Spacing="4" />
+                                </ScrollViewer>
+
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                                    <Button Content="取消" Click="CancelUnusedImagesButton_Click" />
+                                    <Button x:Name="TrashSelectedImagesButton"
+                                            Content="移到垃圾桶"
+                                            IsEnabled="False"
+                                            Click="TrashSelectedImagesButton_Click" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock x:Name="VaultMessageText"
+                                   FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="Wrap"
+                                   Visibility="Collapsed" />
+                    </StackPanel>
+                </ScrollViewer>
+            </PivotItem>
+        </Pivot>
+    </Grid>
+</UserControl>

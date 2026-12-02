@@ -1,0 +1,32 @@
+[package]
+name = "notepad-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["lib", "staticlib", "cdylib"]
+name = "notepad_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+notepad-codehl = { version = "0.1.0", path = "../crates/codehl" }
+notepad-format = { version = "0.1.0", path = "../crates/format" }
+notepad-highlight = { version = "0.1.0", path = "../crates/highlight" }
+notepad-index = { version = "0.1.0", path = "../crates/index" }
+notepad-markdown = { version = "0.1.0", path = "../crates/markdown" }
+notepad-merge = { version = "0.1.0", path = "../crates/merge" }
+notepad-stats = { version = "0.1.0", path = "../crates/stats" }
+notepad-sync = { version = "0.1.0", path = "../crates/sync" }
+notepad-theme = { version = "0.1.0", path = "../crates/theme" }
+notepad-vault = { version = "0.1.0", path = "../crates/vault" }
+thiserror.workspace = true
+uniffi = "0.32"
+
+[features]
+# 只有產生 Swift 綁定時需要（Mac 上的 build-core.sh）；uniffi_bindgen 編譯很吃記憶體
+bindgen = ["uniffi/cli"]

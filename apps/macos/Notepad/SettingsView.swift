@@ -1,0 +1,425 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+struct SettingsView: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var syncController: SyncController
+
+    @AppStorage("tabWidth") private var tabWidth = 4
+    @AppStorage("autosaveDelay") private var autosaveDelay = 1.0
+    @AppStorage("lastCodeLanguage") private var lastCodeLanguage = ""
+
+    @State private var draft = SyncSettings.load()
+    @State private var savedSettings = SyncSettings.load()
+    @State private var password = ""
+    @State private var accountMessage: String?
+    @State private var isWorkingOnAccount = false
+    @State private var vaultMessage: String?
+    @State private var isWorkingOnVault = false
+    @State private var imageCleanup: ImageCleanup?
+    @State private var isConfirmingEmptyTrash = false
+    @State private var trashConfirmationCore: NotepadCore?
+
+    private let changeVault: (() -> Void)?
+
+    private static let themesByFamily = Dictionary(grouping: listThemes(), by: \.family)
+    private static let fontFamilies = NSFontManager.shared.availableFontFamilies
+        .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    private static let languages = listLanguages()
+
+    init(changeVault: (() -> Void)? = nil) {
+        self.changeVault = changeVault
+    }
+
+    var body: some View {
+        TabView {
+            syncTab
+                .tabItem { Label("同步帳號", systemImage: "arrow.triangle.2.circlepath") }
+            appearanceTab
+                .tabItem { Label("外觀", systemImage: "paintbrush") }
+            editorTab
+                .tabItem { Label("編輯器", systemImage: "text.alignleft") }
+            vaultTab
+                .tabItem { Label("Vault", systemImage: "folder") }
+        }
+        .frame(width: 520, height: 430)
+        .environment(\.locale, Locale(identifier: "zh_Hant_TW"))
+        .onAppear {
+            appState.bindSyncController(syncController)
+        }
+    }
+
+    private var syncTab: some View {
+        Form {
+            Section {
+                Picker("同步方式", selection: $draft.kind) {
+                    Text("不使用同步").tag(SyncSettings.Kind.none)
+                    Text("WebDAV").tag(SyncSettings.Kind.webdav)
+                    Text("本機資料夾").tag(SyncSettings.Kind.localDir)
+                }
+                if draft.kind == .webdav {
+                    TextField("伺服器網址", text: $draft.webdavURL)
+                    TextField("帳號", text: $draft.webdavUsername)
+                    SecureField("密碼", text: $password)
+                } else if draft.kind == .localDir {
+                    TextField("同步資料夾路徑", text: $draft.localDirPath)
+                }
+                HStack {
+                    if draft.kind == .webdav {
+                        Button("測試連線", action: testConnection)
+                    }
+                    Button("儲存", action: saveAccount)
+                    if savedSettings.kind == .webdav {
+                        Button("登出", action: signOut)
+                    }
+                    if isWorkingOnAccount {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            }
+            .disabled(isWorkingOnAccount)
+
+            if let accountMessage {
+                Text(accountMessage).foregroundStyle(.secondary)
+            }
+
+            Section {
+                LabeledContent("同步狀態", value: syncController.statusText)
+                LabeledContent("上次同步") {
+                    if let date = syncController.lastSyncDate {
+                        Text(date, format: .dateTime.year().month().day().hour().minute())
+                    } else {
+                        Text("尚未同步").foregroundStyle(.secondary)
+                    }
+                }
+                Button("立即同步") { syncController.syncNow() }
+                    .disabled(!syncController.isEnabled || isWorkingOnAccount)
+            }
+        }
+        .formStyle(.grouped)
+        .onChange(of: draft) { _, _ in
+            if !isWorkingOnAccount && draft != savedSettings { accountMessage = nil }
+        }
+    }
+
+    private var appearanceTab: some View {
+        Form {
+            Picker("配色主題", selection: $appState.themeFamily) {
+                ForEach(Self.themesByFamily.keys.sorted(), id: \.self) { family in
+                    Text(family == "default" ? "預設" : family.capitalized).tag(family)
+                }
+                if Self.themesByFamily[appState.themeFamily] == nil {
+                    Text(appState.themeFamily).tag(appState.themeFamily)
+                }
+            }
+            Picker("外觀", selection: $appState.appearance) {
+                Text("跟隨系統").tag("system")
+                Text("淺色").tag("light")
+                Text("深色").tag("dark")
+            }
+            Picker("編輯器字型", selection: $appState.editorFontFamily) {
+                Text("系統字型").tag("")
+                ForEach(Self.fontFamilies, id: \.self) { family in
+                    Text(family).tag(family)
+                }
+                if !appState.editorFontFamily.isEmpty && !Self.fontFamilies.contains(appState.editorFontFamily) {
+                    Text(appState.editorFontFamily).tag(appState.editorFontFamily)
+                }
+            }
+            Stepper(
+                value: $appState.editorFontSize,
+                in: AppState.minEditorFontSize...AppState.maxEditorFontSize,
+                step: 1
+            ) {
+                Text("編輯器字級：\(appState.editorFontSize, format: .number) 點")
+            }
+            Toggle("限制行寬", isOn: $appState.limitLineWidth)
+        }
+        .formStyle(.grouped)
+    }
+
+    private var editorTab: some View {
+        Form {
+            Stepper("Tab 寬度：\(tabWidth) 個空格", value: $tabWidth, in: 1...8)
+            Stepper(value: $autosaveDelay, in: 0.5...10, step: 0.5) {
+                Text("自動儲存延遲：\(autosaveDelay, format: .number) 秒")
+            }
+            Picker("程式碼區塊預設語言", selection: $lastCodeLanguage) {
+                Text("未指定").tag("")
+                ForEach(Self.languages, id: \.token) { language in
+                    Text(language.name).tag(language.token)
+                }
+                if !lastCodeLanguage.isEmpty && !Self.languages.contains(where: { $0.token == lastCodeLanguage }) {
+                    Text(lastCodeLanguage).tag(lastCodeLanguage)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var vaultTab: some View {
+        Form {
+            LabeledContent("目前位置") {
+                Text(appState.vaultPath ?? "尚未選擇")
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            Button("更換位置…") {
+                if let changeVault {
+                    changeVault()
+                } else {
+                    appState.chooseVault()
+                }
+            }
+            .disabled(isWorkingOnVault)
+
+            Section {
+                Button("清理未使用的圖片…", action: scanUnusedImages)
+                Button("清空垃圾桶…", role: .destructive) {
+                    trashConfirmationCore = appState.core
+                    isConfirmingEmptyTrash = trashConfirmationCore != nil
+                }
+            }
+            .disabled(appState.core == nil || isWorkingOnVault)
+
+            if isWorkingOnVault {
+                ProgressView().controlSize(.small)
+            }
+            if let vaultMessage {
+                Text(vaultMessage).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onChange(of: appState.vaultPath) { _, _ in vaultMessage = nil }
+        .sheet(item: $imageCleanup) { cleanup in
+            UnusedImagesSheet(paths: cleanup.paths) { selected in
+                guard appState.core === cleanup.core else {
+                    vaultMessage = "Vault 位置已變更，請重新掃描。"
+                    return
+                }
+                runVaultAction(core: cleanup.core, failure: "無法移動圖片，請重新掃描後再試。") {
+                    try cleanup.core.trashUnusedImages(paths: selected)
+                    return "已將 \(selected.count) 張圖片移到垃圾桶。"
+                }
+            }
+        }
+        .alert("永久刪除垃圾桶內的所有項目？", isPresented: $isConfirmingEmptyTrash, presenting: trashConfirmationCore) { core in
+            Button("取消", role: .cancel) {}
+            Button("永久刪除全部", role: .destructive) {
+                guard appState.core === core else { return }
+                runVaultAction(core: core, failure: "無法清空垃圾桶，請稍後再試。") {
+                    let count = try core.emptyTrash()
+                    return "已永久刪除 \(count) 個項目。"
+                }
+            }
+        } message: { _ in
+            Text("這項操作無法復原，也會同步到其他裝置。")
+        }
+    }
+
+    private func normalizedDraft() -> SyncSettings {
+        var settings = draft
+        settings.webdavURL = settings.webdavURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.webdavUsername = settings.webdavUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.localDirPath = (settings.localDirPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString)
+            .expandingTildeInPath
+        return settings
+    }
+
+    private func validateWebdav(_ settings: SyncSettings) -> Bool {
+        guard let url = URLComponents(string: settings.webdavURL),
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
+            accountMessage = "請輸入有效的 HTTP 或 HTTPS 伺服器網址，並將帳號密碼填在各自的欄位。"
+            return false
+        }
+        guard !settings.webdavUsername.isEmpty else {
+            accountMessage = "請輸入 WebDAV 帳號。"
+            return false
+        }
+        return true
+    }
+
+    private func testConnection() {
+        let settings = normalizedDraft()
+        guard validateWebdav(settings) else { return }
+        let password = self.password
+        guard !password.isEmpty else {
+            accountMessage = "請輸入 WebDAV 密碼以測試連線。"
+            return
+        }
+        runAccountAction {
+            try await Task.detached(priority: .userInitiated) {
+                try testWebdav(url: settings.webdavURL, username: settings.webdavUsername, password: password)
+            }.value
+            return "連線成功。"
+        }
+    }
+
+    private func saveAccount() {
+        let settings = normalizedDraft()
+        if settings.kind == .webdav && !validateWebdav(settings) { return }
+        if settings.kind == .localDir && !settings.localDirPath.hasPrefix("/") {
+            accountMessage = "請輸入同步資料夾的完整路徑。"
+            return
+        }
+        let password = self.password
+        runAccountAction {
+            if settings.kind == .webdav {
+                let hasPassword = try await Task.detached(priority: .userInitiated) {
+                    if password.isEmpty {
+                        return hasWebdavPassword(url: settings.webdavURL, username: settings.webdavUsername)
+                    }
+                    try storeWebdavPassword(url: settings.webdavURL, username: settings.webdavUsername, password: password)
+                    return true
+                }.value
+                guard hasPassword else { return "請輸入 WebDAV 密碼。" }
+            }
+            try applySettings(settings)
+            return "已儲存同步設定。"
+        }
+    }
+
+    private func signOut() {
+        let account = savedSettings
+        runAccountAction {
+            try await Task.detached(priority: .userInitiated) {
+                do {
+                    try removeWebdavPassword(url: account.webdavURL, username: account.webdavUsername)
+                } catch CoreError.Auth(_) {
+                    // 鑰匙圈項目已不存在，仍可完成登出。
+                }
+            }.value
+            var settings = account
+            settings.kind = .none
+            try applySettings(settings)
+            return "已登出 WebDAV。"
+        }
+    }
+
+    private func applySettings(_ settings: SyncSettings) throws {
+        try settings.save()
+        savedSettings = settings
+        draft = settings
+        password = ""
+        if let core = appState.core {
+            syncController.start(core: core, settings: settings)
+        } else {
+            syncController.stop()
+        }
+    }
+
+    private func runAccountAction(_ action: @escaping @MainActor () async throws -> String) {
+        guard !isWorkingOnAccount else { return }
+        isWorkingOnAccount = true
+        accountMessage = nil
+        Task {
+            defer { isWorkingOnAccount = false }
+            do {
+                accountMessage = try await action()
+            } catch {
+                switch SyncController.failureStatus(error) {
+                case .offline:
+                    accountMessage = "目前無法連線，請確認網路與伺服器狀態。"
+                case .error(let message):
+                    accountMessage = message
+                default:
+                    accountMessage = "操作失敗，請稍後再試。"
+                }
+            }
+        }
+    }
+
+    private func scanUnusedImages() {
+        guard let core = appState.core, !isWorkingOnVault else { return }
+        isWorkingOnVault = true
+        vaultMessage = nil
+        Task {
+            defer { isWorkingOnVault = false }
+            do {
+                let paths = try await Task.detached(priority: .userInitiated) { try core.unusedImages() }.value
+                guard appState.core === core else { return }
+                if paths.isEmpty {
+                    vaultMessage = "沒有未使用的圖片。"
+                } else {
+                    imageCleanup = ImageCleanup(core: core, paths: paths.sorted())
+                }
+            } catch {
+                guard appState.core === core else { return }
+                vaultMessage = "無法掃描未使用的圖片，請稍後再試。"
+            }
+        }
+    }
+
+    private func runVaultAction(
+        core: NotepadCore,
+        failure: String,
+        _ action: @escaping @Sendable () throws -> String
+    ) {
+        guard !isWorkingOnVault else { return }
+        isWorkingOnVault = true
+        vaultMessage = nil
+        Task {
+            defer { isWorkingOnVault = false }
+            let result = try? await Task.detached(priority: .userInitiated, operation: action).value
+            guard appState.core === core else { return }
+            if let result {
+                syncController.noteEdited()
+                vaultMessage = result
+            } else {
+                vaultMessage = failure
+            }
+        }
+    }
+}
+
+private struct ImageCleanup: Identifiable, Sendable {
+    let id = UUID()
+    let core: NotepadCore
+    let paths: [String]
+}
+
+private struct UnusedImagesSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: Set<String> = []
+
+    let paths: [String]
+    let onConfirm: ([String]) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("選擇要移到垃圾桶的圖片")
+                .font(.headline)
+            List(paths, id: \.self) { path in
+                Toggle(isOn: Binding(
+                    get: { selected.contains(path) },
+                    set: { checked in
+                        if checked {
+                            selected.insert(path)
+                        } else {
+                            selected.remove(path)
+                        }
+                    }
+                )) {
+                    Text(path)
+                }
+                .toggleStyle(.checkbox)
+            }
+            HStack {
+                Spacer()
+                Button("取消", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("移到垃圾桶", role: .destructive) {
+                    onConfirm(paths.filter { selected.contains($0) })
+                    dismiss()
+                }
+                .disabled(selected.isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(width: 520, height: 340)
+    }
+}

@@ -1,0 +1,1092 @@
+import AppKit
+import Combine
+import Foundation
+
+/// 封裝 `NotificationCenter` 觀察者權杖，確保 `EditorController` 釋放時自動移除觀察者，不觸及 `@MainActor` 隔離限制
+private final class NotificationToken {
+    private let center: NotificationCenter
+    private let token: NSObjectProtocol
+
+    init(center: NotificationCenter = .default, token: NSObjectProtocol) {
+        self.center = center
+        self.token = token
+    }
+
+    deinit {
+        center.removeObserver(token)
+    }
+}
+
+/// 封裝全域 FFI 函式 `formatState(text:cursor:)`，避免在 `EditorController` 內被同名屬性遮蔽
+private func queryFormatState(text: String, cursor: UInt32) -> FormatStateInfo {
+    formatState(text: text, cursor: cursor)
+}
+
+/// 單一開啟分頁的編輯器控制器：負責載入／自動儲存、非同步語法上色、主題配色與字數統計
+@MainActor
+final class EditorController: ObservableObject {
+    // MARK: - Published State
+
+    @Published private(set) var text: String = ""
+    @Published var selection: NSRange = NSRange(location: 0, length: 0) {
+        didSet {
+            guard !isSyncingSelectionFromTextView else { return }
+            syncSelectionToTextView()
+            scheduleSelectionStats()
+            scheduleFormatState()
+        }
+    }
+
+    @Published private(set) var formatState: FormatStateInfo = FormatStateInfo(
+        bold: false,
+        italic: false,
+        strikethrough: false,
+        inlineCode: false,
+        heading: 0,
+        list: nil,
+        quote: false
+    )
+
+    @Published private(set) var lastSaved: Date?
+    @Published private(set) var isLoading: Bool = false
+    @Published private(set) var isLoaded: Bool = false
+    @Published private(set) var isDirty: Bool = false
+    @Published private(set) var isSaving: Bool = false
+
+    @Published private(set) var themeID: String
+    @Published private(set) var palette: EditorPalette
+    @Published private(set) var codeBoxes: [CodeBoxRange] = []
+
+    @Published private(set) var documentStats: WordStats = WordStats(total: 0, cjk: 0, words: 0, chars: 0)
+    @Published private(set) var selectionStats: WordStats?
+    @Published private(set) var displayedWordStats: WordStats = WordStats(total: 0, cjk: 0, words: 0, chars: 0)
+    @Published private(set) var hasSelection: Bool = false
+
+    // MARK: - Configuration & Dependencies
+
+    static let defaultFontSize: CGFloat = 14
+    static let minFontSize: CGFloat = 10
+    static let maxFontSize: CGFloat = 32
+
+    let noteID: String
+    var editorFontFamily: String = "" {
+        didSet {
+            let trimmed = editorFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+            if editorFontFamily != trimmed {
+                editorFontFamily = trimmed
+                return
+            }
+            guard oldValue != editorFontFamily else { return }
+            fontCache.removeAll()
+            fontKeyByFont.removeAll()
+            applyTypingAttributes()
+            applyLineWidthConfigurationToTextView()
+            if isLoaded {
+                scheduleHighlight(delayNanoseconds: 0)
+            }
+        }
+    }
+    var baseFontSize: CGFloat = defaultFontSize {
+        didSet {
+            let clamped = Self.clampedFontSize(baseFontSize)
+            if abs(baseFontSize - clamped) >= 0.01 {
+                baseFontSize = clamped
+                return
+            }
+            guard abs(oldValue - baseFontSize) >= 0.01 else { return }
+            fontCache.removeAll()
+            fontKeyByFont.removeAll()
+            applyTypingAttributes()
+            applyLineWidthConfigurationToTextView()
+            if isLoaded {
+                scheduleHighlight(delayNanoseconds: 0)
+            }
+        }
+    }
+
+    var limitLineWidth: Bool = true {
+        didSet {
+            guard oldValue != limitLineWidth else { return }
+            applyLineWidthConfigurationToTextView()
+        }
+    }
+
+    private let core: NotepadCore
+    private let onError: ((Error) -> Void)?
+    private let onSaved: ((NoteSummary) -> Void)?
+
+    // MARK: - Attached AppKit Views
+
+    private weak var textView: MarkdownNSTextView?
+    private weak var scrollView: NSScrollView?
+    private var savedScrollPosition: Double = 0
+
+    var currentScrollPosition: Double {
+        if let clipView = scrollView?.contentView {
+            return Double(max(0, clipView.bounds.origin.y))
+        }
+        return savedScrollPosition
+    }
+
+    // MARK: - Async Tasks & Versioning
+
+    private static let highlightDebounceNanoseconds: UInt64 = 50_000_000
+    private static let defaultSaveDelaySeconds: Double = 1.0
+    private static let minSaveDelaySeconds: Double = 0.5
+    private static let maxSaveDelaySeconds: Double = 10.0
+    private static let formatStateDebounceNanoseconds: UInt64 = 30_000_000
+    private static let formatStateOffMainThresholdUTF16: Int = 4_096
+
+    private var loadTask: Task<Void, Never>?
+    private var highlightTask: Task<Void, Never>?
+    private var saveDebounceTask: Task<Void, Never>?
+    private var inFlightSaveTask: Task<Void, Never>?
+    private var selectionStatsTask: Task<Void, Never>?
+    private var formatStateTask: Task<Void, Never>?
+
+    private var highlightGeneration: UInt64 = 0
+    private var selectionStatsGeneration: UInt64 = 0
+    private var formatStateGeneration: UInt64 = 0
+    private var editVersion: UInt64 = 0
+    private var lastSavedVersion: UInt64 = 0
+    private var inFlightSaveVersion: UInt64?
+
+    private var isApplyingLoadedText: Bool = false
+    private var isSyncingSelectionFromTextView: Bool = false
+    private var pendingHighlightResult: (text: String, result: HighlightResult)?
+
+    private var resignActiveToken: NotificationToken?
+
+    // MARK: - Font Cache
+
+    private struct FontKey: Hashable {
+        let sizeTenths: Int
+        let monospace: Bool
+        let bold: Bool
+        let italic: Bool
+    }
+
+    private var fontCache: [FontKey: NSFont] = [:]
+    private var fontKeyByFont: [NSFont: FontKey] = [:]
+
+    // MARK: - Initialization
+
+    init(
+        noteID: String,
+        core: NotepadCore,
+        themeID: String,
+        editorFontFamily: String? = nil,
+        baseFontSize: CGFloat? = nil,
+        limitLineWidth: Bool? = nil,
+        onError: ((Error) -> Void)? = nil,
+        onSaved: ((NoteSummary) -> Void)? = nil
+    ) {
+        self.noteID = noteID
+        self.core = core
+        self.themeID = themeID
+        self.palette = editorColors(themeId: themeID)
+        let rawFontFamily = editorFontFamily ?? UserDefaults.standard.string(forKey: "editorFontFamily") ?? ""
+        self.editorFontFamily = rawFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedFontSize: CGFloat
+        if let baseFontSize {
+            resolvedFontSize = Self.clampedFontSize(baseFontSize)
+        } else if let stored = UserDefaults.standard.object(forKey: "editorFontSize") as? NSNumber {
+            resolvedFontSize = Self.clampedFontSize(CGFloat(stored.doubleValue))
+        } else {
+            resolvedFontSize = Self.defaultFontSize
+        }
+        self.baseFontSize = resolvedFontSize
+        if let limitLineWidth {
+            self.limitLineWidth = limitLineWidth
+        } else {
+            self.limitLineWidth = (UserDefaults.standard.object(forKey: "limitLineWidth") as? Bool) ?? true
+        }
+        self.onError = onError
+        self.onSaved = onSaved
+
+        let token = NotificationCenter.default.addObserver(
+            forName: NSApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.flushSave()
+            }
+        }
+        self.resignActiveToken = NotificationToken(token: token)
+    }
+
+    private static func clampedFontSize(_ value: CGFloat) -> CGFloat {
+        min(max(value, minFontSize), maxFontSize)
+    }
+
+    // MARK: - View Attachment
+
+    func attach(
+        textView: MarkdownNSTextView,
+        scrollView: NSScrollView,
+        initialScrollPosition: Double
+    ) {
+        self.textView = textView
+        self.scrollView = scrollView
+        textView.onSelectCodeBoxLanguage = { [weak self] codeBox, token in
+            self?.updateCodeBoxLanguage(for: codeBox, to: token)
+        }
+        textView.onImportImageFiles = { [weak self] urls, dropOffset in
+            self?.insertImages(fromURLs: urls, at: dropOffset)
+        }
+        textView.onImportImageData = { [weak self] pngData, dropOffset in
+            self?.insertImage(pngData: pngData, ext: "png", at: dropOffset)
+        }
+        if savedScrollPosition == 0 && initialScrollPosition > 0 {
+            savedScrollPosition = initialScrollPosition
+        }
+
+        applyPaletteToViews()
+        applyTypingAttributes()
+        applyLineWidthConfigurationToTextView()
+
+        if isLoaded {
+            applyLoadedTextToTextView(resetUndo: true)
+            restoreSelectionAndScroll()
+            scheduleHighlight(delayNanoseconds: 0)
+            scheduleFormatState(delayNanoseconds: 0)
+        } else {
+            textView.isEditable = false
+            Task { @MainActor [weak self] in
+                self?.loadIfNeeded()
+            }
+        }
+    }
+
+    @discardableResult
+    func detach() -> Double {
+        let scrollY = currentScrollPosition
+        savedScrollPosition = scrollY
+        textView?.dismissLanguagePopover()
+        textView?.onSelectCodeBoxLanguage = nil
+        textView?.onImportImageFiles = nil
+        textView?.onImportImageData = nil
+        textView = nil
+        scrollView = nil
+        Task { @MainActor in
+            self.flushSave()
+        }
+        return scrollY
+    }
+
+    // MARK: - Loading
+
+    func loadIfNeeded() {
+        guard !isLoaded, loadTask == nil else { return }
+        isLoading = true
+        textView?.isEditable = false
+
+        let id = noteID
+        let coreRef = core
+
+        loadTask = Task { [weak self] in
+            do {
+                let doc = try await Task.detached(priority: .userInitiated) {
+                    try coreRef.readNote(id: id)
+                }.value
+
+                guard let self, !Task.isCancelled else { return }
+                self.loadTask = nil
+                self.text = doc.text
+                self.isLoaded = true
+                self.isLoading = false
+                self.editVersion = 0
+                self.lastSavedVersion = 0
+                self.inFlightSaveVersion = nil
+                self.isDirty = false
+                if doc.summary.modifiedUnix > 0 {
+                    self.lastSaved = Date(timeIntervalSince1970: TimeInterval(doc.summary.modifiedUnix))
+                }
+
+                self.applyLoadedTextToTextView(resetUndo: true)
+                self.restoreSelectionAndScroll()
+                self.scheduleHighlight(delayNanoseconds: 0)
+                self.scheduleFormatState(delayNanoseconds: 0)
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.loadTask = nil
+                self.isLoading = false
+                self.onError?(error)
+            }
+        }
+    }
+
+    func reloadFromDiskIfClean() {
+        guard isLoaded, !isDirty, !isSaving, loadTask == nil else { return }
+        let id = noteID
+        let coreRef = core
+
+        Task { [weak self] in
+            guard let doc = try? await Task.detached(priority: .utility, operation: {
+                try coreRef.readNote(id: id)
+            }).value else {
+                return
+            }
+            guard let self,
+                  self.isLoaded,
+                  !self.isDirty,
+                  !self.isSaving,
+                  doc.text != self.text
+            else {
+                return
+            }
+
+            let previousSelection = self.selection
+            self.text = doc.text
+            if doc.summary.modifiedUnix > 0 {
+                self.lastSaved = Date(timeIntervalSince1970: TimeInterval(doc.summary.modifiedUnix))
+            }
+            self.applyLoadedTextToTextView(resetUndo: true)
+
+            let newLength = (doc.text as NSString).length
+            let clampedLoc = max(0, min(previousSelection.location, newLength))
+            let clampedLen = max(0, min(previousSelection.length, newLength - clampedLoc))
+            self.selection = NSRange(location: clampedLoc, length: clampedLen)
+            self.scheduleHighlight(delayNanoseconds: 0)
+            self.scheduleFormatState(delayNanoseconds: 0)
+        }
+    }
+
+    // MARK: - Theme
+
+    func updateTheme(themeID newThemeID: String) {
+        guard themeID != newThemeID else { return }
+        themeID = newThemeID
+        palette = editorColors(themeId: newThemeID)
+        applyPaletteToViews()
+        applyTypingAttributes()
+        if isLoaded {
+            scheduleHighlight(delayNanoseconds: 0)
+        }
+    }
+
+    func updateLineWidthLimit(_ enabled: Bool) {
+        limitLineWidth = enabled
+    }
+
+    // MARK: - Public Editing Hook (S2b / S2c)
+
+    /// 套用來自核心 `applyFormat` 等工具的最小範圍文字修改（保留 AppKit 復原堆疊並更新選取範圍）
+    func apply(_ edit: TextEdit) {
+        guard isLoaded, let textView else { return }
+        let currentLength = (textView.string as NSString).length
+        let start = min(Int(edit.start), currentLength)
+        let end = max(start, min(Int(edit.end), currentLength))
+        let replaceRange = NSRange(location: start, length: end - start)
+
+        if replaceRange.length > 0 || !edit.newText.isEmpty {
+            guard textView.shouldChangeText(in: replaceRange, replacementString: edit.newText) else {
+                return
+            }
+            textView.replaceCharacters(in: replaceRange, with: edit.newText)
+            textView.didChangeText()
+        }
+
+        let newLength = (textView.string as NSString).length
+        let selStart = min(Int(edit.selStart), newLength)
+        let selEnd = max(selStart, min(Int(edit.selEnd), newLength))
+        let newSelection = NSRange(location: selStart, length: selEnd - selStart)
+
+        textView.setSelectedRange(newSelection)
+        textView.scrollRangeToVisible(newSelection)
+        if let window = textView.window, window.firstResponder !== textView {
+            window.makeFirstResponder(textView)
+        }
+        syncSelectionFromTextView(newSelection)
+        scheduleFormatState(delayNanoseconds: 0)
+    }
+
+    /// 執行格式工具列或快捷鍵指令並套用最小範圍替換
+    func applyFormatCommand(_ command: FormatCommand) {
+        guard isLoaded else { return }
+        let sel = clampedSelection()
+        let edit = applyFormat(
+            text: text,
+            selStart: UInt32(clamping: sel.location),
+            selEnd: UInt32(clamping: sel.location + sel.length),
+            command: command
+        )
+        apply(edit)
+    }
+
+    /// 透過核心匯入本機圖片至 Vault 的 assets 目錄，並在目前選取位置插入 Markdown 圖片語法
+    func insertImage(fromPath path: String) {
+        insertImages(fromPaths: [path], at: nil)
+    }
+
+    /// 透過核心匯入一或多個本機圖片網址（貼上或拖放），並在插入點或拖放位置插入 `![](path)`
+    func insertImages(fromURLs urls: [URL], at utf16Offset: Int? = nil) {
+        let paths = urls.map(\.path)
+        insertImages(fromPaths: paths, at: utf16Offset)
+    }
+
+    /// 透過核心匯入一或多個本機圖片路徑（背景執行），完成後插入對應的 Markdown 圖片語法
+    func insertImages(fromPaths paths: [String], at utf16Offset: Int? = nil) {
+        guard isLoaded, !paths.isEmpty else { return }
+        let id = noteID
+        let coreRef = core
+
+        Task { [weak self] in
+            do {
+                let relativePaths = try await Task.detached(priority: .userInitiated) {
+                    var results: [String] = []
+                    results.reserveCapacity(paths.count)
+                    for path in paths {
+                        let relativePath = try coreRef.addAssetFromPath(noteId: id, path: path)
+                        results.append(relativePath)
+                    }
+                    return results
+                }.value
+
+                guard let self, self.isLoaded, !relativePaths.isEmpty else { return }
+                let markdown = relativePaths.map { "![](\($0))" }.joined(separator: "\n")
+                self.insertMarkdown(markdown, at: utf16Offset)
+            } catch {
+                self?.onError?(error)
+            }
+        }
+    }
+
+    /// 透過核心將剪貼簿或拖放的點陣圖 PNG 位元組寫入 Vault 的 assets 目錄，並插入 `![](path)`
+    func insertImage(pngData: Data, ext: String = "png", at utf16Offset: Int? = nil) {
+        guard isLoaded, !pngData.isEmpty else { return }
+        let id = noteID
+        let coreRef = core
+
+        Task { [weak self] in
+            do {
+                let relativePath = try await Task.detached(priority: .userInitiated) {
+                    try coreRef.addAsset(noteId: id, bytes: pngData, ext: ext)
+                }.value
+
+                guard let self, self.isLoaded else { return }
+                self.insertMarkdown("![](\(relativePath))", at: utf16Offset)
+            } catch {
+                self?.onError?(error)
+            }
+        }
+    }
+
+    private func insertMarkdown(_ markdown: String, at utf16Offset: Int?) {
+        let replaceRange: NSRange
+        if let utf16Offset {
+            let maxLength = (text as NSString).length
+            let clamped = max(0, min(utf16Offset, maxLength))
+            replaceRange = NSRange(location: clamped, length: 0)
+        } else {
+            replaceRange = clampedSelection()
+        }
+
+        let start = UInt32(clamping: replaceRange.location)
+        let end = UInt32(clamping: replaceRange.location + replaceRange.length)
+        let insertedLength = UInt32(clamping: (markdown as NSString).length)
+        let cursorAfter = start + insertedLength
+        let edit = TextEdit(
+            start: start,
+            end: end,
+            newText: markdown,
+            selStart: cursorAfter,
+            selEnd: cursorAfter
+        )
+        textView?.breakUndoCoalescing()
+        apply(edit)
+    }
+
+    /// 改寫指定程式碼區塊開頭圍欄行的語言標記（只替換語言 token，經由復原安全路徑）
+    func updateCodeBoxLanguage(for codeBox: CodeBoxRange, to newLanguage: String) {
+        guard isLoaded, let textView else { return }
+        let nsText = textView.string as NSString
+        guard let edit = CodeFenceHelper.languageTokenEdit(
+            for: codeBox,
+            newLanguage: newLanguage,
+            in: nsText
+        ) else {
+            if let window = textView.window, window.firstResponder !== textView {
+                window.makeFirstResponder(textView)
+            }
+            return
+        }
+
+        let oldSelection = textView.selectedRange()
+        let replacementLength = (edit.replacement as NSString).length
+        let delta = replacementLength - edit.range.length
+        let editEnd = NSMaxRange(edit.range)
+        let oldSelEnd = NSMaxRange(oldSelection)
+
+        let adjustedSelection: NSRange
+        if oldSelEnd <= edit.range.location {
+            adjustedSelection = oldSelection
+        } else if oldSelection.location >= editEnd {
+            adjustedSelection = NSRange(
+                location: max(0, oldSelection.location + delta),
+                length: oldSelection.length
+            )
+        } else {
+            adjustedSelection = NSRange(location: edit.range.location + replacementLength, length: 0)
+        }
+
+        textView.breakUndoCoalescing()
+        if textView.applyUndoSafeEdit(
+            in: edit.range,
+            replacement: edit.replacement,
+            newSelection: adjustedSelection
+        ) {
+            scheduleHighlight(delayNanoseconds: 0)
+        }
+
+        if let window = textView.window, window.firstResponder !== textView {
+            window.makeFirstResponder(textView)
+        }
+    }
+
+    // MARK: - NSTextViewDelegate Callbacks
+
+    func handleTextDidChange() {
+        guard !isApplyingLoadedText, isLoaded, let textView else { return }
+        let updatedText = textView.string
+        text = updatedText
+        editVersion &+= 1
+        isDirty = true
+        textView.isCodeBoxesUpToDate = false
+
+        syncSelectionFromTextView(textView.selectedRange())
+        scheduleHighlight(delayNanoseconds: Self.highlightDebounceNanoseconds)
+        scheduleFormatState()
+        scheduleDebouncedSave()
+    }
+
+    func handleSelectionDidChange() {
+        guard let textView else { return }
+        syncSelectionFromTextView(textView.selectedRange())
+
+        if !textView.hasMarkedText(),
+           let pending = pendingHighlightResult,
+           pending.text == textView.string
+        {
+            pendingHighlightResult = nil
+            applyHighlightResult(pending.result, expectedText: pending.text)
+        }
+    }
+
+    // MARK: - Saving
+
+    private static func configuredSaveDebounceNanoseconds() -> UInt64 {
+        let raw = (UserDefaults.standard.object(forKey: "autosaveDelay") as? NSNumber)?.doubleValue
+            ?? defaultSaveDelaySeconds
+        let clamped = raw.isFinite
+            ? min(max(raw, minSaveDelaySeconds), maxSaveDelaySeconds)
+            : defaultSaveDelaySeconds
+        return UInt64((clamped * 1_000_000_000).rounded())
+    }
+
+    private func scheduleDebouncedSave() {
+        saveDebounceTask?.cancel()
+        let delay = Self.configuredSaveDebounceNanoseconds()
+        saveDebounceTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.flushSave()
+        }
+    }
+
+    /// 立即將未儲存修改排入背景寫檔（序列化排程，避免舊寫入覆蓋新內容）
+    func flushSave() {
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+
+        guard isLoaded,
+              editVersion != lastSavedVersion,
+              inFlightSaveVersion != editVersion
+        else {
+            return
+        }
+
+        let snapshotText = text
+        let snapshotVersion = editVersion
+        let id = noteID
+        let coreRef = core
+        let previousSave = inFlightSaveTask
+
+        inFlightSaveVersion = snapshotVersion
+        isSaving = true
+
+        let saveTask = Task.detached(priority: .utility) { [weak self] in
+            await previousSave?.value
+            do {
+                let summary = try coreRef.saveNote(id: id, text: snapshotText)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    if snapshotVersion > self.lastSavedVersion {
+                        self.lastSavedVersion = snapshotVersion
+                    }
+                    if self.inFlightSaveVersion == snapshotVersion {
+                        self.inFlightSaveVersion = nil
+                        self.isSaving = false
+                    }
+                    self.isDirty = self.editVersion != self.lastSavedVersion
+                    self.lastSaved = Date()
+                    self.onSaved?(summary)
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    if self.inFlightSaveVersion == snapshotVersion {
+                        self.inFlightSaveVersion = nil
+                        self.isSaving = false
+                    }
+                    self.isDirty = self.editVersion != self.lastSavedVersion
+                    self.onError?(error)
+                }
+            }
+        }
+        inFlightSaveTask = saveTask
+    }
+
+    /// 同步寫檔（僅用於 App 即將結束或切換 Vault 時確保資料不遺失）
+    func flushSaveSync() {
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+        guard isLoaded, editVersion != lastSavedVersion else { return }
+
+        let snapshotVersion = editVersion
+        do {
+            let summary = try core.saveNote(id: noteID, text: text)
+            lastSavedVersion = snapshotVersion
+            inFlightSaveVersion = nil
+            isSaving = false
+            isDirty = false
+            lastSaved = Date()
+            onSaved?(summary)
+        } catch {
+            onError?(error)
+        }
+    }
+
+    /// 取消尚未執行的排程（例如筆記被刪除時呼叫，避免將已刪除內容寫回磁碟）
+    func cancelPendingSave() {
+        loadTask?.cancel()
+        loadTask = nil
+        highlightTask?.cancel()
+        highlightTask = nil
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+        selectionStatsTask?.cancel()
+        selectionStatsTask = nil
+        formatStateTask?.cancel()
+        formatStateTask = nil
+        isLoaded = false
+        isDirty = false
+        inFlightSaveVersion = nil
+    }
+
+    // MARK: - Highlighting & Word Stats
+
+    private func scheduleHighlight(delayNanoseconds: UInt64) {
+        highlightTask?.cancel()
+        highlightGeneration &+= 1
+        let generation = highlightGeneration
+        let targetText = text
+        let targetThemeID = themeID
+
+        highlightTask = Task { [weak self] in
+            if delayNanoseconds > 0 {
+                do {
+                    try await Task.sleep(nanoseconds: delayNanoseconds)
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+
+            let (result, stats) = await Task.detached(priority: .userInitiated) {
+                let hl = highlight(text: targetText, themeId: targetThemeID)
+                let st = wordStats(text: targetText)
+                return (hl, st)
+            }.value
+
+            guard let self, !Task.isCancelled, generation == self.highlightGeneration else { return }
+            self.documentStats = stats
+            if !self.hasSelection {
+                self.displayedWordStats = stats
+            } else {
+                self.scheduleSelectionStats()
+            }
+            self.applyHighlightResult(result, expectedText: targetText)
+        }
+    }
+
+    private func scheduleSelectionStats() {
+        selectionStatsTask?.cancel()
+        let currentSelection = selection
+        let currentText = text
+        let utf16Length = (currentText as NSString).length
+
+        guard currentSelection.length > 0, utf16Length > 0 else {
+            hasSelection = false
+            selectionStats = nil
+            displayedWordStats = documentStats
+            return
+        }
+
+        let start = max(0, min(currentSelection.location, utf16Length))
+        let end = max(start, min(currentSelection.location + currentSelection.length, utf16Length))
+        guard end > start else {
+            hasSelection = false
+            selectionStats = nil
+            displayedWordStats = documentStats
+            return
+        }
+
+        selectionStatsGeneration &+= 1
+        let generation = selectionStatsGeneration
+        let startU32 = UInt32(clamping: start)
+        let endU32 = UInt32(clamping: end)
+
+        selectionStatsTask = Task { [weak self] in
+            let stats = await Task.detached(priority: .userInitiated) {
+                wordStatsRange(text: currentText, start: startU32, end: endU32)
+            }.value
+
+            guard let self, !Task.isCancelled, generation == self.selectionStatsGeneration else { return }
+            self.hasSelection = true
+            self.selectionStats = stats
+            self.displayedWordStats = stats
+        }
+    }
+
+    private func scheduleFormatState(delayNanoseconds: UInt64 = Self.formatStateDebounceNanoseconds) {
+        formatStateTask?.cancel()
+        guard isLoaded else { return }
+
+        formatStateGeneration &+= 1
+        let generation = formatStateGeneration
+        let snapshotText = text
+        let utf16Length = (snapshotText as NSString).length
+        let cursorOffset = max(0, min(selection.location, utf16Length))
+        let cursor = UInt32(clamping: cursorOffset)
+        let computeOffMain = utf16Length >= Self.formatStateOffMainThresholdUTF16
+
+        if delayNanoseconds == 0 && !computeOffMain {
+            let nextState = queryFormatState(text: snapshotText, cursor: cursor)
+            if formatState != nextState {
+                formatState = nextState
+            }
+            return
+        }
+
+        formatStateTask = Task { [weak self] in
+            if delayNanoseconds > 0 {
+                do {
+                    try await Task.sleep(nanoseconds: delayNanoseconds)
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+
+            let nextState: FormatStateInfo
+            if computeOffMain {
+                nextState = await Task.detached(priority: .userInitiated) {
+                    queryFormatState(text: snapshotText, cursor: cursor)
+                }.value
+            } else {
+                nextState = queryFormatState(text: snapshotText, cursor: cursor)
+            }
+
+            guard let self, !Task.isCancelled, generation == self.formatStateGeneration else { return }
+            if self.formatState != nextState {
+                self.formatState = nextState
+            }
+        }
+    }
+
+    private func clampedSelection() -> NSRange {
+        let length = (text as NSString).length
+        let loc = max(0, min(selection.location, length))
+        let len = max(0, min(selection.length, length - loc))
+        return NSRange(location: loc, length: len)
+    }
+
+    private func applyHighlightResult(_ result: HighlightResult, expectedText: String) {
+        codeBoxes = result.codeBoxes
+
+        guard let textView, let textStorage = textView.textStorage else { return }
+        guard textView.string == expectedText else { return }
+
+        // 輸入法組字中避免覆寫屬性導致組字底線或選字狀態異常
+        if textView.hasMarkedText() {
+            pendingHighlightResult = (expectedText, result)
+            return
+        }
+        pendingHighlightResult = nil
+
+        let totalLength = textStorage.length
+        let baseFont = resolvedFont(size: baseFontSize, monospace: false, bold: false, italic: false)
+        let baseForeground = NSColor(hex: palette.foreground) ?? .textColor
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: baseFont,
+            .foregroundColor: baseForeground,
+            .paragraphStyle: makeBaseParagraphStyle(),
+        ]
+
+        if totalLength > 0 {
+            let fullRange = NSRange(location: 0, length: totalLength)
+            let codeBoxBounds = Set(result.codeBoxes.map { RangeKey(start: $0.start, end: $0.end) })
+
+            textStorage.beginEditing()
+            textStorage.setAttributes(baseAttributes, range: fullRange)
+
+            for span in result.spans {
+                let start = Int(span.start)
+                let end = min(Int(span.end), totalLength)
+                guard start >= 0, end > start else { continue }
+                let range = NSRange(location: start, length: end - start)
+
+                var attrs: [NSAttributedString.Key: Any] = [:]
+                if let hex = span.color, let color = NSColor(hex: hex) {
+                    attrs[.foregroundColor] = color
+                }
+
+                // 圍欄程式碼區塊已由 CodeBoxRenderer 繪製圓角底色，略過文字背景屬性以免遮蓋選取反白
+                let isFencedCodeBoxSpan: Bool
+                switch span.kind {
+                case .codeBlock, .mermaidBlock:
+                    isFencedCodeBoxSpan = codeBoxBounds.contains(RangeKey(start: span.start, end: span.end))
+                default:
+                    isFencedCodeBoxSpan = false
+                }
+
+                if !isFencedCodeBoxSpan,
+                   let bgHex = span.background,
+                   let bgColor = NSColor(hex: bgHex)
+                {
+                    attrs[.backgroundColor] = bgColor
+                }
+
+                if span.underline {
+                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                }
+                if span.strikethrough {
+                    attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                }
+
+                if !attrs.isEmpty {
+                    textStorage.addAttributes(attrs, range: range)
+                }
+
+                let hasFontChange = span.bold
+                    || span.italic
+                    || span.monospace
+                    || abs(span.fontScale - 1.0) >= 0.001
+
+                if hasFontChange {
+                    applyMergedFont(
+                        to: textStorage,
+                        in: range,
+                        addMonospace: span.monospace,
+                        addBold: span.bold,
+                        addItalic: span.italic,
+                        fontScale: span.fontScale
+                    )
+                }
+            }
+
+            textStorage.endEditing()
+        }
+
+        textView.typingAttributes = baseAttributes
+        textView.updateCodeBoxes(result.codeBoxes, isUpToDate: true)
+    }
+
+    private struct RangeKey: Hashable {
+        let start: UInt32
+        let end: UInt32
+    }
+
+    private func applyMergedFont(
+        to textStorage: NSTextStorage,
+        in range: NSRange,
+        addMonospace: Bool,
+        addBold: Bool,
+        addItalic: Bool,
+        fontScale: Float
+    ) {
+        let hasCustomScale = abs(fontScale - 1.0) >= 0.001
+        let scaledSize = baseFontSize * CGFloat(fontScale)
+
+        var updates: [(NSRange, NSFont)] = []
+        textStorage.enumerateAttribute(.font, in: range, options: []) { value, subrange, _ in
+            let existingFont = value as? NSFont
+            let existingKey = existingFont.flatMap { fontKeyByFont[$0] }
+            let currentSize = existingFont?.pointSize ?? baseFontSize
+            let targetSize = hasCustomScale ? scaledSize : currentSize
+            let targetMonospace = (existingKey?.monospace ?? false) || addMonospace
+            let targetBold = (existingKey?.bold ?? false) || addBold
+            let targetItalic = (existingKey?.italic ?? false) || addItalic
+
+            let merged = resolvedFont(
+                size: targetSize,
+                monospace: targetMonospace,
+                bold: targetBold,
+                italic: targetItalic
+            )
+            updates.append((subrange, merged))
+        }
+        for (subrange, font) in updates {
+            textStorage.addAttribute(.font, value: font, range: subrange)
+        }
+    }
+
+    private func resolvedFont(
+        size: CGFloat,
+        monospace: Bool,
+        bold: Bool,
+        italic: Bool
+    ) -> NSFont {
+        let key = FontKey(
+            sizeTenths: max(60, Int((size * 10).rounded())),
+            monospace: monospace,
+            bold: bold,
+            italic: italic
+        )
+        if let cached = fontCache[key] {
+            return cached
+        }
+
+        let finalFont: NSFont
+        if !monospace && !editorFontFamily.isEmpty {
+            var traits: NSFontTraitMask = []
+            if bold { traits.insert(.boldFontMask) }
+            if italic { traits.insert(.italicFontMask) }
+            let weight = bold ? 9 : 5
+            if let custom = NSFontManager.shared.font(
+                withFamily: editorFontFamily,
+                traits: traits,
+                weight: weight,
+                size: size
+            ) {
+                finalFont = custom
+            } else {
+                let fallback = NSFont.systemFont(ofSize: size, weight: bold ? .bold : .regular)
+                finalFont = italic
+                    ? NSFontManager.shared.convert(fallback, toHaveTrait: .italicFontMask)
+                    : fallback
+            }
+        } else {
+            let weight: NSFont.Weight = bold ? .bold : .regular
+            let base: NSFont = monospace
+                ? NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+                : NSFont.systemFont(ofSize: size, weight: weight)
+            finalFont = italic
+                ? NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+                : base
+        }
+
+        fontCache[key] = finalFont
+        fontKeyByFont[finalFont] = key
+        return finalFont
+    }
+
+    private func makeBaseParagraphStyle() -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 3
+        return style
+    }
+
+    // MARK: - View Synchronization Helpers
+
+    private func applyLoadedTextToTextView(resetUndo: Bool) {
+        guard let textView else { return }
+        isApplyingLoadedText = true
+        textView.string = text
+        isApplyingLoadedText = false
+        textView.isEditable = true
+        textView.updateCodeBoxes([], isUpToDate: false)
+        if resetUndo {
+            textView.undoManager?.removeAllActions()
+        }
+        applyTypingAttributes()
+    }
+
+    private func applyPaletteToViews() {
+        let background = NSColor(hex: palette.background) ?? .textBackgroundColor
+        let foreground = NSColor(hex: palette.foreground) ?? .textColor
+        let cursor = NSColor(hex: palette.cursor) ?? foreground
+        let selectionColor = NSColor(hex: palette.selection) ?? .selectedTextBackgroundColor
+
+        scrollView?.backgroundColor = background
+
+        if let textView {
+            textView.editorBackgroundColor = background
+            textView.badgeForegroundColor = foreground
+            textView.textColor = foreground
+            textView.insertionPointColor = cursor
+            textView.selectedTextAttributes = [.backgroundColor: selectionColor]
+            textView.needsDisplay = true
+        }
+    }
+
+    private func applyTypingAttributes() {
+        guard let textView else { return }
+        let baseFont = resolvedFont(size: baseFontSize, monospace: false, bold: false, italic: false)
+        let foreground = NSColor(hex: palette.foreground) ?? .textColor
+        textView.typingAttributes = [
+            .font: baseFont,
+            .foregroundColor: foreground,
+            .paragraphStyle: makeBaseParagraphStyle(),
+        ]
+    }
+
+    private func applyLineWidthConfigurationToTextView() {
+        guard let textView else { return }
+        let baseFont = resolvedFont(size: baseFontSize, monospace: false, bold: false, italic: false)
+        textView.updateLineWidthConfiguration(limitLineWidth: limitLineWidth, referenceFont: baseFont)
+    }
+
+    private func syncSelectionFromTextView(_ rawRange: NSRange) {
+        let length = (text as NSString).length
+        let loc = max(0, min(rawRange.location, length))
+        let len = max(0, min(rawRange.length, length - loc))
+        let clamped = NSRange(location: loc, length: len)
+
+        if selection != clamped {
+            isSyncingSelectionFromTextView = true
+            selection = clamped
+            isSyncingSelectionFromTextView = false
+            scheduleSelectionStats()
+            scheduleFormatState()
+        }
+    }
+
+    private func syncSelectionToTextView() {
+        guard let textView else { return }
+        let length = (textView.string as NSString).length
+        let loc = max(0, min(selection.location, length))
+        let len = max(0, min(selection.length, length - loc))
+        let clamped = NSRange(location: loc, length: len)
+        if textView.selectedRange() != clamped {
+            textView.setSelectedRange(clamped)
+        }
+    }
+
+    private func restoreSelectionAndScroll() {
+        syncSelectionToTextView()
+        guard let scrollView, savedScrollPosition > 0 else { return }
+        let targetY = CGFloat(savedScrollPosition)
+        DispatchQueue.main.async { [weak scrollView] in
+            guard let scrollView else { return }
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+    }
+}

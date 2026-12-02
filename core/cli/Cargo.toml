@@ -1,0 +1,24 @@
+[package]
+name = "notepad-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "notepad"
+path = "src/main.rs"
+
+[dependencies]
+notepad-vault = { path = "../crates/vault" }
+notepad-sync = { path = "../crates/sync" }
+notepad-index = { version = "0.1.0", path = "../crates/index" }
+notepad-merge = { version = "0.1.0", path = "../crates/merge" }
+notepad-markdown = { version = "0.1.0", path = "../crates/markdown" }
+notepad-highlight = { version = "0.1.0", path = "../crates/highlight" }
+notepad-codehl = { version = "0.1.0", path = "../crates/codehl" }
+notepad-format = { version = "0.1.0", path = "../crates/format" }
+notepad-theme = { version = "0.1.0", path = "../crates/theme" }
+notepad-stats = { version = "0.1.0", path = "../crates/stats" }
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'sha256-uha2D9vII3fJc8i3E6HY8XkpBIO7IwleFI0yAm4k9Ik='; img-src 'self' vault: data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
+  <title>筆記預覽</title>
+  <link rel="stylesheet" href="style.css" />
+  <style id="theme-vars">/*THEME_VARS*/</style>
+</head>
+<body>
+  <main id="content"><!--BODY--></main>
+  <script src="mermaid.min.js"></script>
+  <script>
+(function () {
+  "use strict";
+
+  function fallbackCopy(text) {
+    return new Promise(function (resolve, reject) {
+      var textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.top = "-9999px";
+      textarea.style.left = "-9999px";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+
+      var selection = document.getSelection();
+      var savedRange =
+        selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+
+      textarea.focus();
+      textarea.select();
+      textarea.setSelectionRange(0, text.length);
+
+      var ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch (_err) {
+        ok = false;
+      }
+
+      document.body.removeChild(textarea);
+      if (savedRange && selection) {
+        selection.removeAllRanges();
+        selection.addRange(savedRange);
+      }
+
+      if (ok) {
+        resolve();
+      } else {
+        reject(new Error("copy failed"));
+      }
+    });
+  }
+
+  function copyText(text) {
+    if (
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      return navigator.clipboard.writeText(text).catch(function () {
+        return fallbackCopy(text);
+      });
+    }
+    return fallbackCopy(text);
+  }
+
+  function flashButton(btn, message, copied) {
+    if (!btn.dataset.origLabel) {
+      btn.dataset.origLabel = btn.textContent || "複製";
+    }
+    if (btn._copyTimer) {
+      clearTimeout(btn._copyTimer);
+    }
+    btn.textContent = message;
+    btn.classList.toggle("is-copied", Boolean(copied));
+    btn._copyTimer = setTimeout(function () {
+      btn.textContent = btn.dataset.origLabel || "複製";
+      btn.classList.remove("is-copied");
+      btn._copyTimer = null;
+    }, 1500);
+  }
+
+  function setupCopyButtons() {
+    document.addEventListener("click", function (event) {
+      var target = event.target;
+      if (!target || typeof target.closest !== "function") {
+        return;
+      }
+      var btn = target.closest(".codebox-copy");
+      if (!btn) {
+        return;
+      }
+      var box = btn.closest(".codebox");
+      if (!box) {
+        return;
+      }
+      var codeEl = box.querySelector("pre > code") || box.querySelector("pre");
+      var text = codeEl ? codeEl.textContent || "" : "";
+      copyText(text).then(
+        function () {
+          flashButton(btn, "已複製", true);
+        },
+        function () {
+          flashButton(btn, "複製失敗", false);
+        }
+      );
+    });
+  }
+
+  function hardenExternalLinks() {
+    var links = document.querySelectorAll("#content a[href]");
+    for (var i = 0; i < links.length; i++) {
+      var link = links[i];
+      var href = (link.getAttribute("href") || "").trim();
+      if (/^(https?:)?\/\//i.test(href)) {
+        var rel = (link.getAttribute("rel") || "")
+          .split(/\s+/)
+          .filter(Boolean);
+        if (rel.indexOf("noopener") === -1) {
+          rel.push("noopener");
+        }
+        link.setAttribute("rel", rel.join(" "));
+      }
+    }
+  }
+
+  function cleanupStrayMermaidErrors() {
+    var stray = document.querySelectorAll(
+      'body > div[id^="d"] > svg[aria-roledescription="error"]'
+    );
+    for (var i = 0; i < stray.length; i++) {
+      var wrapper = stray[i].parentNode;
+      if (wrapper && wrapper.parentNode === document.body) {
+        document.body.removeChild(wrapper);
+      }
+    }
+  }
+
+  function showMermaidError(block, source, err) {
+    cleanupStrayMermaidErrors();
+
+    var box = document.createElement("div");
+    box.className = "mermaid-error";
+    box.setAttribute("role", "alert");
+
+    var title = document.createElement("div");
+    title.className = "mermaid-error-title";
+    title.textContent = "Mermaid 圖表渲染失敗";
+    box.appendChild(title);
+
+    var msg = document.createElement("p");
+    msg.className = "mermaid-error-message";
+    msg.textContent =
+      err && err.message ? err.message : String(err || "未知錯誤");
+    box.appendChild(msg);
+
+    if (source.trim()) {
+      var pre = document.createElement("pre");
+      pre.className = "mermaid-error-source";
+      var code = document.createElement("code");
+      code.textContent = source;
+      pre.appendChild(code);
+      box.appendChild(pre);
+    }
+
+    if (block.parentNode) {
+      block.parentNode.replaceChild(box, block);
+    }
+  }
+
+  function renderMermaid() {
+    if (
+      !window.mermaid ||
+      typeof window.mermaid.initialize !== "function" ||
+      typeof window.mermaid.run !== "function"
+    ) {
+      return;
+    }
+
+    var blocks = Array.prototype.slice.call(
+      document.querySelectorAll("pre.mermaid")
+    );
+    var themeAttr = document.documentElement.getAttribute("data-theme");
+    window.mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      flowchart: { htmlLabels: false },
+      theme: themeAttr === "dark" ? "dark" : "default",
+    });
+
+    if (blocks.length === 0) {
+      return;
+    }
+
+    var chain = Promise.resolve();
+    blocks.forEach(function (block, index) {
+      chain = chain.then(function () {
+        var source = block.textContent || "";
+        var selector = 'pre.mermaid[data-mermaid-index="' + index + '"]';
+        block.setAttribute("data-mermaid-index", String(index));
+        try {
+          return Promise.resolve(
+            window.mermaid.run({ querySelector: selector })
+          ).catch(function (err) {
+            showMermaidError(block, source, err);
+          });
+        } catch (err) {
+          showMermaidError(block, source, err);
+          return undefined;
+        }
+      });
+    });
+  }
+
+  setupCopyButtons();
+  hardenExternalLinks();
+  renderMermaid();
+})();
+  </script>
+</body>
+</html>

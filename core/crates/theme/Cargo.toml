@@ -1,0 +1,12 @@
+[package]
+name = "notepad-theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+toml = "1.2.3"
+
+[dev-dependencies]
+notepad-codehl = { path = "../codehl" }

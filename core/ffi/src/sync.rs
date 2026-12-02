@@ -1,0 +1,183 @@
+use std::sync::PoisonError;
+use std::time::SystemTime;
+
+use notepad_sync::{
+    CredentialError, Credentials, LocalDirRemote, RemoteStorage, Schedule, Scheduler, WebDavRemote,
+};
+use notepad_vault::Vault;
+
+use crate::notes::unix_seconds;
+use crate::{count_u32, CoreError, NotepadCore};
+
+#[derive(uniffi::Enum)]
+pub enum SyncTarget {
+    None,
+    LocalDir { path: String },
+    WebDav { url: String, username: String },
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncReport {
+    pub uploaded: u32,
+    pub downloaded: u32,
+    pub merged: u32,
+    pub conflicts: u32,
+    pub deleted: u32,
+    pub finished_unix: i64,
+}
+
+#[uniffi::export(callback_interface)]
+pub trait SyncListener: Send + Sync {
+    fn on_sync_started(&self);
+    fn on_sync_finished(&self, report: SyncReport);
+    fn on_sync_failed(&self, error: CoreError);
+}
+
+#[uniffi::export]
+impl NotepadCore {
+    pub fn sync_now(&self, target: SyncTarget) -> Result<SyncReport, CoreError> {
+        let remote = target.open_remote()?;
+        run_sync(&self.vault()?, remote.as_deref())
+    }
+
+    pub fn start_auto_sync(
+        &self,
+        target: SyncTarget,
+        listener: Box<dyn SyncListener>,
+    ) -> Result<(), CoreError> {
+        let Some(remote) = target.open_remote()? else {
+            self.stop_auto_sync();
+            return Ok(());
+        };
+        let vault = self.vault()?;
+        let scheduler = Scheduler::start(Schedule::default(), move || {
+            listener.on_sync_started();
+            match run_sync(&vault, Some(remote.as_ref())) {
+                Ok(report) => listener.on_sync_finished(report),
+                Err(error) => listener.on_sync_failed(error),
+            }
+        });
+        let previous = self
+            .scheduler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(scheduler);
+        // Joining the worker can wait for a listener that calls back into this object.
+        drop(previous);
+        Ok(())
+    }
+
+    pub fn notify_edited(&self) {
+        if let Some(scheduler) = self
+            .scheduler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            scheduler.edited();
+        }
+    }
+
+    pub fn trigger_sync(&self) {
+        if let Some(scheduler) = self
+            .scheduler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            scheduler.trigger();
+        }
+    }
+
+    pub fn stop_auto_sync(&self) {
+        let scheduler = self
+            .scheduler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(scheduler);
+    }
+}
+
+#[uniffi::export]
+pub fn store_webdav_password(
+    url: String,
+    username: String,
+    password: String,
+) -> Result<(), CoreError> {
+    Ok(Credentials::store(
+        &webdav_account(&url, &username),
+        &password,
+    )?)
+}
+
+#[uniffi::export]
+pub fn has_webdav_password(url: String, username: String) -> bool {
+    Credentials::load(&webdav_account(&url, &username)).is_ok()
+}
+
+#[uniffi::export]
+pub fn remove_webdav_password(url: String, username: String) -> Result<(), CoreError> {
+    Ok(Credentials::remove(&webdav_account(&url, &username))?)
+}
+
+#[uniffi::export]
+pub fn test_webdav(url: String, username: String, password: String) -> Result<(), CoreError> {
+    Ok(WebDavRemote::new(&url, username, password)?.test_connection()?)
+}
+
+impl SyncTarget {
+    fn open_remote(self) -> Result<Option<Box<dyn RemoteStorage>>, CoreError> {
+        match self {
+            Self::None => Ok(None),
+            Self::LocalDir { path } => Ok(Some(Box::new(LocalDirRemote::open(path)?))),
+            Self::WebDav { url, username } => {
+                let password = Credentials::load(&webdav_account(&url, &username))?;
+                Ok(Some(Box::new(WebDavRemote::new(&url, username, password)?)))
+            }
+        }
+    }
+}
+
+fn webdav_account(url: &str, username: &str) -> String {
+    format!("webdav:{username}@{url}")
+}
+
+fn run_sync(vault: &Vault, remote: Option<&dyn RemoteStorage>) -> Result<SyncReport, CoreError> {
+    let report = match remote {
+        Some(remote) => notepad_sync::sync(vault, remote)?,
+        None => notepad_sync::SyncReport::default(),
+    };
+    Ok(SyncReport {
+        uploaded: count_u32(report.uploaded),
+        downloaded: count_u32(report.downloaded),
+        merged: count_u32(report.merged),
+        conflicts: count_u32(report.conflicts.len()),
+        deleted: count_u32(report.deleted_local.saturating_add(report.deleted_remote)),
+        finished_unix: unix_seconds(SystemTime::now()),
+    })
+}
+
+impl From<notepad_sync::Error> for CoreError {
+    fn from(error: notepad_sync::Error) -> Self {
+        let message = error.to_string();
+        if error.is_auth_failure() {
+            Self::Auth { message }
+        } else {
+            Self::Sync { message }
+        }
+    }
+}
+
+impl From<CredentialError> for CoreError {
+    fn from(error: CredentialError) -> Self {
+        let message = error.to_string();
+        match error {
+            CredentialError::Unsupported => Self::Unsupported { message },
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            error if error.is_missing() => Self::Auth { message },
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            CredentialError::Keyring(_) => Self::Io { message },
+        }
+    }
+}

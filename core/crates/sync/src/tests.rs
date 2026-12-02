@@ -1,0 +1,674 @@
+use std::fs;
+use std::path::Path;
+use std::time::SystemTime;
+
+use notepad_index::{Index, SyncState};
+use notepad_merge::{conflict_text, merge, MergeResult};
+use notepad_vault::{canonical_id, stem, NoteId, Vault};
+use tempfile::{tempdir, TempDir};
+
+use crate::journal::{ConflictCopy, Pending, Resolution};
+use crate::remote::etag;
+use crate::{sync, Error, LocalDirRemote, RemoteStorage};
+
+struct Fixture {
+    a: Vault,
+    b: Vault,
+    remote: LocalDirRemote,
+    temp: TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempdir().unwrap();
+        Self {
+            a: Vault::open(temp.path().join("a")).unwrap(),
+            b: Vault::open(temp.path().join("b")).unwrap(),
+            remote: LocalDirRemote::open(temp.path().join("remote")).unwrap(),
+            temp,
+        }
+    }
+
+    fn seed(&self, body: &str) -> NoteId {
+        let id = self.a.create_note_with_text("Example", "", body).unwrap();
+        sync(&self.a, &self.remote).unwrap();
+        sync(&self.b, &self.remote).unwrap();
+        id
+    }
+
+    fn remote_bytes(&self, path: &str) -> Vec<u8> {
+        self.remote.get(path).unwrap().unwrap().bytes
+    }
+}
+
+#[test]
+fn propagates_new_note_and_checkpoints_index_and_base() {
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    let note = pair.b.read_note(id).unwrap();
+    assert_eq!(note.text, pair.a.read_note(id).unwrap().text);
+    assert!(note.text.ends_with("original\n"));
+    assert_eq!(
+        fs::read(pair.b.root().join(".notepad/base").join(&note.path)).unwrap(),
+        note.text.as_bytes()
+    );
+
+    let entry = Index::open(&pair.b).unwrap().get(id).unwrap().unwrap();
+    assert_eq!(entry.path, note.path);
+    assert_eq!(entry.sync_state, SyncState::Synced);
+}
+
+#[test]
+fn propagates_edits_in_both_directions() {
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    pair.b.save_note(id, "edited in B\n").unwrap();
+    assert_eq!(sync(&pair.b, &pair.remote).unwrap().uploaded, 1);
+    assert_eq!(sync(&pair.a, &pair.remote).unwrap().downloaded, 1);
+    assert!(pair
+        .a
+        .read_note(id)
+        .unwrap()
+        .text
+        .ends_with("edited in B\n"));
+
+    pair.a.save_note(id, "edited in A\n").unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    assert!(pair
+        .b
+        .read_note(id)
+        .unwrap()
+        .text
+        .ends_with("edited in A\n"));
+}
+
+#[test]
+fn merges_non_overlapping_concurrent_edits() {
+    let pair = Fixture::new();
+    let id = pair.seed("first\nseparator\nlast\n");
+    pair.a.save_note(id, "local\nseparator\nlast\n").unwrap();
+    pair.b.save_note(id, "first\nseparator\nremote\n").unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+
+    let report = sync(&pair.a, &pair.remote).unwrap();
+    assert_eq!(report.merged, 1);
+    assert!(report.conflicts.is_empty());
+    let merged = pair.a.read_note(id).unwrap().text;
+    assert!(merged.ends_with("local\nseparator\nremote\n"));
+    sync(&pair.b, &pair.remote).unwrap();
+    assert_eq!(pair.b.read_note(id).unwrap().text, merged);
+}
+
+#[test]
+fn concurrent_note_edits_keep_local_and_copy_remote_with_new_id() {
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    pair.a.save_note(id, "local\n").unwrap();
+    pair.b.save_note(id, "remote\n").unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+
+    let report = sync(&pair.a, &pair.remote).unwrap();
+    let [path] = report.conflicts.as_slice() else {
+        panic!("expected one conflict: {report:?}");
+    };
+    let copy_id = canonical_id(stem(path)).unwrap();
+    assert_ne!(copy_id, id);
+    assert!(pair.a.read_note(id).unwrap().text.ends_with("local\n"));
+    let copy = pair.a.read_note(copy_id).unwrap();
+    assert!(copy.title.starts_with("Example (衝突 "));
+    assert!(copy.title.ends_with(')'));
+    assert!(copy.text.ends_with("remote\n"));
+    sync(&pair.b, &pair.remote).unwrap();
+    assert_eq!(pair.b.read_note(copy_id).unwrap().text, copy.text);
+    assert!(pair.b.read_note(id).unwrap().text.ends_with("local\n"));
+    assert!(sync(&pair.a, &pair.remote).unwrap().conflicts.is_empty());
+}
+
+#[test]
+fn independent_new_notes_at_the_same_path_conflict() {
+    let pair = Fixture::new();
+    let id = NoteId::generate();
+    let path = format!("{id}.md");
+    fs::write(pair.a.root().join(&path), "# New in A\n").unwrap();
+    fs::write(pair.b.root().join(&path), "# New in B\n").unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    let report = sync(&pair.a, &pair.remote).unwrap();
+    assert_eq!(report.conflicts.len(), 1);
+    assert_eq!(pair.remote_bytes(&path), b"# New in A\n");
+    let copy = pair
+        .a
+        .read_note(canonical_id(stem(&report.conflicts[0])).unwrap())
+        .unwrap();
+    assert!(copy.title.starts_with("New in B (衝突 "));
+    assert!(copy.text.ends_with("# New in B\n"));
+}
+
+#[test]
+fn independent_creations_conflict_even_with_identical_contents() {
+    let pair = Fixture::new();
+    fs::write(pair.a.root().join("shared.txt"), b"same\n").unwrap();
+    pair.remote.create("shared.txt", b"same\n").unwrap();
+    let report = sync(&pair.a, &pair.remote).unwrap();
+    let [copy] = report.conflicts.as_slice() else {
+        panic!("expected one conflict: {report:?}");
+    };
+    assert_eq!(fs::read(pair.a.root().join(copy)).unwrap(), b"same\n");
+}
+
+#[test]
+fn trash_restore_and_purge_propagate_with_assets() {
+    let pair = Fixture::new();
+    let folder = pair.a.create_folder("", "folder").unwrap();
+    let id = pair.a.create_note("Example", &folder).unwrap();
+    let image = pair.a.add_asset(id, &[0xff, 0x00], "png").unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+
+    pair.a.delete_note(id).unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    assert!(pair.b.list_notes().unwrap().is_empty());
+    assert_eq!(pair.b.list_trash().unwrap()[0].id, id);
+    assert!(!pair.b.root().join("assets").join(id.to_string()).exists());
+    assert!(pair.b.root().join(".trash").join(&image).exists());
+    assert!(Index::open(&pair.b).unwrap().get(id).unwrap().is_none());
+
+    let restored = pair.b.restore(id).unwrap();
+    assert_eq!(restored, folder.join(format!("{id}.md")));
+    sync(&pair.b, &pair.remote).unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    assert_eq!(pair.a.read_note(id).unwrap().path, restored);
+    assert_eq!(fs::read(pair.a.root().join(&image)).unwrap(), [0xff, 0x00]);
+    assert!(pair.a.list_trash().unwrap().is_empty());
+
+    pair.a.delete_note(id).unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    assert_eq!(pair.a.empty_trash().unwrap(), 1);
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    assert!(pair.b.list_trash().unwrap().is_empty());
+    assert!(pair.b.list_notes().unwrap().is_empty());
+    assert!(!pair.b.root().join(format!(".trash/{id}.md")).exists());
+    assert!(pair
+        .remote
+        .get(&format!(".trash/{id}.md"))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn edit_racing_trash_leaves_the_trashed_note_restorable() {
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    pair.a.delete_note(id).unwrap();
+    pair.b.save_note(id, "concurrent edit\n").unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    let report = sync(&pair.a, &pair.remote).unwrap();
+    assert_eq!(report.conflicts.len(), 1);
+    let copy = fs::read_to_string(pair.a.root().join(&report.conflicts[0])).unwrap();
+    assert!(copy.ends_with("concurrent edit\n"));
+
+    sync(&pair.b, &pair.remote).unwrap();
+    assert_eq!(pair.b.list_trash().unwrap()[0].id, id);
+    pair.b.restore(id).unwrap();
+    assert!(pair.b.read_note(id).unwrap().text.ends_with("original\n"));
+}
+
+#[test]
+fn crlf_and_bom_do_not_create_a_conflict() {
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    let note = pair.a.read_note(id).unwrap();
+    fs::write(
+        pair.a.root().join(&note.path),
+        format!("\u{feff}{}", note.text.replace('\n', "\r\n")),
+    )
+    .unwrap();
+    pair.b.save_note(id, "edited\n").unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+
+    let report = sync(&pair.a, &pair.remote).unwrap();
+    assert!(report.conflicts.is_empty());
+    let actual = fs::read_to_string(pair.a.root().join(&note.path)).unwrap();
+    assert_eq!(actual, pair.b.read_note(id).unwrap().text);
+    assert!(actual.ends_with("edited\n"));
+    assert!(!actual.contains('\r'));
+}
+
+#[test]
+fn binary_conflict_keeps_both_images() {
+    let pair = Fixture::new();
+    let id = pair.seed("body\n");
+    let image = pair.a.add_asset(id, &[0x00, 0xff], "png").unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+
+    // Raster formats stay opaque when the fixture bytes happen to be valid UTF-8.
+    let local = b"A\r\n";
+    let remote = b"B\r\n";
+    fs::write(pair.a.root().join(&image), local).unwrap();
+    fs::write(pair.b.root().join(&image), remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    let report = sync(&pair.a, &pair.remote).unwrap();
+    let [copy] = report.conflicts.as_slice() else {
+        panic!("expected one conflict: {report:?}");
+    };
+    assert!(canonical_id(stem(copy)).is_some());
+    assert_ne!(copy.as_path(), Path::new(&image));
+    assert_eq!(copy.parent(), Path::new(&image).parent());
+    assert_eq!(copy.extension().unwrap(), "png");
+    assert_eq!(fs::read(pair.a.root().join(&image)).unwrap(), local);
+    assert_eq!(fs::read(pair.a.root().join(copy)).unwrap(), remote);
+    sync(&pair.b, &pair.remote).unwrap();
+    assert_eq!(fs::read(pair.b.root().join(&image)).unwrap(), local);
+    assert_eq!(fs::read(pair.b.root().join(copy)).unwrap(), remote);
+}
+
+#[test]
+fn never_deletes_an_untracked_remote_file_and_ignores_private_paths() {
+    let pair = Fixture::new();
+    pair.remote.create("new.txt", b"keep\n").unwrap();
+    fs::write(pair.a.root().join(".DS_Store"), b"os").unwrap();
+    fs::write(pair.a.root().join(".notepad/private"), b"state").unwrap();
+    fs::write(pair.temp.path().join("remote/Thumbs.db"), b"os").unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    assert_eq!(fs::read(pair.a.root().join("new.txt")).unwrap(), b"keep\n");
+    assert!(!pair.a.root().join("Thumbs.db").exists());
+    assert!(!pair.temp.path().join("remote/.DS_Store").exists());
+    assert!(!pair.temp.path().join("remote/.notepad/private").exists());
+
+    fs::remove_file(pair.a.root().join("new.txt")).unwrap();
+    assert_eq!(sync(&pair.a, &pair.remote).unwrap().deleted_remote, 1);
+    assert!(pair.remote.get("new.txt").unwrap().is_none());
+}
+
+#[test]
+fn resumes_a_conflict_after_publishing_the_copy_to_the_remote() {
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    pair.a.save_note(id, "local\n").unwrap();
+    pair.b.save_note(id, "remote\n").unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+
+    let local = pair.a.read_note(id).unwrap().text;
+    let remote = pair.b.read_note(id).unwrap().text;
+    let copy_path = format!("{}.md", NoteId::generate());
+    let copy_bytes = conflict_text(&remote, "Example", SystemTime::now()).into_bytes();
+    let pending = Pending {
+        path: format!("{id}.md"),
+        local: Some(etag(local.as_bytes())),
+        remote: Some(etag(remote.as_bytes())),
+        resolution: Resolution::KeepLocal,
+        copy: Some(ConflictCopy {
+            path: copy_path.clone(),
+            bytes: copy_bytes.clone(),
+        }),
+    };
+    pending
+        .save(&pair.a.root().join(".notepad/sync-pending"))
+        .unwrap();
+    pair.remote.create(&copy_path, &copy_bytes).unwrap();
+
+    let report = sync(&pair.a, &pair.remote).unwrap();
+    assert_eq!(report.conflicts, [Path::new(&copy_path).to_path_buf()]);
+    assert_eq!(pair.a.list_notes().unwrap().len(), 2);
+    assert_eq!(pair.remote_bytes(&format!("{id}.md")), local.as_bytes());
+    assert_eq!(fs::read(pair.a.root().join(copy_path)).unwrap(), copy_bytes);
+    assert!(!pair.a.root().join(".notepad/sync-pending").exists());
+    assert!(sync(&pair.a, &pair.remote).unwrap().conflicts.is_empty());
+}
+
+#[test]
+fn resumes_initial_upload_without_an_independent_creation_conflict() {
+    let pair = Fixture::new();
+    let path = "new.txt";
+    let bytes = b"contents\n";
+    fs::write(pair.a.root().join(path), bytes).unwrap();
+    Pending {
+        path: path.into(),
+        local: Some(etag(bytes)),
+        remote: None,
+        resolution: Resolution::KeepLocal,
+        copy: None,
+    }
+    .save(&pair.a.root().join(".notepad/sync-pending"))
+    .unwrap();
+    pair.remote.create(path, bytes).unwrap();
+
+    assert!(sync(&pair.a, &pair.remote).unwrap().conflicts.is_empty());
+    assert_eq!(
+        fs::read(pair.a.root().join(".notepad/base").join(path)).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn resumes_a_merge_after_writing_the_remote() {
+    let pair = Fixture::new();
+    let id = pair.seed("first\nseparator\nlast\n");
+    let base = pair.a.read_note(id).unwrap().text;
+    pair.a.save_note(id, "local\nseparator\nlast\n").unwrap();
+    pair.b.save_note(id, "first\nseparator\nremote\n").unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+
+    let local = pair.a.read_note(id).unwrap().text;
+    let remote = pair.b.read_note(id).unwrap().text;
+    let MergeResult::Clean(merged) = merge(&base, &local, &remote) else {
+        panic!("fixture must merge cleanly");
+    };
+    let path = format!("{id}.md");
+    let pending = Pending {
+        path: path.clone(),
+        local: Some(etag(local.as_bytes())),
+        remote: Some(etag(remote.as_bytes())),
+        resolution: Resolution::Merge(merged.as_bytes().to_vec()),
+        copy: None,
+    };
+    pending
+        .save(&pair.a.root().join(".notepad/sync-pending"))
+        .unwrap();
+    let current = pair.remote.get(&path).unwrap().unwrap();
+    pair.remote
+        .put(&path, merged.as_bytes(), current.etag.as_deref())
+        .unwrap();
+
+    let report = sync(&pair.a, &pair.remote).unwrap();
+    assert_eq!(report.merged, 1);
+    assert!(report.conflicts.is_empty());
+    assert_eq!(pair.a.read_note(id).unwrap().text, merged);
+    assert!(sync(&pair.a, &pair.remote).unwrap().conflicts.is_empty());
+}
+
+#[test]
+fn remote_lists_size_and_checks_conditional_operations() {
+    let pair = Fixture::new();
+    let remote = &pair.remote;
+    remote.mkdir("folder/nested").unwrap();
+    remote.create("folder/nested/file", b"abc").unwrap();
+    let listing = remote.list().unwrap();
+    let entry = listing
+        .iter()
+        .find(|entry| entry.path == "folder/nested/file")
+        .unwrap();
+    assert_eq!(entry.size, 3);
+    assert!(entry.modified.is_some());
+    assert!(!entry.is_dir);
+    let version = entry.etag.as_deref().unwrap();
+    assert!(matches!(
+        remote.create(&entry.path, b"x"),
+        Err(Error::Changed(_))
+    ));
+
+    remote.put(&entry.path, b"updated", Some(version)).unwrap();
+    assert!(matches!(
+        remote.put(&entry.path, b"x", Some(version)),
+        Err(Error::Changed(_))
+    ));
+    assert!(matches!(
+        remote.delete(&entry.path, Some(version)),
+        Err(Error::Changed(_))
+    ));
+    assert!(matches!(
+        remote.move_file(&entry.path, "moved", Some(version)),
+        Err(Error::Changed(_))
+    ));
+    let latest = remote.get(&entry.path).unwrap().unwrap();
+    remote
+        .move_file(&entry.path, "moved", latest.etag.as_deref())
+        .unwrap();
+    assert_eq!(pair.remote_bytes("moved"), b"updated");
+    assert!(remote.remove_empty_dir("moved").is_err());
+    assert_eq!(pair.remote_bytes("moved"), b"updated");
+    assert!(remote.get(&entry.path).unwrap().is_none());
+    assert!(matches!(remote.get("../outside"), Err(Error::Invalid(_))));
+    assert!(matches!(
+        remote.get(".notepad/remote.guard"),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn refuses_a_second_sync_for_the_same_vault() {
+    let pair = Fixture::new();
+    let guard = notepad_vault::fs::lock_file(&pair.a.root().join(".notepad/sync.guard")).unwrap();
+    guard.lock().unwrap();
+    assert!(matches!(sync(&pair.a, &pair.remote), Err(Error::Busy)));
+    drop(guard);
+    sync(&pair.a, &pair.remote).unwrap();
+}
+
+type RequestHook<'a> = Box<dyn Fn(&str, &str) + Send + Sync + 'a>;
+
+struct CheckedRemote<'a> {
+    inner: &'a LocalDirRemote,
+    vault: &'a Vault,
+    on_request: RequestHook<'a>,
+    downloads: std::sync::atomic::AtomicUsize,
+    cache_hits: std::sync::atomic::AtomicUsize,
+}
+
+impl<'a> CheckedRemote<'a> {
+    fn new(inner: &'a LocalDirRemote, vault: &'a Vault) -> Self {
+        Self {
+            inner,
+            vault,
+            on_request: Box::new(|_, _| {}),
+            downloads: std::sync::atomic::AtomicUsize::new(0),
+            cache_hits: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn request(&self, operation: &str, path: &str) {
+        let guard =
+            notepad_vault::fs::lock_file(&self.vault.root().join(".notepad/vault.guard")).unwrap();
+        guard
+            .try_lock()
+            .expect("network request must not hold the vault lock");
+        drop(guard);
+        (self.on_request)(operation, path);
+    }
+}
+
+impl RemoteStorage for CheckedRemote<'_> {
+    fn list(&self) -> crate::Result<Vec<crate::RemoteEntry>> {
+        self.request("list", "");
+        self.inner.list()
+    }
+
+    fn get(&self, path: &str) -> crate::Result<Option<crate::RemoteFile>> {
+        self.get_cached(path, None)
+    }
+
+    fn get_cached(
+        &self,
+        path: &str,
+        cached: Option<crate::RemoteFile>,
+    ) -> crate::Result<Option<crate::RemoteFile>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.request("get", path);
+        let current = self.inner.get(path)?;
+        if let (Some(cached), Some(current)) = (&cached, &current) {
+            if cached.etag.is_some() && cached.etag == current.etag {
+                self.cache_hits.fetch_add(1, SeqCst);
+                return Ok(Some(cached.clone()));
+            }
+        }
+        if current.is_some() {
+            self.downloads.fetch_add(1, SeqCst);
+        }
+        Ok(current)
+    }
+
+    fn put(&self, path: &str, bytes: &[u8], tag: Option<&str>) -> crate::Result<()> {
+        self.request("put", path);
+        self.inner.put(path, bytes, tag)
+    }
+
+    fn create(&self, path: &str, bytes: &[u8]) -> crate::Result<()> {
+        self.request("create", path);
+        self.inner.create(path, bytes)
+    }
+
+    fn delete(&self, path: &str, tag: Option<&str>) -> crate::Result<()> {
+        self.request("delete", path);
+        self.inner.delete(path, tag)
+    }
+
+    fn mkdir(&self, path: &str) -> crate::Result<()> {
+        self.request("mkdir", path);
+        self.inner.mkdir(path)
+    }
+
+    fn remove_empty_dir(&self, path: &str) -> crate::Result<()> {
+        self.request("remove_empty_dir", path);
+        self.inner.remove_empty_dir(path)
+    }
+
+    fn move_file(&self, from: &str, to: &str, tag: Option<&str>) -> crate::Result<()> {
+        self.request("move", from);
+        self.inner.move_file(from, to, tag)
+    }
+
+    fn identity(&self) -> Option<String> {
+        self.inner.identity()
+    }
+
+    fn local_root(&self) -> Option<&Path> {
+        self.inner.local_root()
+    }
+}
+
+#[test]
+fn remote_operations_leave_the_vault_unlocked() {
+    let pair = Fixture::new();
+    let remote = CheckedRemote::new(&pair.remote, &pair.a);
+    let folder = pair.a.create_folder("", "folder").unwrap();
+    let id = pair
+        .a
+        .create_note_with_text("Note", &folder, "original\n")
+        .unwrap();
+    sync(&pair.a, &remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    pair.a.save_note(id, "local\n").unwrap();
+    pair.b.save_note(id, "remote\n").unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    assert_eq!(sync(&pair.a, &remote).unwrap().conflicts.len(), 1);
+    pair.a.delete_note(id).unwrap();
+    sync(&pair.a, &remote).unwrap();
+    pair.a.restore(id).unwrap();
+    sync(&pair.a, &remote).unwrap();
+    pair.a.delete_note(id).unwrap();
+    sync(&pair.a, &remote).unwrap();
+    pair.a.empty_trash().unwrap();
+    sync(&pair.a, &remote).unwrap();
+    pair.a.create_folder("", "empty").unwrap();
+    sync(&pair.a, &remote).unwrap();
+    fs::remove_dir(pair.a.root().join("empty")).unwrap();
+    sync(&pair.a, &remote).unwrap();
+}
+
+#[test]
+fn an_edit_during_download_is_read_before_merging() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let pair = Fixture::new();
+    let id = pair.seed("first\nseparator\nlast\n");
+    pair.b.save_note(id, "first\nseparator\nremote\n").unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    let edited = AtomicBool::new(false);
+    let mut remote = CheckedRemote::new(&pair.remote, &pair.a);
+    remote.on_request = Box::new(|operation, path| {
+        if operation == "get" && path == format!("{id}.md") && !edited.swap(true, SeqCst) {
+            pair.a.save_note(id, "local\nseparator\nlast\n").unwrap();
+        }
+    });
+    assert_eq!(sync(&pair.a, &remote).unwrap().merged, 1);
+    assert!(pair
+        .a
+        .read_note(id)
+        .unwrap()
+        .text
+        .ends_with("local\nseparator\nremote\n"));
+}
+
+#[test]
+fn an_edit_during_merge_upload_is_not_overwritten_on_commit_or_retry() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let pair = Fixture::new();
+    let id = pair.seed("first\nseparator\nlast\n");
+    pair.a.save_note(id, "local\nseparator\nlast\n").unwrap();
+    pair.b.save_note(id, "first\nseparator\nremote\n").unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    let edited = AtomicBool::new(false);
+    let mut remote = CheckedRemote::new(&pair.remote, &pair.a);
+    remote.on_request = Box::new(|operation, path| {
+        if operation == "put" && path == format!("{id}.md") && !edited.swap(true, SeqCst) {
+            pair.a.save_note(id, "latest\nseparator\nlast\n").unwrap();
+        }
+    });
+    assert!(matches!(sync(&pair.a, &remote), Err(Error::Changed(_))));
+    assert!(pair.a.read_note(id).unwrap().text.contains("latest\n"));
+    sync(&pair.a, &remote).unwrap();
+    let notes = pair.a.list_notes().unwrap();
+    assert!(notes.iter().any(|note| note.text.contains("latest\n")));
+    assert!(notes.iter().any(|note| note.text.contains("remote\n")));
+}
+
+#[test]
+fn persisted_etags_skip_unchanged_bodies_and_revalidate_changes() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let pair = Fixture::new();
+    pair.remote.create("asset.bin", b"first").unwrap();
+    let remote = CheckedRemote::new(&pair.remote, &pair.a);
+    sync(&pair.a, &remote).unwrap();
+    remote.downloads.store(0, SeqCst);
+    sync(&pair.a, &remote).unwrap();
+    assert_eq!(remote.downloads.load(SeqCst), 0);
+    assert!(remote.cache_hits.load(SeqCst) > 0);
+
+    pair.remote.put("asset.bin", b"changed", None).unwrap();
+    sync(&pair.a, &remote).unwrap();
+    assert_eq!(
+        fs::read(pair.a.root().join("asset.bin")).unwrap(),
+        b"changed"
+    );
+    assert!(remote.downloads.load(SeqCst) > 0);
+
+    // A stale validator must never label unrelated base bytes as the remote contents.
+    fs::write(pair.a.root().join(".notepad/base/asset.bin"), b"stale").unwrap();
+    remote.downloads.store(0, SeqCst);
+    sync(&pair.a, &remote).unwrap();
+    assert!(remote.downloads.load(SeqCst) > 0);
+    assert_eq!(
+        fs::read(pair.a.root().join(".notepad/base/asset.bin")).unwrap(),
+        b"changed"
+    );
+    pair.remote.delete("asset.bin", None).unwrap();
+    sync(&pair.a, &remote).unwrap();
+    assert!(!pair.a.root().join("asset.bin").exists());
+}
+
+#[test]
+fn an_edit_during_a_plain_upload_is_not_marked_synced() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    pair.a.save_note(id, "upload\n").unwrap();
+    let edited = AtomicBool::new(false);
+    let mut remote = CheckedRemote::new(&pair.remote, &pair.a);
+    remote.on_request = Box::new(|operation, path| {
+        if operation == "put" && path == format!("{id}.md") && !edited.swap(true, SeqCst) {
+            pair.a.save_note(id, "latest\n").unwrap();
+        }
+    });
+    assert!(matches!(sync(&pair.a, &remote), Err(Error::Changed(_))));
+    assert!(pair.a.read_note(id).unwrap().text.ends_with("latest\n"));
+    let base = fs::read_to_string(pair.a.root().join(format!(".notepad/base/{id}.md"))).unwrap();
+    assert!(base.ends_with("original\n"));
+    sync(&pair.a, &remote).unwrap();
+    assert!(pair.a.read_note(id).unwrap().text.ends_with("latest\n"));
+    assert!(String::from_utf8(pair.remote_bytes(&format!("{id}.md")))
+        .unwrap()
+        .ends_with("latest\n"));
+}

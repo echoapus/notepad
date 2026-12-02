@@ -1,0 +1,120 @@
+<Window
+    x:Class="Notepad.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Notepad.Controls"
+    xmlns:vm="using:Notepad.ViewModels"
+    Title="筆記">
+    <Grid x:Name="Root" RowDefinitions="Auto,*" Loaded="Root_Loaded">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="N" Modifiers="Control" Invoked="NewNote_Invoked" />
+            <KeyboardAccelerator Key="W" Modifiers="Control" Invoked="CloseTab_Invoked" />
+            <KeyboardAccelerator Key="T" Modifiers="Control,Shift" Invoked="ReopenTab_Invoked" />
+            <KeyboardAccelerator Key="P" Modifiers="Control,Shift" Invoked="TogglePreview_Invoked" />
+            <KeyboardAccelerator Key="P" Modifiers="Control" Invoked="Print_Invoked" />
+        </Grid.KeyboardAccelerators>
+
+        <StackPanel>
+            <InfoBar x:Name="ErrorBar" Title="筆記" Severity="Error"
+                     Message="{x:Bind ViewModel.ErrorMessage, Mode=OneWay}" />
+            <ProgressBar x:Name="BusyProgress" IsIndeterminate="True" Visibility="Collapsed"
+                         AutomationProperties.Name="處理中" />
+        </StackPanel>
+
+        <Button x:Name="Welcome" Grid.Row="1" Content="選擇筆記資料夾"
+                HorizontalAlignment="Center" VerticalAlignment="Center"
+                Command="{x:Bind ViewModel.ChooseVaultCommand}" />
+
+        <Grid x:Name="Workspace" Grid.Row="1" RowDefinitions="Auto,*" Visibility="Collapsed">
+            <MenuBar>
+                <MenuBarItem Title="檔案">
+                    <MenuFlyoutItem Text="選擇筆記資料夾…" Command="{x:Bind ViewModel.ChooseVaultCommand}" />
+                    <MenuFlyoutItem Text="重新載入筆記" Command="{x:Bind ViewModel.ReloadTreeCommand}" />
+                    <MenuFlyoutItem x:Name="PrintMenuItem" Text="列印…" IsEnabled="False"
+                                    KeyboardAcceleratorTextOverride="Ctrl+P" Click="PrintMenuItem_Click" />
+                </MenuBarItem>
+                <MenuBarItem Title="檢視">
+                    <ToggleMenuFlyoutItem x:Name="SidebarMenuItem" Text="顯示側邊欄" IsChecked="True"
+                                          Click="SidebarMenuItem_Click" />
+                    <ToggleMenuFlyoutItem Text="限制編輯器行寬"
+                                          IsChecked="{x:Bind ViewModel.LimitLineWidth, Mode=TwoWay}" />
+                </MenuBarItem>
+            </MenuBar>
+
+            <NavigationView x:Name="Navigation" Grid.Row="1"
+                            PaneDisplayMode="Left" IsPaneOpen="True" OpenPaneLength="284"
+                            IsPaneToggleButtonVisible="False" IsBackButtonVisible="Collapsed"
+                            IsSettingsVisible="False" AlwaysShowHeader="False"
+                            SizeChanged="Navigation_SizeChanged">
+                <NavigationView.PaneCustomContent>
+                    <Grid x:Name="Sidebar" RowDefinitions="Auto,*,Auto" Padding="8">
+                        <StackPanel Spacing="6">
+                            <Grid x:Name="VaultDropTarget" ColumnDefinitions="*,Auto" Background="Transparent"
+                                  AllowDrop="True" DragOver="TreeTarget_DragOver" Drop="TreeTarget_Drop"
+                                  ContextRequested="TreeTarget_ContextRequested">
+                                <TextBlock Text="筆記資料夾" VerticalAlignment="Center" Margin="4,0" />
+                                <Button Grid.Column="1" Content="新增筆記"
+                                        Command="{x:Bind ViewModel.NewNoteCommand}" />
+                            </Grid>
+                            <TextBox PlaceholderText="篩選筆記標題"
+                                     AutomationProperties.Name="篩選筆記標題"
+                                     Text="{x:Bind ViewModel.Filter, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+
+                        <TreeView x:Name="NoteTree" Grid.Row="1" Margin="0,8"
+                                  AutomationProperties.Name="筆記樹狀列表"
+                                  ItemsSource="{x:Bind ViewModel.Tree}"
+                                  CanDragItems="True" CanReorderItems="False"
+                                  DragItemsStarting="NoteTree_DragItemsStarting"
+                                  DragItemsCompleted="NoteTree_DragItemsCompleted"
+                                  ItemInvoked="NoteTree_ItemInvoked">
+                            <TreeView.ItemTemplate>
+                                <DataTemplate x:DataType="vm:TreeItemViewModel">
+                                    <TreeViewItem ItemsSource="{x:Bind Children}"
+                                                  IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}"
+                                                  Tag="{x:Bind}" HorizontalContentAlignment="Stretch"
+                                                  ContextRequested="TreeTarget_ContextRequested">
+                                        <Grid Tag="{x:Bind}" Background="Transparent" AllowDrop="True"
+                                              DragOver="TreeTarget_DragOver" Drop="TreeTarget_Drop">
+                                            <TextBlock Text="{x:Bind DisplayTitle, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                                        </Grid>
+                                    </TreeViewItem>
+                                </DataTemplate>
+                            </TreeView.ItemTemplate>
+                        </TreeView>
+
+                        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6">
+                            <Button Content="垃圾桶" Command="{x:Bind ViewModel.ShowTrashCommand}" />
+                            <Button Command="{x:Bind ViewModel.ShowSettingsCommand}"
+                                    AutomationProperties.Name="設定" ToolTipService.ToolTip="設定（Ctrl+,）">
+                                <SymbolIcon Symbol="Setting" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </NavigationView.PaneCustomContent>
+
+                <Grid RowDefinitions="*,Auto">
+                    <TabView x:Name="NoteTabs" TabItemsSource="{x:Bind ViewModel.Tabs}"
+                             SelectedItem="{x:Bind ViewModel.SelectedTab, Mode=OneWay}"
+                             IsAddTabButtonVisible="True" CanDragTabs="True" CanReorderTabs="True" AllowDrop="True"
+                             AddTabButtonClick="NoteTabs_AddTabButtonClick" TabCloseRequested="NoteTabs_TabCloseRequested"
+                             SelectionChanged="NoteTabs_SelectionChanged"
+                             TabDragStarting="NoteTabs_TabDragStarting" TabDragCompleted="NoteTabs_TabDragCompleted">
+                        <TabView.TabItemTemplate>
+                            <DataTemplate x:DataType="vm:NoteTabViewModel">
+                                <TabViewItem Header="{x:Bind Title, Mode=OneWay}" IsClosable="True"
+                                             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                                    <Grid RowDefinitions="Auto,*">
+                                        <controls:FormatToolbar Editor="{Binding ElementName=EditorView}" />
+                                        <controls:MarkdownEditor x:Name="EditorView" Grid.Row="1" Tab="{x:Bind}" />
+                                    </Grid>
+                                </TabViewItem>
+                            </DataTemplate>
+                        </TabView.TabItemTemplate>
+                    </TabView>
+                    <controls:StatusBar x:Name="EditorStatusBar" Grid.Row="1" Sync="{x:Bind ViewModel.Sync}" />
+                </Grid>
+            </NavigationView>
+        </Grid>
+    </Grid>
+</Window>
