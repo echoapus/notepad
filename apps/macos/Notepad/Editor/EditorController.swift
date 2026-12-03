@@ -378,34 +378,92 @@ final class EditorController: ObservableObject {
 
     // MARK: - Public Editing Hook (S2b / S2c)
 
-    /// 套用來自核心 `applyFormat` 等工具的最小範圍文字修改（保留 AppKit 復原堆疊並更新選取範圍）
-    func apply(_ edit: TextEdit) {
-        guard isLoaded, let textView else { return }
-        let currentLength = (textView.string as NSString).length
+    /// 套用來自核心 `applyFormat` 或看板操作等工具的文字修改（保留復原堆疊、排程字數統計與自動儲存）
+    func apply(_ edit: TextEdit, undoManager: UndoManager? = nil, actionName: String? = nil) {
+        guard isLoaded else { return }
+
+        if let textView {
+            let currentLength = (textView.string as NSString).length
+            let start = min(Int(edit.start), currentLength)
+            let end = max(start, min(Int(edit.end), currentLength))
+            let replaceRange = NSRange(location: start, length: end - start)
+
+            if replaceRange.length > 0 || !edit.newText.isEmpty {
+                guard textView.shouldChangeText(in: replaceRange, replacementString: edit.newText) else {
+                    return
+                }
+                textView.replaceCharacters(in: replaceRange, with: edit.newText)
+                textView.didChangeText()
+            }
+
+            let newLength = (textView.string as NSString).length
+            let selStart = min(Int(edit.selStart), newLength)
+            let selEnd = max(selStart, min(Int(edit.selEnd), newLength))
+            let newSelection = NSRange(location: selStart, length: selEnd - selStart)
+
+            textView.setSelectedRange(newSelection)
+            textView.scrollRangeToVisible(newSelection)
+            if let window = textView.window, window.firstResponder !== textView {
+                window.makeFirstResponder(textView)
+            }
+            syncSelectionFromTextView(newSelection)
+            scheduleFormatState(delayNanoseconds: 0)
+            return
+        }
+
+        let previousText = text
+        let nsText = previousText as NSString
+        let currentLength = nsText.length
         let start = min(Int(edit.start), currentLength)
         let end = max(start, min(Int(edit.end), currentLength))
         let replaceRange = NSRange(location: start, length: end - start)
+        let updatedText = nsText.replacingCharacters(in: replaceRange, with: edit.newText)
+        guard updatedText != previousText else { return }
 
-        if replaceRange.length > 0 || !edit.newText.isEmpty {
-            guard textView.shouldChangeText(in: replaceRange, replacementString: edit.newText) else {
-                return
+        if let undoManager {
+            let updatedUTF16Length = UInt32(clamping: (updatedText as NSString).length)
+            let undoEdit = TextEdit(
+                start: 0,
+                end: updatedUTF16Length,
+                newText: previousText,
+                selStart: 0,
+                selEnd: 0
+            )
+            undoManager.registerUndo(withTarget: self) { target in
+                MainActor.assumeIsolated {
+                    target.apply(undoEdit, undoManager: undoManager, actionName: actionName)
+                }
             }
-            textView.replaceCharacters(in: replaceRange, with: edit.newText)
-            textView.didChangeText()
+            if let actionName, !undoManager.isUndoing && !undoManager.isRedoing {
+                undoManager.setActionName(actionName)
+            }
         }
 
-        let newLength = (textView.string as NSString).length
+        text = updatedText
+        editVersion &+= 1
+        isDirty = true
+
+        let newLength = (updatedText as NSString).length
         let selStart = min(Int(edit.selStart), newLength)
         let selEnd = max(selStart, min(Int(edit.selEnd), newLength))
-        let newSelection = NSRange(location: selStart, length: selEnd - selStart)
+        syncSelectionFromTextView(NSRange(location: selStart, length: selEnd - selStart))
 
-        textView.setSelectedRange(newSelection)
-        textView.scrollRangeToVisible(newSelection)
-        if let window = textView.window, window.firstResponder !== textView {
-            window.makeFirstResponder(textView)
-        }
-        syncSelectionFromTextView(newSelection)
-        scheduleFormatState(delayNanoseconds: 0)
+        scheduleHighlight(delayNanoseconds: Self.highlightDebounceNanoseconds)
+        scheduleDebouncedSave()
+    }
+
+    /// 以完整新內容取代文件（例如看板操作回傳整篇文字時），經由 `apply(_:)` 保留復原、dirty 狀態與自動儲存
+    func replaceFullText(_ newText: String, undoManager: UndoManager? = nil, actionName: String? = nil) {
+        guard isLoaded, newText != text else { return }
+        let currentLength = UInt32(clamping: (text as NSString).length)
+        let edit = TextEdit(
+            start: 0,
+            end: currentLength,
+            newText: newText,
+            selStart: 0,
+            selEnd: 0
+        )
+        apply(edit, undoManager: undoManager, actionName: actionName)
     }
 
     /// 執行格式工具列或快捷鍵指令並套用最小範圍替換

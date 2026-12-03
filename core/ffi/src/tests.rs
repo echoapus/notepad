@@ -154,6 +154,66 @@ fn tree_sorts_notes_and_includes_empty_folders() {
 }
 
 #[test]
+fn tree_refresh_updates_externally_changed_notes() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let root = PathBuf::from(core.vault_path());
+    let index = Index::open(&Vault::open(&root).unwrap()).unwrap();
+    let note = core.create_note("初稿".into(), String::new()).unwrap();
+    let id = canonical_id(&note.id).unwrap();
+    index.mark_sync_state(id, SyncState::Synced).unwrap();
+    let initial = index.get(id).unwrap().unwrap();
+    let path = root.join(&note.path);
+    let original = fs::read(&path).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+
+    fs::write(&path, [0xff]).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(core);
+    let core = scratch.open();
+    assert_eq!(core.tree(TreeOrder::Title).unwrap().notes[0].title, "初稿");
+    assert_eq!(index.get(id).unwrap().unwrap(), initial);
+
+    fs::write(&path, original).unwrap();
+    file.set_modified(modified + Duration::from_secs(2))
+        .unwrap();
+    core.tree(TreeOrder::Title).unwrap();
+    let touched = index.get(id).unwrap().unwrap();
+    assert_ne!(touched.modified, initial.modified);
+    assert_eq!(touched.content_hash, initial.content_hash);
+    assert_eq!(touched.sync_state, SyncState::Synced);
+
+    fs::write(&path, "---\ntitle: 修訂\nkanban: true\n---\n").unwrap();
+    file.set_modified(modified + Duration::from_secs(4))
+        .unwrap();
+    drop(file);
+    let tree = core.tree(TreeOrder::Title).unwrap();
+    assert_eq!(tree.notes[0].title, "修訂");
+    assert!(tree.notes[0].is_kanban);
+    let edited = index.get(id).unwrap().unwrap();
+    assert_ne!(edited.content_hash, initial.content_hash);
+    assert_eq!(edited.sync_state, SyncState::Modified);
+
+    index.mark_sync_state(id, SyncState::Synced).unwrap();
+    let folder = core.create_folder(String::new(), "專案".into()).unwrap();
+    let moved_path = Path::new(&folder).join(&note.path);
+    fs::rename(path, root.join(&moved_path)).unwrap();
+    let tree = core.tree(TreeOrder::Title).unwrap();
+    assert!(tree.notes.is_empty());
+    assert_eq!(tree.folders[0].notes[0].id, note.id);
+    let moved = index.get(id).unwrap().unwrap();
+    assert_eq!(moved.path, moved_path);
+    assert_eq!(moved.content_hash, edited.content_hash);
+    assert_eq!(moved.sync_state, SyncState::Modified);
+
+    fs::remove_file(root.join(moved_path)).unwrap();
+    let tree = core.tree(TreeOrder::Title).unwrap();
+    assert!(tree.folders[0].notes.is_empty());
+    assert!(index.get(id).unwrap().is_none());
+}
+
+#[test]
 fn moving_imported_notes_preserves_names_and_rejects_orphaning_assets() {
     let scratch = Scratch::new();
     let core = scratch.open();
@@ -262,10 +322,16 @@ fn local_sync_propagates_a_note_between_cores() {
         .save_note(note.id.clone(), "同步內容\n".into())
         .unwrap();
 
-    let uploaded = source.sync_now(target()).unwrap();
+    let uploaded = source.sync_now(target(), DeletionPolicy::Ask).unwrap();
     assert_eq!(uploaded.uploaded, 1);
     assert!(uploaded.finished_unix > 0);
-    assert_eq!(destination.sync_now(target()).unwrap().downloaded, 1);
+    assert_eq!(
+        destination
+            .sync_now(target(), DeletionPolicy::Ask)
+            .unwrap()
+            .downloaded,
+        1
+    );
     let document = destination.read_note(note.id).unwrap();
     assert_eq!(document.summary.path, note.path);
     assert!(document.text.ends_with("同步內容\n"));
@@ -344,7 +410,7 @@ fn webdav_credentials_are_unsupported_without_a_platform_store() {
     assert!(matches!(
         scratch
             .open()
-            .sync_now(SyncTarget::WebDav { url, username }),
+            .sync_now(SyncTarget::WebDav { url, username }, DeletionPolicy::Ask),
         Err(CoreError::Unsupported { .. })
     ));
 }
@@ -355,7 +421,7 @@ fn webdav_authentication_errors_are_reported_as_auth() {
         "authentication failed (401 Unauthorized)",
         "access forbidden (403 Forbidden)",
     ] {
-        let error = notepad_sync::Error::WebDav(format!("PROPFIND /dav/: {detail}"));
+        let error = notepad_sync::Error::Auth(format!("PROPFIND /dav/: {detail}"));
         assert!(matches!(CoreError::from(error), CoreError::Auth { .. }));
     }
     let error =
@@ -579,4 +645,67 @@ fn word_stats_range_uses_utf16_and_excludes_front_matter() {
     assert!(list_languages()
         .iter()
         .any(|item| item.name == "Rust" && item.token == "rs"));
+}
+
+#[test]
+fn boards_create_resolve_note_links_and_appear_in_the_tree() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let board = core.create_board("看板".into(), String::new()).unwrap();
+    let document = core.read_note(board.id.clone()).unwrap();
+    assert!(board.is_kanban);
+    assert!(document.summary.is_kanban);
+    assert_eq!(document.summary.title, "看板");
+    assert!(!document.summary.created.is_empty());
+    assert!(document.text.contains("kanban: true\n"));
+    assert!(document.text.contains("created: "));
+    let parsed = kanban_parse(document.text.clone()).unwrap();
+    let columns: Vec<_> = parsed
+        .columns
+        .iter()
+        .map(|column| column.title.as_str())
+        .collect();
+    assert_eq!(columns, ["待辦", "進行中", "完成"]);
+
+    let folder = core
+        .create_folder(String::new(), "規格 (第一版)".into())
+        .unwrap();
+    let note = core
+        .create_note(r"登入 [規格] \ 草案".into(), folder)
+        .unwrap();
+    let link = core.note_link(note.id.clone()).unwrap();
+    assert!(link.starts_with(r"[登入 \[規格\] \\ 草案]("));
+    let text = kanban_add_card(document.text, 0, link).unwrap();
+    let parsed = kanban_parse(text.clone()).unwrap();
+    let card = &parsed.columns[0].cards[0];
+    assert_eq!(card.links.len(), 1);
+    let href = &card.links[0];
+    assert!(href.starts_with("%E8%A6%8F%E6%A0%BC%20%28%E7%AC%AC%E4%B8%80%E7%89%88%29/"));
+    assert_eq!(core.resolve_note_link(href.clone()).unwrap().id, note.id);
+    assert_eq!(
+        core.resolve_note_link(format!("vault://{href}?mode=preview#heading"))
+            .unwrap()
+            .id,
+        note.id
+    );
+    for invalid in [
+        format!("/{href}"),
+        format!("%2e%2e/{href}"),
+        format!("https://{href}"),
+        format!("https%3A//{href}"),
+        format!(".trash/{href}"),
+        "missing.md".into(),
+        "%FF.md".into(),
+    ] {
+        assert!(core.resolve_note_link(invalid).is_none());
+    }
+
+    core.save_note(board.id.clone(), text).unwrap();
+    let tree = core.tree(TreeOrder::Title).unwrap();
+    assert_eq!(tree.notes.len(), 1);
+    assert_eq!(tree.notes[0].id, board.id);
+    assert!(tree.notes[0].is_kanban);
+    assert_eq!(tree.folders[0].notes.len(), 1);
+    assert_eq!(tree.folders[0].notes[0].id, note.id);
+    assert!(!tree.folders[0].notes[0].is_kanban);
 }

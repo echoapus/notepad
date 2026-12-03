@@ -12,6 +12,13 @@ final class SyncController: ObservableObject {
     @Published private(set) var lastSyncDate: Date?
     @Published private(set) var conflicts: [ConflictInfo] = []
     @Published private(set) var isEnabled = false
+    /// 自動同步因大量刪除而暫停，等待使用者選擇處理方式。
+    @Published private(set) var pendingDeletion: PendingDeletion?
+
+    struct PendingDeletion: Equatable {
+        let deleted: UInt32
+        let total: UInt32
+    }
 
     var onSyncFinished: ((SyncReport) -> Void)?
 
@@ -79,7 +86,7 @@ final class SyncController: ObservableObject {
                 }
                 self.onSyncFinished?(report)
             case .failed(let error):
-                self.status = Self.failureStatus(error)
+                self.handleFailure(error)
             }
         }
 
@@ -120,6 +127,43 @@ final class SyncController: ObservableObject {
         } else {
             start(core: core, settings: settings)
         }
+    }
+
+    /// 依使用者選擇處理大量刪除：`.allow` 照常刪除、`.restore` 還原檔案。
+    func resolveDeletion(_ policy: DeletionPolicy) {
+        pendingDeletion = nil
+        guard let core, isEnabled, isRunning else { return }
+        let generation = self.generation
+        let target = settings.target
+        status = .syncing
+        Task { [weak self] in
+            do {
+                let report = try await Task.detached(priority: .userInitiated) {
+                    try core.syncNow(target: target, deletions: policy)
+                }.value
+                guard let self, self.generation == generation else { return }
+                self.lastReport = report
+                self.lastSyncDate = Date(timeIntervalSince1970: TimeInterval(report.finishedUnix))
+                self.status = .idle
+                self.refreshConflicts(core: core)
+                self.onSyncFinished?(report)
+            } catch {
+                guard let self, self.generation == generation else { return }
+                self.handleFailure(error)
+            }
+        }
+    }
+
+    /// 這次先不同步；下一次自動同步會再詢問。
+    func dismissDeletion() {
+        pendingDeletion = nil
+    }
+
+    private func handleFailure(_ error: Error) {
+        if case .MassDeletion(_, let deleted, let total) = error as? CoreError {
+            pendingDeletion = PendingDeletion(deleted: deleted, total: total)
+        }
+        status = Self.failureStatus(error)
     }
 
     func syncIfRunning() {
@@ -173,6 +217,8 @@ final class SyncController: ObservableObject {
                     return .error("同步資料夾與 Vault 不可位於彼此的路徑內。")
                 }
                 return .error("同步失敗，請確認同步設定與遠端資料夾。")
+            case .MassDeletion:
+                return .error("同步已暫停：這次同步會刪除大量檔案。")
             case .Io:
                 return .error("無法讀寫同步所需的資料，請確認存取權限。")
             case .InvalidInput:
@@ -201,6 +247,7 @@ final class SyncController: ObservableObject {
         conflictTask = nil
         isStarting = false
         isRunning = false
+        pendingDeletion = nil
         status = .idle
         guard let core, isEnabled else { return }
 

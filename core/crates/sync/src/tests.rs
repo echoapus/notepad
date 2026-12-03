@@ -9,7 +9,7 @@ use tempfile::{tempdir, TempDir};
 
 use crate::journal::{ConflictCopy, Pending, Resolution};
 use crate::remote::etag;
-use crate::{sync, Error, LocalDirRemote, RemoteStorage};
+use crate::{sync, sync_with, Deletions, Error, LocalDirRemote, RemoteStorage};
 
 struct Fixture {
     a: Vault,
@@ -56,6 +56,72 @@ fn propagates_new_note_and_checkpoints_index_and_base() {
     let entry = Index::open(&pair.b).unwrap().get(id).unwrap().unwrap();
     assert_eq!(entry.path, note.path);
     assert_eq!(entry.sync_state, SyncState::Synced);
+}
+
+#[test]
+fn switching_remotes_syncs_both_sides_without_deletions() {
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    let note = pair.a.read_note(id).unwrap();
+    let path = format!("{id}.md");
+    let remote_b = LocalDirRemote::open(pair.temp.path().join("remote-b")).unwrap();
+    remote_b.create("new.txt", b"from B\n").unwrap();
+
+    let report = sync(&pair.a, &remote_b).unwrap();
+    assert_eq!(report.uploaded, 1);
+    assert_eq!(report.downloaded, 1);
+    assert_eq!(report.deleted_local, 0);
+    assert_eq!(report.deleted_remote, 0);
+    assert_eq!(pair.a.read_note(id).unwrap().text, note.text);
+    assert_eq!(pair.remote_bytes(&path), note.text.as_bytes());
+    assert_eq!(
+        remote_b.get(&path).unwrap().unwrap().bytes,
+        note.text.as_bytes()
+    );
+    assert_eq!(
+        fs::read(pair.a.root().join("new.txt")).unwrap(),
+        b"from B\n"
+    );
+    assert_eq!(remote_b.get("new.txt").unwrap().unwrap().bytes, b"from B\n");
+}
+
+#[test]
+fn mass_deletion_asks_first_and_can_restore() {
+    let pair = Fixture::new();
+    let ids: Vec<_> = (0..4)
+        .map(|i| {
+            pair.a
+                .create_note_with_text("Example", "", &format!("{i}\n"))
+                .unwrap()
+        })
+        .collect();
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    let path = |id: NoteId| format!("{id}.md");
+
+    // 1 of 4 (25%) stays under the threshold.
+    pair.remote.delete(&path(ids[0]), None).unwrap();
+    sync_with(&pair.b, &pair.remote, Deletions::Ask).unwrap();
+    assert!(!pair.b.root().join(path(ids[0])).exists());
+
+    // 1 of 3 (33%) asks and changes nothing.
+    pair.remote.delete(&path(ids[1]), None).unwrap();
+    assert!(matches!(
+        sync_with(&pair.b, &pair.remote, Deletions::Ask),
+        Err(Error::MassDeletion {
+            deleted: 1,
+            total: 3
+        })
+    ));
+    assert!(pair.b.root().join(path(ids[1])).exists());
+
+    let report = sync_with(&pair.b, &pair.remote, Deletions::Restore).unwrap();
+    assert_eq!(report.uploaded, 1);
+    assert_eq!(report.deleted_local, 0);
+    assert_eq!(
+        pair.remote_bytes(&path(ids[1])),
+        pair.b.read_note(ids[1]).unwrap().text.as_bytes()
+    );
 }
 
 #[test]
@@ -323,6 +389,7 @@ fn resumes_a_conflict_after_publishing_the_copy_to_the_remote() {
 #[test]
 fn resumes_initial_upload_without_an_independent_creation_conflict() {
     let pair = Fixture::new();
+    sync(&pair.a, &pair.remote).unwrap();
     let path = "new.txt";
     let bytes = b"contents\n";
     fs::write(pair.a.root().join(path), bytes).unwrap();

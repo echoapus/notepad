@@ -5,12 +5,19 @@ import SwiftUI
 enum TabMode: String, Codable, Equatable, Sendable {
     case edit
     case preview
+    case board
 }
 
-/// 拖曳傳遞的純文字負載格式，避免筆記與分頁拖曳互相干擾
+/// 拖曳傳遞的純文字負載格式，避免筆記、分頁與看板卡片拖曳互相干擾
 enum DragPayload {
+    struct CardLocation: Equatable, Sendable {
+        let column: Int
+        let index: Int
+    }
+
     private static let notePrefix = "notepad-note:"
     private static let tabPrefix = "notepad-tab:"
+    private static let cardPrefix = "notepad-card:"
 
     static func note(_ id: String) -> String {
         "\(notePrefix)\(id)"
@@ -18,6 +25,10 @@ enum DragPayload {
 
     static func tab(_ id: String) -> String {
         "\(tabPrefix)\(id)"
+    }
+
+    static func card(column: Int, index: Int) -> String {
+        "\(cardPrefix)\(column):\(index)"
     }
 
     static func parseNoteID(from payload: String) -> String? {
@@ -30,6 +41,21 @@ enum DragPayload {
         guard payload.hasPrefix(tabPrefix) else { return nil }
         let id = String(payload.dropFirst(tabPrefix.count))
         return id.isEmpty ? nil : id
+    }
+
+    static func parseCardLocation(from payload: String) -> CardLocation? {
+        guard payload.hasPrefix(cardPrefix) else { return nil }
+        let body = payload.dropFirst(cardPrefix.count)
+        let parts = body.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let column = Int(parts[0]),
+              let index = Int(parts[1]),
+              column >= 0,
+              index >= 0
+        else {
+            return nil
+        }
+        return CardLocation(column: column, index: index)
     }
 }
 
@@ -164,8 +190,17 @@ final class AppState: ObservableObject {
             }
         }
     }
+    @Published var kanbanAutoDone: Bool = true {
+        didSet {
+            let stored = UserDefaults.standard.object(forKey: DefaultsKey.kanbanAutoDone) as? Bool
+            if stored != kanbanAutoDone {
+                UserDefaults.standard.set(kanbanAutoDone, forKey: DefaultsKey.kanbanAutoDone)
+            }
+        }
+    }
     @Published private(set) var isDarkAppearance: Bool = false
     @Published private(set) var themeID: String = "default-light"
+    @Published private var kanbanOverrides: [String: Bool] = [:]
 
     var preferredColorScheme: ColorScheme? {
         switch appearance {
@@ -208,6 +243,7 @@ final class AppState: ObservableObject {
         static let editorFontFamily = "editorFontFamily"
         static let limitLineWidth = "limitLineWidth"
         static let editorFontSize = "editorFontSize"
+        static let kanbanAutoDone = "kanbanAutoDone"
     }
 
     private static let maxRecentlyClosedTabs = 30
@@ -262,6 +298,7 @@ final class AppState: ObservableObject {
         let storedFontSize = (UserDefaults.standard.object(forKey: DefaultsKey.editorFontSize) as? NSNumber)?.doubleValue
             ?? Self.defaultEditorFontSize
         self.editorFontSize = Self.clampedEditorFontSize(storedFontSize)
+        self.kanbanAutoDone = (UserDefaults.standard.object(forKey: DefaultsKey.kanbanAutoDone) as? Bool) ?? true
         self.systemIsDark = initialSystemDark
         self.isDarkAppearance = initialDark
         self.themeID = resolveTheme(family: normalizedFamily, dark: initialDark)
@@ -392,6 +429,7 @@ final class AppState: ObservableObject {
                 self.core = openedCore
                 self.vaultPath = canonicalPath
                 self.tree = rootNode
+                self.kanbanOverrides.removeAll()
                 self.isLoadingTree = false
 
                 // 確保路徑備援與最新位置同步
@@ -416,6 +454,7 @@ final class AppState: ObservableObject {
                 self.core = nil
                 self.vaultPath = nil
                 self.tree = nil
+                self.kanbanOverrides.removeAll()
                 self.tabs = []
                 self.selectedTabID = nil
                 self.recentlyClosedTabs = []
@@ -441,6 +480,7 @@ final class AppState: ObservableObject {
 
                 guard generation == self.treeReloadGeneration, self.core === core else { return }
                 self.tree = rootNode
+                self.kanbanOverrides.removeAll()
                 self.isLoadingTree = false
                 self.syncTabs(with: rootNode)
                 self.syncController?.refreshConflicts(core: core)
@@ -572,6 +612,11 @@ final class AppState: ObservableObject {
         if abs(editorFontSize - clampedSize) >= 0.001 {
             editorFontSize = clampedSize
         }
+
+        let storedKanbanAutoDone = (UserDefaults.standard.object(forKey: DefaultsKey.kanbanAutoDone) as? Bool) ?? true
+        if kanbanAutoDone != storedKanbanAutoDone {
+            kanbanAutoDone = storedKanbanAutoDone
+        }
     }
 
     private static func clampedEditorFontSize(_ raw: Double) -> Double {
@@ -595,11 +640,25 @@ final class AppState: ObservableObject {
 
     private func handleNoteSaved(_ summary: NoteSummary) {
         let latestTitle = summary.title.isEmpty ? "未命名筆記" : summary.title
-        if let index = tabs.firstIndex(where: { $0.id == summary.id }),
-           tabs[index].title != latestTitle
-        {
-            tabs[index].title = latestTitle
+        let previousKanban = findNote(id: summary.id)?.isKanban
+        kanbanOverrides[summary.id] = summary.isKanban
+
+        var tabsChanged = false
+        if let index = tabs.firstIndex(where: { $0.id == summary.id }) {
+            if tabs[index].title != latestTitle {
+                tabs[index].title = latestTitle
+                tabsChanged = true
+            }
+            if !summary.isKanban && tabs[index].mode == .board {
+                tabs[index].mode = .edit
+                tabsChanged = true
+            }
+        }
+        if tabsChanged {
             persistTabs()
+        }
+        if previousKanban != nil && previousKanban != summary.isKanban {
+            reloadTree()
         }
         syncController?.noteEdited()
     }
@@ -611,12 +670,26 @@ final class AppState: ObservableObject {
 
     // MARK: - Tabs
 
-    func openNote(id: String, title: String? = nil) {
+    func isKanbanNote(id: String) -> Bool {
+        if let override = kanbanOverrides[id] {
+            return override
+        }
+        if let summary = findNote(id: id) {
+            return summary.isKanban
+        }
+        return tabs.first(where: { $0.id == id })?.mode == .board
+    }
+
+    func openNote(id: String, title: String? = nil, isKanban: Bool? = nil) {
         if let currentID = selectedTabID, currentID != id {
             flushEditor(for: currentID)
             if pendingPrintTabID == currentID {
                 pendingPrintTabID = nil
             }
+        }
+
+        if let isKanban {
+            kanbanOverrides[id] = isKanban
         }
 
         if tabs.contains(where: { $0.id == id }) {
@@ -625,23 +698,27 @@ final class AppState: ObservableObject {
             return
         }
 
+        let existingSummary = findNote(id: id)
         let resolvedTitle: String
         if let title, !title.isEmpty {
             resolvedTitle = title
-        } else if let summary = findNote(id: id) {
-            resolvedTitle = summary.title.isEmpty ? "未命名筆記" : summary.title
+        } else if let existingSummary {
+            resolvedTitle = existingSummary.title.isEmpty ? "未命名筆記" : existingSummary.title
         } else {
             resolvedTitle = "未命名筆記"
         }
 
-        let tab = NoteTab(noteID: id, title: resolvedTitle, mode: .edit, scrollPosition: 0)
+        let openAsBoard = isKanban ?? kanbanOverrides[id] ?? existingSummary?.isKanban ?? false
+        let initialMode: TabMode = openAsBoard ? .board : .edit
+
+        let tab = NoteTab(noteID: id, title: resolvedTitle, mode: initialMode, scrollPosition: 0)
         tabs.append(tab)
         selectedTabID = id
         persistTabs()
     }
 
     func openNote(_ note: NoteSummary) {
-        openNote(id: note.id, title: note.title)
+        openNote(id: note.id, title: note.title, isKanban: note.isKanban)
     }
 
     func selectTab(id: String) {
@@ -700,6 +777,9 @@ final class AppState: ObservableObject {
             if let existingSummary = findNote(id: candidate.noteID) {
                 var restored = candidate
                 restored.title = existingSummary.title.isEmpty ? "未命名筆記" : existingSummary.title
+                if !existingSummary.isKanban && restored.mode == .board {
+                    restored.mode = .edit
+                }
                 if let currentID = selectedTabID, currentID != restored.id {
                     flushEditor(for: currentID)
                 }
@@ -738,18 +818,35 @@ final class AppState: ObservableObject {
 
     func updateTabMode(id: String, mode: TabMode) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        if tabs[index].mode == .edit && mode == .preview {
-            flushEditor(for: id)
-        } else if mode == .edit && pendingPrintTabID == id {
-            pendingPrintTabID = nil
+        let targetMode = (mode == .board && !isKanbanNote(id: id)) ? .edit : mode
+        if tabs[index].mode != targetMode {
+            if tabs[index].mode == .edit || tabs[index].mode == .board {
+                flushEditor(for: id)
+            }
+            if targetMode != .preview && pendingPrintTabID == id {
+                pendingPrintTabID = nil
+            }
+            tabs[index].mode = targetMode
+            persistTabs()
         }
-        tabs[index].mode = mode
-        persistTabs()
     }
 
     func toggleSelectedTabMode() {
         guard let tab = selectedTab else { return }
-        let nextMode: TabMode = tab.mode == .edit ? .preview : .edit
+        let isKanban = isKanbanNote(id: tab.id)
+        let nextMode: TabMode
+        if isKanban {
+            switch tab.mode {
+            case .board:
+                nextMode = .edit
+            case .edit:
+                nextMode = .preview
+            case .preview:
+                nextMode = .board
+            }
+        } else {
+            nextMode = tab.mode == .edit ? .preview : .edit
+        }
         updateTabMode(id: tab.id, mode: nextMode)
     }
 
@@ -759,7 +856,7 @@ final class AppState: ObservableObject {
         guard let tab = selectedTab else { return }
         pendingPrintTabID = tab.id
 
-        if tab.mode == .edit {
+        if tab.mode != .preview {
             updateTabMode(id: tab.id, mode: .preview)
             return
         }
@@ -835,6 +932,62 @@ final class AppState: ObservableObject {
                 self.syncController?.noteEdited()
             } catch {
                 self.presentError(error)
+            }
+        }
+    }
+
+    func createBoard(in folder: String = "", title: String = "未命名看板") {
+        guard let core else { return }
+        Task {
+            do {
+                let summary = try await Task.detached(priority: .userInitiated) {
+                    try core.createBoard(title: title, folder: folder)
+                }.value
+                self.kanbanOverrides[summary.id] = summary.isKanban
+                self.openNote(summary)
+                self.reloadTree()
+                self.syncController?.noteEdited()
+            } catch {
+                self.presentError(error)
+            }
+        }
+    }
+
+    func createLinkedNote(title: String, in folder: String) async throws -> String {
+        guard let core else {
+            throw CoreError.InvalidInput(message: "尚未開啟筆記資料夾")
+        }
+        let link = try await Task.detached(priority: .userInitiated) {
+            let summary = try core.createNote(title: title, folder: folder)
+            return try core.noteLink(noteId: summary.id)
+        }.value
+        self.reloadTree()
+        self.syncController?.noteEdited()
+        return link
+    }
+
+    func openNoteLink(href: String, allowExternalHTTP: Bool = true) {
+        guard let core else { return }
+        let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        Task {
+            let resolved = await Task.detached(priority: .userInitiated) {
+                core.resolveNoteLink(href: trimmed)
+            }.value
+
+            guard self.core === core else { return }
+            if let summary = resolved {
+                self.openNote(summary)
+                return
+            }
+
+            if allowExternalHTTP,
+               let url = URL(string: trimmed),
+               let scheme = url.scheme?.lowercased(),
+               scheme == "http" || scheme == "https"
+            {
+                NSWorkspace.shared.open(url)
             }
         }
     }
@@ -1013,6 +1166,8 @@ final class AppState: ObservableObject {
                 return "同步失敗：\(message)"
             case .Auth(let message):
                 return "驗證失敗：\(message)"
+            case .MassDeletion(let message, _, _):
+                return "同步已暫停：\(message)"
             case .Unsupported(let message):
                 return "目前平台不支援：\(message)"
             }
@@ -1168,6 +1323,9 @@ final class AppState: ObservableObject {
             guard !seen.contains(tab.noteID), let summary = notesByID[tab.noteID] else { continue }
             seen.insert(tab.noteID)
             tab.title = summary.title.isEmpty ? "未命名筆記" : summary.title
+            if !summary.isKanban && tab.mode == .board {
+                tab.mode = .edit
+            }
             restored.append(tab)
         }
 
@@ -1191,6 +1349,10 @@ final class AppState: ObservableObject {
                 let latestTitle = summary.title.isEmpty ? "未命名筆記" : summary.title
                 if tab.title != latestTitle {
                     tab.title = latestTitle
+                    changed = true
+                }
+                if !summary.isKanban && tab.mode == .board {
+                    tab.mode = .edit
                     changed = true
                 }
                 updatedTabs.append(tab)

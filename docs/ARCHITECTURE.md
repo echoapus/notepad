@@ -47,6 +47,7 @@
 | 項目 | 決定 | 理由 |
 |---|---|---|
 | 編輯模式 | 原始 Markdown＋語法上色＋類似 Word 的格式工具列 | 好讀、好操作，不用記 Markdown 語法 |
+| 看板 | 一般 Markdown 筆記以 front matter 的 `kanban: true` 標記；欄是 `##` 標題，卡片是欄內的頂層待辦項目 | 沿用筆記的編輯、儲存與同步流程 |
 | 預覽模式 | 按按鈕切換；Rust 把 Markdown 轉成 HTML，放進 webview 顯示 | App 與 CLI 共用 HTML／CSS |
 | 流程圖／Mermaid | 用 Mermaid（RFP 第 4、5 點合併），在預覽用的 webview 裡直接渲染 | 一個功能滿足兩點；不需要額外的渲染流程 |
 | Code box | 程式碼區塊以方框顯示、依程式語言上色、語言標籤、複製按鈕 | 寫技術筆記時容易閱讀 |
@@ -78,6 +79,7 @@
 | 衝突處理 | 自動三方合併；同一段衝突時另存衝突副本 | 不遺失資料，也少手動處理 |
 | 衝突提示 | 狀態列提示＋手動合併，不做左右比對畫面 | 最簡單；個人使用很少衝突 |
 | 同步頻率 | 停止輸入 5 秒後；每 5 分鐘檢查遠端；另可手動 | 及時又不浪費流量 |
+| 大量刪除告警 | 一次同步會刪除 ≥30% 已同步檔案（不含 `.trash/`、移動不算）時先暫停，詢問使用者：還原／繼續刪除／這次先不同步 | 防止遠端或本機被清空時把刪除擴散到另一端 |
 | 帳密存放 | macOS 鑰匙圈，用 `keyring` 套件（僅 macOS 引入） | 安全儲存帳密 |
 
 ### 2.5 開發與範圍
@@ -276,7 +278,8 @@ fn main() {
 | 模組 | 負責 | 主要套件 | 測試 |
 |---|---|---|---|
 | `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter（手寫解析 `title`、`created`）；UTF-8＋LF 正規化與原子寫入；資料夾名稱合法化；垃圾桶（移入、救回、30 天清空）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` | 8 |
-| `index` | SQLite：筆記清單、標題、建立時間、修改時間、雜湊值、同步狀態；可刪除重建 | `rusqlite`（`bundled`）、`time` | 4 |
+| `index` | SQLite：筆記清單、標題、建立時間、修改時間、雜湊值、同步狀態、看板標記；可刪除重建 | `rusqlite`（`bundled`）、`time` | 5 |
+| `kanban` | 辨識看板筆記、解析與編輯欄及卡片、擷取卡片連結；保留原始 Markdown | `pulldown-cmark` | 9 |
 | `merge` | 三方合併文字；衝突副本標題 `原標題 (衝突 YYYY-MM-DD)` | `diffy` | 6 |
 | `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；排程（5 秒延遲、5 分鐘週期）；`Credentials` 帳密存取 | `reqwest`、`rustls`（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（僅 macOS） | 23 |
 | `markdown` | Markdown 轉 HTML（略過 front matter）；` ```mermaid ` → `<pre class="mermaid">`；code box（語言標籤＋複製按鈕，交給 `codehl` 上色）；相對路徑改成 `vault://`；原始 HTML 一律跳脫、`javascript:` 連結失效 | `pulldown-cmark` | 10 |

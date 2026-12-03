@@ -341,6 +341,17 @@ impl Vault {
             .collect())
     }
 
+    /// List active note paths and modification times without opening the files.
+    pub fn note_files(&self) -> Result<Vec<(PathBuf, SystemTime)>> {
+        self.note_paths()?
+            .into_iter()
+            .map(|path| {
+                let modified = disk::metadata(self.path(&path)?)?.modified()?;
+                Ok((path, modified))
+            })
+            .collect()
+    }
+
     fn locate(&self, id: NoteId) -> Result<PathBuf> {
         let mut found = None;
         for path in self.note_paths()? {

@@ -49,7 +49,18 @@ private enum CodeLanguageCatalog {
 /// 編輯模式上方的 Markdown 格式工具列（ARCHITECTURE 3.2、3.4）
 struct FormatToolbar: View {
     @ObservedObject var controller: EditorController
-    let onTogglePreview: () -> Void
+    let isKanban: Bool
+    let onSelectMode: (TabMode) -> Void
+
+    init(
+        controller: EditorController,
+        isKanban: Bool = false,
+        onSelectMode: @escaping (TabMode) -> Void
+    ) {
+        self.controller = controller
+        self.isKanban = isKanban
+        self.onSelectMode = onSelectMode
+    }
 
     @State private var isShowingTablePopover: Bool = false
     @State private var tableRows: Int = 3
@@ -241,12 +252,16 @@ struct FormatToolbar: View {
 
             Spacer(minLength: 8)
 
-            ModeToggleButton(
-                title: "預覽",
-                systemImage: "eye",
-                helpText: "切換至預覽 (⌘⇧P)",
-                action: onTogglePreview
-            )
+            if isKanban {
+                KanbanModeSwitcher(activeMode: .edit, onSelectMode: onSelectMode)
+            } else {
+                ModeToggleButton(
+                    title: "預覽",
+                    systemImage: "eye",
+                    helpText: "切換至預覽 (⌘⇧P)",
+                    action: { onSelectMode(.preview) }
+                )
+            }
         }
         .padding(.horizontal, 10)
         .frame(height: 34)
@@ -267,20 +282,49 @@ struct FormatToolbar: View {
     }
 }
 
-/// 預覽模式上方的精簡工具列，只保留「編輯」切換按鈕
+/// 預覽模式上方的精簡工具列，保留模式切換控制項
 struct PreviewToolbar: View {
-    let onToggleEdit: () -> Void
+    let isKanban: Bool
+    let onSelectMode: (TabMode) -> Void
+
+    init(
+        isKanban: Bool = false,
+        onSelectMode: @escaping (TabMode) -> Void
+    ) {
+        self.isKanban = isKanban
+        self.onSelectMode = onSelectMode
+    }
 
     var body: some View {
         HStack(spacing: 4) {
             Spacer(minLength: 8)
 
-            ModeToggleButton(
-                title: "編輯",
-                systemImage: "pencil",
-                helpText: "切換至編輯 (⌘⇧P)",
-                action: onToggleEdit
-            )
+            if isKanban {
+                KanbanModeSwitcher(activeMode: .preview, onSelectMode: onSelectMode)
+            } else {
+                ModeToggleButton(
+                    title: "編輯",
+                    systemImage: "pencil",
+                    helpText: "切換至編輯 (⌘⇧P)",
+                    action: { onSelectMode(.edit) }
+                )
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 34)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+/// 看板模式上方的精簡工具列（隱藏 Markdown 格式按鈕，僅保留模式切換）
+struct BoardToolbar: View {
+    let onSelectMode: (TabMode) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Spacer(minLength: 8)
+
+            KanbanModeSwitcher(activeMode: .board, onSelectMode: onSelectMode)
         }
         .padding(.horizontal, 10)
         .frame(height: 34)
@@ -406,6 +450,95 @@ private struct HeadingMenuButton: View {
             get: { headingLevel == level },
             set: { _ in onSelect(level) }
         )
+    }
+}
+
+private struct KanbanModeSwitcher: View {
+    let activeMode: TabMode
+    let onSelectMode: (TabMode) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            KanbanModeSegmentButton(
+                title: "看板",
+                systemImage: "rectangle.split.3x1",
+                isActive: activeMode == .board,
+                helpText: "切換至看板檢視"
+            ) {
+                onSelectMode(.board)
+            }
+
+            KanbanModeSegmentButton(
+                title: "編輯",
+                systemImage: "pencil",
+                isActive: activeMode == .edit,
+                helpText: "切換至 Markdown 編輯"
+            ) {
+                onSelectMode(.edit)
+            }
+
+            KanbanModeSegmentButton(
+                title: "預覽",
+                systemImage: "eye",
+                isActive: activeMode == .preview,
+                helpText: "切換至預覽"
+            ) {
+                onSelectMode(.preview)
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+        )
+    }
+}
+
+private struct KanbanModeSegmentButton: View {
+    let title: String
+    let systemImage: String
+    let isActive: Bool
+    let helpText: String
+    let action: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                Text(title)
+                    .font(.callout)
+            }
+            .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(backgroundColor)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .help(helpText)
+    }
+
+    private var backgroundColor: Color {
+        if isActive {
+            return Color.accentColor.opacity(0.18)
+        }
+        if isHovered {
+            return Color.primary.opacity(0.08)
+        }
+        return Color.clear
     }
 }
 

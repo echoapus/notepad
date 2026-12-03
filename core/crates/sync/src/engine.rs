@@ -30,9 +30,30 @@ pub struct SyncReport {
     pub conflicts: Vec<PathBuf>,
 }
 
+/// What to do when a sync would delete at least 30% of the synchronized files.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Deletions {
+    /// Stop before changing anything and return `Error::MassDeletion`.
+    #[default]
+    Ask,
+    /// Propagate the deletions.
+    Allow,
+    /// Copy the missing files back from the side that still has them.
+    Restore,
+}
+
 /// Synchronize a vault against its configured remote. Completed files are checkpointed
 /// individually. A later call resumes an interrupted merge or conflict copy.
 pub fn sync(vault: &Vault, remote: &dyn RemoteStorage) -> Result<SyncReport> {
+    sync_with(vault, remote, Deletions::Allow)
+}
+
+/// Like [`sync`], but checks for mass deletions first.
+pub fn sync_with(
+    vault: &Vault,
+    remote: &dyn RemoteStorage,
+    deletions: Deletions,
+) -> Result<SyncReport> {
     if remote
         .local_root()
         .is_some_and(|root| root.starts_with(vault.root()) || vault.root().starts_with(root))
@@ -48,19 +69,23 @@ pub fn sync(vault: &Vault, remote: &dyn RemoteStorage) -> Result<SyncReport> {
     }
 
     let base = state_path(vault, "base")?;
-    fs::create_dir_all(&base)?;
-    let identity_path = state_path(vault, "sync-remote")?;
-    if let Some(previous) = read_file(&identity_path)? {
-        if remote.identity().as_deref().map(str::as_bytes) != Some(previous.as_slice()) {
-            return Err(Error::Invalid(
-                "sync state belongs to a different remote".into(),
-            ));
-        }
-    } else if let Some(identity) = remote.identity() {
-        vault_fs::atomic_write(&identity_path, identity.as_bytes())?;
-    }
-
     let cache_path = state_path(vault, "sync-etags")?;
+    let journal = state_path(vault, "sync-pending")?;
+    if let Some(identity) = remote.identity() {
+        let identity_path = state_path(vault, "sync-remote")?;
+        if read_file(&identity_path)?.as_deref() != Some(identity.as_bytes()) {
+            // Without a base, reconciliation infers no deletions and preserves overlaps as conflict copies.
+            match fs::remove_dir_all(&base) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                result => result?,
+            }
+            vault_fs::remove_file(&cache_path)?;
+            vault_fs::remove_file(&journal)?;
+            vault_fs::atomic_write(&identity_path, identity.as_bytes())?;
+        }
+    }
+    fs::create_dir_all(&base)?;
+
     let cached = read_file(&cache_path)?
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
@@ -68,10 +93,11 @@ pub fn sync(vault: &Vault, remote: &dyn RemoteStorage) -> Result<SyncReport> {
         vault,
         remote,
         base,
-        journal: state_path(vault, "sync-pending")?,
+        journal,
         index: Index::open(vault)?,
         report: SyncReport::default(),
         cached,
+        deletions,
     };
     let result = (|| {
         if let Some(mut pending) = Pending::load(&engine.journal)? {
@@ -138,6 +164,7 @@ struct Engine<'a> {
     index: Index,
     report: SyncReport,
     cached: BTreeMap<String, CachedVersion>,
+    deletions: Deletions,
 }
 
 #[derive(Clone, Copy)]
@@ -153,7 +180,10 @@ impl Engine<'_> {
             Listing::disk(self.vault.root())?
         };
         let remote = Listing::remote(self.remote)?;
-        let base = Listing::disk(&self.base)?;
+        let mut base = Listing::disk(&self.base)?;
+        if self.check_deletions(&local, &remote, &base)? {
+            base = Listing::disk(&self.base)?;
+        }
 
         let files: BTreeSet<_> = local
             .files
@@ -235,6 +265,44 @@ impl Engine<'_> {
             self.remove_empty_dirs(&base)?;
         }
         Ok(())
+    }
+
+    /// Stop or restore when at least 30% of synchronized files vanished from one side.
+    /// Returns true when base files were removed so the caller must reread the base.
+    fn check_deletions(&self, local: &Listing, remote: &Listing, base: &Listing) -> Result<bool> {
+        // Trash payloads leave on purge, and notes moved to the trash are moves, not deletions.
+        let tracked: Vec<&str> = base
+            .files
+            .iter()
+            .map(String::as_str)
+            .filter(|path| !first_component(path).eq_ignore_ascii_case(".trash"))
+            .collect();
+        let moves = find_moves(local, remote, base);
+        let deleted: Vec<&str> = tracked
+            .iter()
+            .copied()
+            .filter(|&path| {
+                (!local.files.contains(path) || !remote.files.contains(path))
+                    && !moves.contains_key(path)
+            })
+            .collect();
+        if deleted.is_empty() || deleted.len() * 10 < tracked.len() * 3 {
+            return Ok(false);
+        }
+        match self.deletions {
+            Deletions::Allow => Ok(false),
+            Deletions::Ask => Err(Error::MassDeletion {
+                deleted: deleted.len(),
+                total: tracked.len(),
+            }),
+            Deletions::Restore => {
+                // Without a base, reconciliation copies a one-sided file to the other side.
+                for path in deleted {
+                    vault_fs::remove_file(&checked(&self.base, path)?)?;
+                }
+                Ok(true)
+            }
+        }
     }
 
     fn inherit_move_bases(&self, local: &Listing, remote: &Listing, base: &Listing) -> Result<()> {

@@ -32,6 +32,12 @@ struct NotepadApp: App {
                 }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(appState.core == nil)
+
+                Button("新增看板") {
+                    appState.createBoard()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(appState.core == nil)
             }
 
             CommandGroup(after: .newItem) {
@@ -158,7 +164,7 @@ struct NotepadApp: App {
 
                 Divider()
 
-                Button(appState.selectedTab?.mode == .preview ? "切換至編輯" : "切換至預覽") {
+                Button(modeToggleMenuTitle) {
                     appState.toggleSelectedTabMode()
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
@@ -171,6 +177,19 @@ struct NotepadApp: App {
                 .environmentObject(appState)
                 .environmentObject(syncController)
                 .preferredColorScheme(appState.preferredColorScheme)
+        }
+    }
+
+    private var modeToggleMenuTitle: String {
+        guard let tab = appState.selectedTab else { return "切換至預覽" }
+        let isKanban = appState.isKanbanNote(id: tab.noteID)
+        switch tab.mode {
+        case .board:
+            return "切換至編輯"
+        case .edit:
+            return "切換至預覽"
+        case .preview:
+            return isKanban ? "切換至看板" : "切換至編輯"
         }
     }
 }

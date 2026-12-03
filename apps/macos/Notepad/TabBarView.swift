@@ -42,6 +42,20 @@ struct TabBarView: View {
             .buttonStyle(.plain)
             .foregroundStyle(Color.secondary)
             .help("新增筆記 (⌘N)")
+            .accessibilityLabel("新增筆記")
+
+            Button {
+                appState.createBoard()
+            } label: {
+                Image(systemName: "rectangle.split.3x1")
+                    .font(.callout)
+                    .frame(width: 30, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.secondary)
+            .help("新增看板 (⌘⇧N)")
+            .accessibilityLabel("新增看板")
         }
         .frame(height: 34)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -80,6 +94,10 @@ private struct TabItemView: View {
         HStack(spacing: 6) {
             if tab.mode == .preview {
                 Image(systemName: "eye")
+                    .font(.caption2)
+                    .foregroundStyle(Color.secondary)
+            } else if tab.mode == .board {
+                Image(systemName: "rectangle.split.3x1")
                     .font(.caption2)
                     .foregroundStyle(Color.secondary)
             }

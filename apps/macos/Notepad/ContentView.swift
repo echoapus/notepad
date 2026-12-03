@@ -28,6 +28,20 @@ struct ContentView: View {
         } message: {
             Text(appState.errorMessage ?? "")
         }
+        .alert(
+            "同步會刪除大量檔案",
+            isPresented: Binding(
+                get: { syncController.pendingDeletion != nil },
+                set: { if !$0 { syncController.dismissDeletion() } }
+            ),
+            presenting: syncController.pendingDeletion
+        ) { _ in
+            Button("還原被刪除的檔案") { syncController.resolveDeletion(.restore) }
+            Button("繼續刪除", role: .destructive) { syncController.resolveDeletion(.allow) }
+            Button("這次先不同步", role: .cancel) { syncController.dismissDeletion() }
+        } message: { pending in
+            Text("已同步的 \(pending.total) 個檔案中，有 \(pending.deleted) 個在本機或遠端消失（\(Int(pending.deleted) * 100 / max(Int(pending.total), 1))%）。要怎麼處理？")
+        }
         .sheet(isPresented: $appState.isShowingTrash) {
             TrashView {
                 appState.handleTrashChanged()

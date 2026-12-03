@@ -154,6 +154,7 @@ struct SettingsView: View {
                     Text(lastCodeLanguage).tag(lastCodeLanguage)
                 }
             }
+            Toggle("拖到最後一欄時自動標記完成", isOn: $appState.kanbanAutoDone)
         }
         .formStyle(.grouped)
     }
@@ -233,7 +234,11 @@ struct SettingsView: View {
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
-            accountMessage = "請輸入有效的 HTTP 或 HTTPS 伺服器網址，並將帳號密碼填在各自的欄位。"
+            accountMessage = "請輸入有效的 HTTPS 伺服器網址（僅本機 localhost 允許使用 HTTP），並將帳號密碼填在各自的欄位。"
+            return false
+        }
+        guard scheme == "https" || Self.isLoopbackHost(host) else {
+            accountMessage = "除了本機（localhost）外，伺服器網址必須使用 HTTPS。"
             return false
         }
         guard !settings.webdavUsername.isEmpty else {
@@ -241,6 +246,10 @@ struct SettingsView: View {
             return false
         }
         return true
+    }
+
+    private static func isLoopbackHost(_ host: String) -> Bool {
+        ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host.lowercased())
     }
 
     private func testConnection() {

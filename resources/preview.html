@@ -3,14 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'sha256-uha2D9vII3fJc8i3E6HY8XkpBIO7IwleFI0yAm4k9Ik='; img-src 'self' vault: data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'sha256-oFgWIJsiDS2BX82Uvyyy3UxfF50+73slFCauacssqBM='; img-src 'self' vault: data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <title>筆記預覽</title>
   <link rel="stylesheet" href="style.css" />
   <style id="theme-vars">/*THEME_VARS*/</style>
 </head>
 <body>
   <main id="content"><!--BODY--></main>
-  <script src="mermaid.min.js"></script>
   <script>
 (function () {
   "use strict";
@@ -171,7 +170,37 @@
     }
   }
 
-  function renderMermaid() {
+  var mermaidLoadPromise = null;
+
+  function loadMermaid() {
+    if (mermaidLoadPromise) {
+      return mermaidLoadPromise;
+    }
+    mermaidLoadPromise = new Promise(function (resolve, reject) {
+      var script = document.createElement("script");
+      script.src = "mermaid.min.js";
+      script.onload = function () {
+        if (
+          window.mermaid &&
+          typeof window.mermaid.initialize === "function" &&
+          typeof window.mermaid.run === "function"
+        ) {
+          resolve(window.mermaid);
+        } else {
+          mermaidLoadPromise = null;
+          reject(new Error("無法初始化 Mermaid 函式庫"));
+        }
+      };
+      script.onerror = function () {
+        mermaidLoadPromise = null;
+        reject(new Error("無法載入 mermaid.min.js"));
+      };
+      document.head.appendChild(script);
+    });
+    return mermaidLoadPromise;
+  }
+
+  function runMermaidBlocks(blocks) {
     if (
       !window.mermaid ||
       typeof window.mermaid.initialize !== "function" ||
@@ -180,9 +209,6 @@
       return;
     }
 
-    var blocks = Array.prototype.slice.call(
-      document.querySelectorAll("pre.mermaid")
-    );
     var themeAttr = document.documentElement.getAttribute("data-theme");
     window.mermaid.initialize({
       startOnLoad: false,
@@ -190,10 +216,6 @@
       flowchart: { htmlLabels: false },
       theme: themeAttr === "dark" ? "dark" : "default",
     });
-
-    if (blocks.length === 0) {
-      return;
-    }
 
     var chain = Promise.resolve();
     blocks.forEach(function (block, index) {
@@ -213,6 +235,31 @@
         }
       });
     });
+  }
+
+  function renderMermaid() {
+    var blocks = Array.prototype.slice.call(
+      document.querySelectorAll("pre.mermaid")
+    );
+    if (blocks.length === 0) {
+      return;
+    }
+
+    if (window.mermaid) {
+      runMermaidBlocks(blocks);
+      return;
+    }
+
+    loadMermaid().then(
+      function () {
+        runMermaidBlocks(blocks);
+      },
+      function (err) {
+        blocks.forEach(function (block) {
+          showMermaidError(block, block.textContent || "", err);
+        });
+      }
+    );
   }
 
   setupCopyButtons();

@@ -122,6 +122,7 @@ struct PreviewView: NSViewRepresentable {
     let appState: AppState
     var onScrollPositionChange: (@MainActor (Double) -> Void)?
     var onAppearanceChange: (@MainActor (Bool) -> Void)?
+    var onOpenNoteLink: (@MainActor (String) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -153,7 +154,8 @@ struct PreviewView: NSViewRepresentable {
             noteTitle: noteTitle,
             initialScrollPosition: initialScrollPosition,
             appState: appState,
-            onScrollPositionChange: onScrollPositionChange
+            onScrollPositionChange: onScrollPositionChange,
+            onOpenNoteLink: onOpenNoteLink
         )
         context.coordinator.renderIfNeeded(
             markdown: markdown,
@@ -170,6 +172,7 @@ struct PreviewView: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.noteTitle = noteTitle
         coordinator.onScrollPositionChange = onScrollPositionChange
+        coordinator.onOpenNoteLink = onOpenNoteLink
 
         if coordinator.tabID != tabID {
             coordinator.switchTab(
@@ -203,6 +206,7 @@ struct PreviewView: NSViewRepresentable {
         private(set) var tabID: String = ""
         var noteTitle: String = ""
         var onScrollPositionChange: (@MainActor (Double) -> Void)?
+        var onOpenNoteLink: (@MainActor (String) -> Void)?
 
         private var lastRenderedMarkdown: String?
         private var lastRenderedThemeID: String?
@@ -227,7 +231,8 @@ struct PreviewView: NSViewRepresentable {
             noteTitle: String,
             initialScrollPosition: Double,
             appState: AppState,
-            onScrollPositionChange: (@MainActor (Double) -> Void)?
+            onScrollPositionChange: (@MainActor (Double) -> Void)?,
+            onOpenNoteLink: (@MainActor (String) -> Void)?
         ) {
             self.webView = webView
             self.schemeHandler = schemeHandler
@@ -235,6 +240,7 @@ struct PreviewView: NSViewRepresentable {
             self.noteTitle = noteTitle
             self.appState = appState
             self.onScrollPositionChange = onScrollPositionChange
+            self.onOpenNoteLink = onOpenNoteLink
 
             let initialY = initialScrollPosition.isFinite ? max(0, initialScrollPosition) : 0
             self.pendingScrollToRestore = initialY
@@ -310,6 +316,7 @@ struct PreviewView: NSViewRepresentable {
             schemeHandler = nil
             appState = nil
             onScrollPositionChange = nil
+            onOpenNoteLink = nil
         }
 
         func renderIfNeeded(markdown: String, themeID: String, vaultPath: String) {
@@ -513,6 +520,11 @@ struct PreviewView: NSViewRepresentable {
                     decisionHandler(.cancel)
                     return
                 }
+                if isVaultMarkdownLink(requestURL) {
+                    handleVaultMarkdownLink(requestURL)
+                    decisionHandler(.cancel)
+                    return
+                }
                 if isSameDocumentAnchor(requestURL, currentURL: webView.url) {
                     decisionHandler(.allow)
                     scheduleScrollCapture()
@@ -538,16 +550,49 @@ struct PreviewView: NSViewRepresentable {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
-            if let url = navigationAction.request.url,
-               let scheme = url.scheme?.lowercased(),
-               scheme == "http" || scheme == "https" || scheme == "mailto"
-            {
-                NSWorkspace.shared.open(url)
+            if let url = navigationAction.request.url {
+                if let scheme = url.scheme?.lowercased(),
+                   scheme == "http" || scheme == "https" || scheme == "mailto"
+                {
+                    NSWorkspace.shared.open(url)
+                } else if isVaultMarkdownLink(url) {
+                    handleVaultMarkdownLink(url)
+                }
             }
             return nil
         }
 
         // MARK: - URL Policy Helpers
+
+        private func isVaultMarkdownLink(_ url: URL) -> Bool {
+            guard url.scheme?.lowercased() == VaultSchemeHandler.scheme else {
+                return false
+            }
+            let absolute = url.absoluteString
+            let schemeColon = "\(VaultSchemeHandler.scheme):"
+            guard absolute.count > schemeColon.count,
+                  absolute.prefix(schemeColon.count).caseInsensitiveCompare(schemeColon) == .orderedSame
+            else {
+                return false
+            }
+            var rawPath = String(absolute.dropFirst(schemeColon.count))
+            if rawPath.hasPrefix("//") {
+                rawPath = String(rawPath.dropFirst(2))
+            }
+            if let cutIndex = rawPath.firstIndex(where: { $0 == "#" || $0 == "?" }) {
+                rawPath = String(rawPath[..<cutIndex])
+            }
+            let decoded = rawPath.removingPercentEncoding ?? rawPath
+            return decoded.lowercased().hasSuffix(".md")
+        }
+
+        private func handleVaultMarkdownLink(_ url: URL) {
+            if let onOpenNoteLink {
+                onOpenNoteLink(url.absoluteString)
+            } else {
+                appState?.openNoteLink(href: url.absoluteString, allowExternalHTTP: false)
+            }
+        }
 
         private func isAllowedInitialLoad(_ url: URL) -> Bool {
             if url.absoluteString == "about:blank" {

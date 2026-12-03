@@ -165,6 +165,17 @@ struct SidebarView: View {
             }
             .buttonStyle(.borderless)
             .help("新增筆記 (⌘N)")
+            .accessibilityLabel("新增筆記")
+
+            Button {
+                appState.createBoard(in: "")
+            } label: {
+                Image(systemName: "rectangle.split.3x1")
+                    .font(.callout)
+            }
+            .buttonStyle(.borderless)
+            .help("新增看板 (⌘⇧N)")
+            .accessibilityLabel("新增看板")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -226,6 +237,9 @@ struct SidebarView: View {
             Button("新增筆記") {
                 appState.createNote(in: "")
             }
+            Button("新增看板") {
+                appState.createBoard(in: "")
+            }
             Button("新增資料夾") {
                 activePrompt = .newFolder(parentPath: "")
             }
@@ -244,6 +258,12 @@ struct SidebarView: View {
                     .foregroundStyle(.secondary)
                 Button("新增第一則筆記") {
                     appState.createNote(in: "")
+                }
+                .buttonStyle(.link)
+                .font(.callout)
+
+                Button("新增看板") {
+                    appState.createBoard(in: "")
                 }
                 .buttonStyle(.link)
                 .font(.callout)
@@ -397,6 +417,9 @@ private struct FolderBranchView: View {
                 Button("新增筆記") {
                     appState.createNote(in: folder.path)
                 }
+                Button("新增看板") {
+                    appState.createBoard(in: folder.path)
+                }
                 Button("新增資料夾") {
                     onPrompt(.newFolder(parentPath: folder.path))
                 }
@@ -436,12 +459,19 @@ private struct NoteRowView: View {
         note.title.contains("(衝突 ")
     }
 
+    private var iconName: String {
+        if isConflictCopy {
+            return "exclamationmark.triangle.fill"
+        }
+        return note.isKanban ? "rectangle.split.3x1" : "doc.text"
+    }
+
     var body: some View {
         Button {
             appState.openNote(note)
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: isConflictCopy ? "exclamationmark.triangle.fill" : "doc.text")
+                Image(systemName: iconName)
                     .font(.callout)
                     .foregroundStyle(
                         isConflictCopy
@@ -469,7 +499,7 @@ private struct NoteRowView: View {
         .buttonStyle(.plain)
         .help(isConflictCopy ? "同步衝突副本：\(displayTitle)" : displayTitle)
         .draggable(DragPayload.note(note.id)) {
-            Label(displayTitle, systemImage: "doc.text")
+            Label(displayTitle, systemImage: note.isKanban ? "rectangle.split.3x1" : "doc.text")
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -477,6 +507,9 @@ private struct NoteRowView: View {
         .contextMenu {
             Button("新增筆記") {
                 appState.createNote(in: note.folder)
+            }
+            Button("新增看板") {
+                appState.createBoard(in: note.folder)
             }
             Button("新增資料夾") {
                 onPrompt(.newFolder(parentPath: note.folder))

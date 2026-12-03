@@ -1,6 +1,7 @@
 uniffi::setup_scaffolding!();
 
 mod editor;
+mod kanban;
 mod notes;
 mod preview;
 mod sync;
@@ -9,6 +10,7 @@ mod tests;
 mod watch;
 
 pub use editor::*;
+pub use kanban::*;
 pub use notes::*;
 pub use preview::*;
 pub use sync::*;
@@ -26,6 +28,13 @@ pub enum CoreError {
     Sync { message: String },
     #[error("{message}")]
     Auth { message: String },
+    /// 這次同步會刪除至少 30% 的已同步檔案；尚未做任何變更。
+    #[error("{message}")]
+    MassDeletion {
+        message: String,
+        deleted: u32,
+        total: u32,
+    },
     #[error("{message}")]
     Unsupported { message: String },
 }

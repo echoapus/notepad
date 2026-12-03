@@ -729,34 +729,19 @@ fn inline_stylesheet(html: &str, css: &str) -> Result<String, CliError> {
     Err(CliError::Runtime(msg.to_string()))
 }
 
+/// preview.html loads Mermaid on demand; standalone files define it up front so the
+/// inline script finds `window.mermaid` and skips the dynamic load.
 fn inline_mermaid_script(html: &str, js: &str) -> Result<String, CliError> {
-    let mut search_from = 0usize;
-    while let Some(rel_start) = find_ascii_case_insensitive(&html[search_from..], "<script") {
-        let tag_start = search_from + rel_start;
-        let Some(rel_open_end) = html[tag_start..].find('>') else {
-            break;
-        };
-        let open_end = tag_start + rel_open_end + 1;
-        let open_tag = &html[tag_start..open_end];
-        if find_ascii_case_insensitive(open_tag, "mermaid.min.js").is_some() {
-            let close_pos = find_ascii_case_insensitive(&html[open_end..], "</script>");
-            let Some(rel_close) = close_pos else {
-                let msg = "preview.html 的 mermaid.min.js 腳本標籤未正確關閉";
-                return Err(CliError::Runtime(msg.to_string()));
-            };
-            let tag_end = open_end + rel_close + "</script>".len();
-            let safe_js = escape_closing_tag(js, "script");
-            let replacement = format!("<script>\n{safe_js}\n</script>");
-            let mut out = String::with_capacity(html.len() + replacement.len());
-            out.push_str(&html[..tag_start]);
-            out.push_str(&replacement);
-            out.push_str(&html[tag_end..]);
-            return Ok(out);
-        }
-        search_from = open_end;
-    }
-    let msg = "preview.html 缺少 mermaid.min.js 腳本標籤";
-    Err(CliError::Runtime(msg.to_string()))
+    let Some(position) = find_ascii_case_insensitive(html, "<script") else {
+        let msg = "preview.html 缺少內嵌腳本";
+        return Err(CliError::Runtime(msg.to_string()));
+    };
+    let safe_js = escape_closing_tag(js, "script");
+    Ok(format!(
+        "{}<script>\n{safe_js}\n</script>\n  {}",
+        &html[..position],
+        &html[position..]
+    ))
 }
 
 fn replace_once(html: &str, placeholder: &str, replacement: &str) -> Result<String, CliError> {
@@ -823,7 +808,6 @@ mod tests {
 </head>
 <body>
   <main id=\"content\"><!--BODY--></main>
-  <script src=\"mermaid.min.js\"></script>
   <script>window.__inline = true;</script>
 </body>
 </html>"

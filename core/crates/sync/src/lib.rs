@@ -8,7 +8,7 @@ mod scheduler;
 mod tests;
 mod webdav;
 
-pub use engine::{sync, SyncReport};
+pub use engine::{sync, sync_with, Deletions, SyncReport};
 pub use remote::{LocalDirRemote, RemoteEntry, RemoteFile, RemoteStorage};
 pub use scheduler::{Schedule, Scheduler};
 pub use webdav::WebDavRemote;
@@ -29,6 +29,10 @@ pub enum Error {
     Busy,
     #[error("file changed during sync: {0}")]
     Changed(String),
+    #[error("sync would delete {deleted} of {total} files")]
+    MassDeletion { deleted: usize, total: usize },
+    #[error("WebDAV: {0}")]
+    Auth(String),
     #[error("WebDAV: {0}")]
     WebDav(String),
 }
@@ -38,10 +42,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     /// Whether the WebDAV backend reported a 401 or 403 response.
     pub fn is_auth_failure(&self) -> bool {
-        matches!(self, Self::WebDav(message) if matches!(
-            message.rsplit_once(": ").map(|(_, detail)| detail),
-            Some("authentication failed (401 Unauthorized)" | "access forbidden (403 Forbidden)")
-        ))
+        matches!(self, Self::Auth(_))
     }
 }
 

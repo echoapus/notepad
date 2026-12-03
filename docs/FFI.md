@@ -18,6 +18,7 @@ pub enum CoreError {
     Io { message: String },
     Sync { message: String },          // 同步失敗（網路、遠端、衝突處理）
     Auth { message: String },          // 401/403、找不到密碼
+    MassDeletion { message: String, deleted: u32, total: u32 },  // 這次同步會刪除 ≥30% 已同步檔案（不含 .trash/）；尚未變更任何檔案
     Unsupported { message: String },   // 例如 Linux 上存取鑰匙圈
 }
 ```
@@ -74,7 +75,7 @@ impl NotepadCore {
     pub fn stop_watching(&self);
 }
 
-#[derive(uniffi::Record)] pub struct NoteSummary { pub id: String, pub title: String, pub folder: String, pub path: String, pub created: String, pub modified_unix: i64 }   // path：相對 Vault 的檔案路徑（外部建立的 .md 不一定是 <id>.md）
+#[derive(uniffi::Record)] pub struct NoteSummary { pub id: String, pub title: String, pub folder: String, pub path: String, pub created: String, pub modified_unix: i64, pub is_kanban: bool }   // is_kanban：front matter 有 `kanban: true`；path：相對 Vault 的檔案路徑（外部建立的 .md 不一定是 <id>.md）
 #[derive(uniffi::Record)] pub struct NoteDocument { pub summary: NoteSummary, pub text: String }   // text：完整檔案內容（含 front matter）
 #[derive(uniffi::Record)] pub struct FolderNode { pub name: String, pub path: String, pub folders: Vec<FolderNode>, pub notes: Vec<NoteSummary> }
 #[derive(uniffi::Enum)]   pub enum TreeOrder { Title, Created }
@@ -95,6 +96,9 @@ pub enum SyncTarget {
     WebDav { url: String, username: String },         // 密碼從鑰匙圈讀取（account = "webdav:<username>@<url>"）
 }
 
+#[derive(uniffi::Enum)]
+pub enum DeletionPolicy { Ask, Allow, Restore }  // 大量刪除時：回傳 MassDeletion／照常刪除／從另一端還原
+
 #[derive(uniffi::Record)]
 pub struct SyncReport { pub uploaded: u32, pub downloaded: u32, pub merged: u32, pub conflicts: u32, pub deleted: u32, pub finished_unix: i64 }
 
@@ -107,8 +111,8 @@ pub trait SyncListener: Send + Sync {
 
 #[uniffi::export]
 impl NotepadCore {
-    pub fn sync_now(&self, target: SyncTarget) -> Result<SyncReport, CoreError>;            // 同步執行（Swift 在背景 Task 呼叫）
-    pub fn start_auto_sync(&self, target: SyncTarget, listener: Box<dyn SyncListener>) -> Result<(), CoreError>;  // 5 秒延遲＋5 分鐘週期
+    pub fn sync_now(&self, target: SyncTarget, deletions: DeletionPolicy) -> Result<SyncReport, CoreError>;  // 同步執行（Swift 在背景 Task 呼叫）；使用者回應大量刪除告警時用 Allow／Restore
+    pub fn start_auto_sync(&self, target: SyncTarget, listener: Box<dyn SyncListener>) -> Result<(), CoreError>;  // 5 秒延遲＋5 分鐘週期；一律用 Ask
     pub fn notify_edited(&self);       // 每次 save_note 後呼叫（save_note 內部也會呼叫）
     pub fn trigger_sync(&self);        // 手動（點狀態列）
     pub fn stop_auto_sync(&self);
@@ -183,7 +187,7 @@ impl NotepadCore {
 #[derive(uniffi::Record)] pub struct EditorPalette { pub background: String, pub foreground: String, pub selection: String, pub cursor: String }
 ```
 
-Swift 端組預覽頁：讀 App bundle 內的 `preview.html`，把 `/*THEME_VARS*/` 換成 `theme_css`、`<!--BODY-->` 換成 `body_html`、`<html data-theme>` 設成 `data_theme`；`style.css`、`mermaid.min.js` 以相對路徑從 bundle 載入（不改動內嵌腳本，CSP 雜湊才有效）。`vault://` 由 `WKURLSchemeHandler` 對應到 Vault 資料夾。
+Swift 端組預覽頁：讀 App bundle 內的 `preview.html`，把 `/*THEME_VARS*/` 換成 `theme_css`、`<!--BODY-->` 換成 `body_html`、`<html data-theme>` 設成 `data_theme`；`style.css`、`mermaid.min.js` 以相對路徑從 bundle 載入（`mermaid.min.js` 只在頁面有 `pre.mermaid` 時由內嵌腳本動態載入）（不改動內嵌腳本，CSP 雜湊才有效）。`vault://` 由 `WKURLSchemeHandler` 對應到 Vault 資料夾。
 
 ## 6. 執行緒
 
@@ -200,9 +204,45 @@ apps/macos/scripts/build-core.sh
   3. 產生 ARM64 NotepadFFI.xcframework（含 notepad_ffiFFI.h 與 module.modulemap）
 ```
 
+## 8. 看板（Kanban）
+
+看板是一篇一般筆記：front matter 有 `kanban: true`；每個 `## 標題` 是一欄，欄內每個頂層待辦項目（`- [ ] `、`- [x] `、`- [X] `，行首無縮排）是一張卡片。卡片後面接著、直到下一張卡片或下一欄之前的所有行（縮排的子項、空行、其他文字）都屬於該卡片，隨卡片一起移動。第一個 `## ` 之前的內容（front matter、前言）原樣保留。沒有修改時，解析再輸出必須與原文逐位元組相同。
+
+連結一律相對 Vault 根目錄（與預覽的 `vault://` 規則一致），例如 `[規格](specs/%E7%99%BB%E5%85%A5.md)`。
+
+```rust
+#[derive(uniffi::Record)] pub struct KanbanBoard { pub columns: Vec<KanbanColumn> }
+#[derive(uniffi::Record)] pub struct KanbanColumn { pub title: String, pub cards: Vec<KanbanCard> }
+#[derive(uniffi::Record)] pub struct KanbanCard { pub text: String, pub done: bool, pub links: Vec<String> }
+// text：卡片第一行去掉「- [ ] 」；links：text 內 Markdown 連結的原始 href（依出現順序，交給 resolve_note_link）
+
+// 純函式：輸入整篇筆記文字，回傳修改後的整篇文字（front matter 不動）。
+// 欄／卡片索引從 0 起；超出範圍、或 card_text／title 含換行時回 InvalidInput。
+#[uniffi::export] pub fn kanban_parse(text: String) -> Option<KanbanBoard>;            // 不是看板時回 None
+#[uniffi::export] pub fn kanban_add_card(text: String, column: u32, card_text: String) -> Result<String, CoreError>;   // 加在欄尾，未完成
+#[uniffi::export] pub fn kanban_edit_card(text: String, column: u32, index: u32, card_text: String) -> Result<String, CoreError>;  // 只換第一行文字，保留勾選狀態與後續行
+#[uniffi::export] pub fn kanban_delete_card(text: String, column: u32, index: u32) -> Result<String, CoreError>;
+#[uniffi::export] pub fn kanban_set_card_done(text: String, column: u32, index: u32, done: bool) -> Result<String, CoreError>;
+#[uniffi::export] pub fn kanban_move_card(text: String, from_column: u32, from_index: u32, to_column: u32, to_index: u32, auto_done: bool) -> Result<String, CoreError>;
+// to_index：移除來源卡片後，在目標欄的插入位置（可等於卡片數＝欄尾）。
+// auto_done：移入最後一欄時打勾；從最後一欄移到其他欄時取消勾選；同欄內移動不變。
+#[uniffi::export] pub fn kanban_add_column(text: String, title: String) -> Result<String, CoreError>;   // 加在最後
+#[uniffi::export] pub fn kanban_rename_column(text: String, column: u32, title: String) -> Result<String, CoreError>;
+#[uniffi::export] pub fn kanban_delete_column(text: String, column: u32) -> Result<String, CoreError>;  // 連同卡片一起刪除（Swift 先確認）
+#[uniffi::export] pub fn kanban_move_column(text: String, from: u32, to: u32) -> Result<String, CoreError>;
+
+#[uniffi::export]
+impl NotepadCore {
+    pub fn create_board(&self, title: String, folder: String) -> Result<NoteSummary, CoreError>;  // 預設三欄：待辦、進行中、完成
+    pub fn resolve_note_link(&self, href: String) -> Option<NoteSummary>;   // 接受相對 Vault 路徑或 vault:// 網址（百分比編碼、可含 #片段）；不是現存筆記回 None
+    pub fn note_link(&self, note_id: String) -> Result<String, CoreError>;  // 回傳 `[標題](路徑)`，標題中的 [ ] 跳脫、路徑百分比編碼
+}
+```
+
 ## 變更紀錄
 
 | 日期 | 變更 |
 |---|---|
 | 2026-12-02 | 初版 |
+| 2026-12-03 | 新增看板（第 8 節）、`NoteSummary.is_kanban`；`sync_now` 新增 `deletions`、`CoreError::MassDeletion` |
 | 2026-12-02 | `NoteSummary` 新增 `path`；新增 `move_folder`（S1 回饋） |

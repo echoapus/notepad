@@ -37,6 +37,15 @@ struct TabbedEditorArea: View {
                         ProgressView("載入中…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                case .board:
+                    if let controller = appState.editorController(for: selectedTab.noteID) {
+                        BoardTabContentView(tab: selectedTab, controller: controller)
+                            .id(selectedTab.id)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ProgressView("載入中…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             } else {
                 ContentUnavailableView {
@@ -44,10 +53,16 @@ struct TabbedEditorArea: View {
                 } description: {
                     Text("從左側列表選擇筆記，或按下 ⌘N 建立新筆記。")
                 } actions: {
-                    Button("新增筆記") {
-                        appState.createNote()
+                    HStack(spacing: 10) {
+                        Button("新增筆記") {
+                            appState.createNote()
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button("新增看板") {
+                            appState.createBoard()
+                        }
                     }
-                    .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -86,8 +101,11 @@ private struct EditorTabContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            FormatToolbar(controller: controller) {
-                appState.updateTabMode(id: tab.id, mode: .preview)
+            FormatToolbar(
+                controller: controller,
+                isKanban: appState.isKanbanNote(id: tab.noteID)
+            ) { mode in
+                appState.updateTabMode(id: tab.id, mode: mode)
             }
             Divider()
 
@@ -127,8 +145,8 @@ private struct PreviewTabContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PreviewToolbar {
-                appState.updateTabMode(id: tab.id, mode: .edit)
+            PreviewToolbar(isKanban: appState.isKanbanNote(id: tab.noteID)) { mode in
+                appState.updateTabMode(id: tab.id, mode: mode)
             }
             Divider()
 
@@ -151,7 +169,46 @@ private struct PreviewTabContentView: View {
                             Task { @MainActor in
                                 appState.updateAppearance(isDark: isDark)
                             }
+                        },
+                        onOpenNoteLink: { href in
+                            appState.openNoteLink(href: href, allowExternalHTTP: false)
                         }
+                    )
+                } else {
+                    ProgressView("載入中…")
+                        .padding(16)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onAppear {
+            if !controller.isLoaded {
+                controller.loadIfNeeded()
+            }
+        }
+    }
+}
+
+private struct BoardTabContentView: View {
+    @EnvironmentObject private var appState: AppState
+
+    let tab: NoteTab
+    @ObservedObject var controller: EditorController
+
+    var body: some View {
+        VStack(spacing: 0) {
+            BoardToolbar { mode in
+                appState.updateTabMode(id: tab.id, mode: mode)
+            }
+            Divider()
+
+            ZStack {
+                if controller.isLoaded {
+                    KanbanBoardView(
+                        tabID: tab.id,
+                        noteID: tab.noteID,
+                        controller: controller
                     )
                 } else {
                     ProgressView("載入中…")
