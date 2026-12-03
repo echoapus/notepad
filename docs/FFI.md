@@ -125,7 +125,7 @@ pub trait SyncListener: Send + Sync {
 #[uniffi::export]
 impl NotepadCore {
     pub fn sync_now(&self, target: SyncTarget, deletions: DeletionPolicy) -> Result<SyncReport, CoreError>;  // 同步執行（Swift 在背景 Task 呼叫）
-    pub fn start_auto_sync(&self, target: SyncTarget, listener: Box<dyn SyncListener>) -> Result<(), CoreError>;  // 5 秒延遲＋5 分鐘週期；一律用 Ask
+    pub fn start_auto_sync(&self, target: SyncTarget, interval_minutes: u32, listener: Box<dyn SyncListener>) -> Result<(), CoreError>;  // 編輯後 5 秒＋每 interval_minutes 分鐘（限 1–1440）；一律用 Ask
     pub fn notify_edited(&self);       // 每次 save_note 後呼叫（save_note 內部也會呼叫）
     pub fn trigger_sync(&self);        // 手動（點狀態列）
     pub fn stop_auto_sync(&self);
@@ -262,3 +262,4 @@ impl NotepadCore {
 | 2026-12-03 | 新增看板（第 8 節）、`NoteSummary.is_kanban`；`sync_now` 新增 `deletions`、`CoreError::MassDeletion` |
 | 2026-12-02 | `NoteSummary` 新增 `path`；新增 `move_folder`（S1 回饋） |
 | 2026-12-03 | `CoreError::MassDeletion` 新增兩端缺少的檔案數及刪除範圍指紋。`DeletionPolicy::Allow` 與 `Restore` 需帶入指紋。 |
+| 2026-12-03 | `start_auto_sync` 新增 `interval_minutes`（定期同步間隔，1–1440 分鐘）。 |

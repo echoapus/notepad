@@ -1,5 +1,5 @@
 use std::sync::PoisonError;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use notepad_sync::{
     CredentialError, Credentials, Deletions, LocalDirRemote, RemoteStorage, Schedule, Scheduler,
@@ -70,6 +70,7 @@ impl NotepadCore {
     pub fn start_auto_sync(
         &self,
         target: SyncTarget,
+        interval_minutes: u32,
         listener: Box<dyn SyncListener>,
     ) -> Result<(), CoreError> {
         let Some(remote) = target.open_remote()? else {
@@ -77,7 +78,11 @@ impl NotepadCore {
             return Ok(());
         };
         let vault = self.vault()?;
-        let scheduler = Scheduler::start(Schedule::default(), move || {
+        let schedule = Schedule {
+            periodic: Duration::from_secs(u64::from(interval_minutes.clamp(1, 24 * 60)) * 60),
+            ..Schedule::default()
+        };
+        let scheduler = Scheduler::start(schedule, move || {
             listener.on_sync_started();
             match run_sync(&vault, Some(remote.as_ref()), Deletions::Ask) {
                 Ok(report) => listener.on_sync_finished(report),

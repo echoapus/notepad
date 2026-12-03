@@ -428,6 +428,7 @@ fn triggering_auto_sync_calls_started_and_finished_on_the_worker() {
         SyncTarget::LocalDir {
             path: scratch.0.join("remote").to_str().unwrap().into(),
         },
+        5,
         Box::new(SyncObserver(sender)),
     )
     .unwrap();

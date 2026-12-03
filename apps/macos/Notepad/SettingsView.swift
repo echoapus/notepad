@@ -110,6 +110,11 @@ struct SettingsView: View {
                         Text("尚未同步").foregroundStyle(.secondary)
                     }
                 }
+                Picker("定期同步間隔", selection: $syncController.intervalMinutes) {
+                    ForEach(SyncController.intervalChoices, id: \.self) { minutes in
+                        Text(minutes == 60 ? "每小時" : "每 \(minutes) 分鐘").tag(minutes)
+                    }
+                }
                 Button("立即同步") { syncController.syncNow() }
                     .disabled(!syncController.isEnabled || isWorkingOnAccount)
             }

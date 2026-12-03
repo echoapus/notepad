@@ -50,7 +50,15 @@ private enum PreviewHTMLBuilder {
         return BundleTemplate(html: html, baseURL: folderURL)
     }()
 
-    static func buildPage(content: PreviewContent) -> (html: String, baseURL: URL?) {
+    /// 預覽沿用編輯器字型與字級：預設 14 點對應預覽原本的 16px
+    static func fontCSS(family: String, size: Double) -> String {
+        let pixels = (16 * size / AppState.defaultEditorFontSize * 10).rounded() / 10
+        let name = family.filter { !"\"\\<>;{}".contains($0) }
+        let stack = name.isEmpty ? "" : "font-family: \"\(name)\", var(--font-sans);"
+        return "\nbody { \(stack) font-size: \(pixels)px; }"
+    }
+
+    static func buildPage(content: PreviewContent, fontCSS: String) -> (html: String, baseURL: URL?) {
         let safeDataTheme = content.dataTheme == "dark" ? "dark" : "light"
 
         guard let template = cachedTemplate else {
@@ -68,7 +76,7 @@ private enum PreviewHTMLBuilder {
 
         // 2. 替換主題 CSS 變數佔位符
         if let range = page.range(of: "/*THEME_VARS*/") {
-            page.replaceSubrange(range, with: content.themeCss)
+            page.replaceSubrange(range, with: content.themeCss + fontCSS)
         }
 
         // 3. 最後替換正文 HTML，確保筆記原文含上述佔位字樣時不會干擾前面替換
@@ -124,6 +132,10 @@ struct PreviewView: NSViewRepresentable {
     var onAppearanceChange: (@MainActor (Bool) -> Void)?
     var onOpenNoteLink: (@MainActor (String) -> Void)?
 
+    private var fontCSS: String {
+        PreviewHTMLBuilder.fontCSS(family: appState.editorFontFamily, size: appState.editorFontSize)
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
@@ -160,7 +172,8 @@ struct PreviewView: NSViewRepresentable {
         context.coordinator.renderIfNeeded(
             markdown: markdown,
             themeID: themeID,
-            vaultPath: vaultPath
+            vaultPath: vaultPath,
+            fontCSS: fontCSS
         )
 
         return webView
@@ -186,7 +199,8 @@ struct PreviewView: NSViewRepresentable {
         coordinator.renderIfNeeded(
             markdown: markdown,
             themeID: themeID,
-            vaultPath: vaultPath
+            vaultPath: vaultPath,
+            fontCSS: fontCSS
         )
     }
 
@@ -211,6 +225,7 @@ struct PreviewView: NSViewRepresentable {
         private var lastRenderedMarkdown: String?
         private var lastRenderedThemeID: String?
         private var lastRenderedVaultPath: String?
+        private var lastRenderedFontCSS: String?
         private var previewBaseURL: URL?
 
         private var renderTask: Task<Void, Never>?
@@ -319,7 +334,7 @@ struct PreviewView: NSViewRepresentable {
             onOpenNoteLink = nil
         }
 
-        func renderIfNeeded(markdown: String, themeID: String, vaultPath: String) {
+        func renderIfNeeded(markdown: String, themeID: String, vaultPath: String, fontCSS: String) {
             if lastRenderedVaultPath != vaultPath {
                 schemeHandler?.updateVaultPath(vaultPath)
             }
@@ -327,6 +342,7 @@ struct PreviewView: NSViewRepresentable {
             guard lastRenderedMarkdown != markdown
                 || lastRenderedThemeID != themeID
                 || lastRenderedVaultPath != vaultPath
+                || lastRenderedFontCSS != fontCSS
             else {
                 return
             }
@@ -335,6 +351,7 @@ struct PreviewView: NSViewRepresentable {
             lastRenderedMarkdown = markdown
             lastRenderedThemeID = themeID
             lastRenderedVaultPath = vaultPath
+            lastRenderedFontCSS = fontCSS
 
             renderTask?.cancel()
             delayedPrintTask?.cancel()
@@ -371,7 +388,7 @@ struct PreviewView: NSViewRepresentable {
 
                 webView.underPageBackgroundColor = NSColor(hex: backgroundHex) ?? .textBackgroundColor
 
-                let built = PreviewHTMLBuilder.buildPage(content: content)
+                let built = PreviewHTMLBuilder.buildPage(content: content, fontCSS: fontCSS)
                 self.previewBaseURL = built.baseURL
                 webView.loadHTMLString(built.html, baseURL: built.baseURL)
             }

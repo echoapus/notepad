@@ -13,6 +13,25 @@ final class SyncController: ObservableObject {
     @Published private(set) var conflicts: [ConflictInfo] = []
     @Published private(set) var isEnabled = false
     @Published private(set) var deletionAlert: PendingDeletion?
+    /// 定期同步間隔（分鐘）；變更後立即以新間隔重啟排程
+    @Published var intervalMinutes: Int = SyncController.storedIntervalMinutes() {
+        didSet {
+            guard intervalMinutes != oldValue else { return }
+            UserDefaults.standard.set(intervalMinutes, forKey: Self.intervalKey)
+            if isRunning || isStarting, let core {
+                stopScheduler()
+                startScheduler(core: core, triggerImmediately: false)
+            }
+        }
+    }
+
+    static let intervalChoices = [1, 5, 15, 30, 60]
+    private static let intervalKey = "syncIntervalMinutes"
+
+    private static func storedIntervalMinutes() -> Int {
+        let stored = UserDefaults.standard.integer(forKey: intervalKey)
+        return intervalChoices.contains(stored) ? stored : 5
+    }
 
     struct PendingDeletion: Equatable {
         let total: UInt32
@@ -86,6 +105,7 @@ final class SyncController: ObservableObject {
         let generation = self.generation
         let previous = lifecycleTask
         let target = settings.target
+        let interval = UInt32(intervalMinutes)
         let listener = SyncListenerBridge { [weak self] event in
             guard let self, self.generation == generation else { return }
             switch event {
@@ -110,7 +130,7 @@ final class SyncController: ObservableObject {
             guard self?.generation == generation else { return }
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    try core.startAutoSync(target: target, listener: listener)
+                    try core.startAutoSync(target: target, intervalMinutes: interval, listener: listener)
                 }.value
                 guard let self, self.generation == generation else { return }
                 self.isStarting = false
