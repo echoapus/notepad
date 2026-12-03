@@ -106,22 +106,71 @@ fn mass_deletion_asks_first_and_can_restore() {
 
     // 1 of 3 (33%) asks and changes nothing.
     pair.remote.delete(&path(ids[1]), None).unwrap();
-    assert!(matches!(
-        sync_with(&pair.b, &pair.remote, Deletions::Ask),
-        Err(Error::MassDeletion {
-            deleted: 1,
-            total: 3
-        })
-    ));
+    let Err(Error::MassDeletion {
+        deleted: 1,
+        total: 3,
+        local_missing: 0,
+        remote_missing: 1,
+        fingerprint,
+    }) = sync_with(&pair.b, &pair.remote, Deletions::Ask)
+    else {
+        panic!("expected a mass deletion on the remote");
+    };
     assert!(pair.b.root().join(path(ids[1])).exists());
 
-    let report = sync_with(&pair.b, &pair.remote, Deletions::Restore).unwrap();
+    let report = sync_with(
+        &pair.b,
+        &pair.remote,
+        Deletions::Confirmed {
+            fingerprint,
+            restore: true,
+        },
+    )
+    .unwrap();
     assert_eq!(report.uploaded, 1);
     assert_eq!(report.deleted_local, 0);
     assert_eq!(
         pair.remote_bytes(&path(ids[1])),
         pair.b.read_note(ids[1]).unwrap().text.as_bytes()
     );
+}
+
+#[test]
+fn confirmation_expires_when_the_missing_side_changes() {
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    let path = format!("{id}.md");
+    let original = pair.remote_bytes(&path);
+    pair.remote.delete(&path, None).unwrap();
+    let Err(Error::MassDeletion { fingerprint, .. }) =
+        sync_with(&pair.b, &pair.remote, Deletions::Ask)
+    else {
+        panic!("expected a mass deletion on the remote");
+    };
+
+    pair.remote.create(&path, &original).unwrap();
+    fs::remove_file(pair.b.root().join(&path)).unwrap();
+    let confirmation = Deletions::Confirmed {
+        fingerprint,
+        restore: true,
+    };
+    let Err(Error::MassDeletion {
+        deleted: 1,
+        total: 1,
+        local_missing: 1,
+        remote_missing: 0,
+        fingerprint: updated,
+    }) = sync_with(&pair.b, &pair.remote, confirmation)
+    else {
+        panic!("expected a new mass deletion on the local side");
+    };
+    assert_ne!(fingerprint, updated);
+    assert!(!pair.b.root().join(&path).exists());
+    assert_eq!(pair.remote_bytes(&path), original);
+
+    fs::write(pair.b.root().join(&path), &original).unwrap();
+    // Nothing is missing any more, so the stale confirmation syncs without asking.
+    sync_with(&pair.b, &pair.remote, confirmation).unwrap();
 }
 
 #[test]
@@ -211,15 +260,16 @@ fn independent_new_notes_at_the_same_path_conflict() {
 }
 
 #[test]
-fn independent_creations_conflict_even_with_identical_contents() {
+fn independent_creations_with_identical_contents_are_checkpointed() {
     let pair = Fixture::new();
     fs::write(pair.a.root().join("shared.txt"), b"same\n").unwrap();
     pair.remote.create("shared.txt", b"same\n").unwrap();
     let report = sync(&pair.a, &pair.remote).unwrap();
-    let [copy] = report.conflicts.as_slice() else {
-        panic!("expected one conflict: {report:?}");
-    };
-    assert_eq!(fs::read(pair.a.root().join(copy)).unwrap(), b"same\n");
+    assert_eq!(report, crate::SyncReport::default());
+    assert_eq!(
+        fs::read(pair.a.root().join(".notepad/base/shared.txt")).unwrap(),
+        b"same\n"
+    );
 }
 
 #[test]

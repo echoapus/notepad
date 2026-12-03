@@ -18,12 +18,21 @@ pub enum CoreError {
     Io { message: String },
     Sync { message: String },          // 同步失敗（網路、遠端、衝突處理）
     Auth { message: String },          // 401/403、找不到密碼
-    MassDeletion { message: String, deleted: u32, total: u32 },  // 這次同步會刪除 ≥30% 已同步檔案（不含 .trash/）；尚未變更任何檔案
+    MassDeletion {
+        message: String,
+        deleted: u32,
+        total: u32,
+        local_missing: u32,
+        remote_missing: u32,
+        fingerprint: u64,
+    },
     Unsupported { message: String },   // 例如 Linux 上存取鑰匙圈
 }
 ```
 
 所有可能失敗的函式回傳 `Result<T, CoreError>`（Swift：`throws`）。
+
+`MassDeletion` 在缺少至少 30% 的已同步檔案，或刪除範圍與先前確認的指紋不同時回傳。`total` 是已同步檔案數（排除 `.trash/`），`deleted` 是其中任一端缺少的檔案數（排除移動）。`local_missing` 與 `remote_missing` 分別計算僅本機或僅遠端缺少的檔案，兩端都缺少的路徑只計入 `deleted`。Swift 對應為 `CoreError.MassDeletion(message:deleted:total:localMissing:remoteMissing:fingerprint:)`，其中 `fingerprint` 為 `UInt64`。
 
 ## 2. Vault（`NotepadCore` 物件）
 
@@ -97,7 +106,11 @@ pub enum SyncTarget {
 }
 
 #[derive(uniffi::Enum)]
-pub enum DeletionPolicy { Ask, Allow, Restore }  // 大量刪除時：回傳 MassDeletion／照常刪除／從另一端還原
+pub enum DeletionPolicy {
+    Ask,
+    Allow { fingerprint: u64 },
+    Restore { fingerprint: u64 },
+}
 
 #[derive(uniffi::Record)]
 pub struct SyncReport { pub uploaded: u32, pub downloaded: u32, pub merged: u32, pub conflicts: u32, pub deleted: u32, pub finished_unix: i64 }
@@ -111,7 +124,7 @@ pub trait SyncListener: Send + Sync {
 
 #[uniffi::export]
 impl NotepadCore {
-    pub fn sync_now(&self, target: SyncTarget, deletions: DeletionPolicy) -> Result<SyncReport, CoreError>;  // 同步執行（Swift 在背景 Task 呼叫）；使用者回應大量刪除告警時用 Allow／Restore
+    pub fn sync_now(&self, target: SyncTarget, deletions: DeletionPolicy) -> Result<SyncReport, CoreError>;  // 同步執行（Swift 在背景 Task 呼叫）
     pub fn start_auto_sync(&self, target: SyncTarget, listener: Box<dyn SyncListener>) -> Result<(), CoreError>;  // 5 秒延遲＋5 分鐘週期；一律用 Ask
     pub fn notify_edited(&self);       // 每次 save_note 後呼叫（save_note 內部也會呼叫）
     pub fn trigger_sync(&self);        // 手動（點狀態列）
@@ -123,6 +136,8 @@ impl NotepadCore {
 #[uniffi::export] pub fn remove_webdav_password(url: String, username: String) -> Result<(), CoreError>;
 #[uniffi::export] pub fn test_webdav(url: String, username: String, password: String) -> Result<(), CoreError>;   // 設定頁「測試連線」
 ```
+
+Swift 平時傳入 `.ask`。使用者確認繼續刪除或還原時，將 `MassDeletion` 的指紋傳入 `.allow(fingerprint:)` 或 `.restore(fingerprint:)`。指紋由缺少檔案的路徑及所在端決定。範圍變動且仍達 30% 時，核心會回傳含最新數量和指紋的 `MassDeletion` 重新確認；低於 30% 則照常同步。
 
 ## 4. 編輯器
 
@@ -246,3 +261,4 @@ impl NotepadCore {
 | 2026-12-02 | 初版 |
 | 2026-12-03 | 新增看板（第 8 節）、`NoteSummary.is_kanban`；`sync_now` 新增 `deletions`、`CoreError::MassDeletion` |
 | 2026-12-02 | `NoteSummary` 新增 `path`；新增 `move_folder`（S1 回饋） |
+| 2026-12-03 | `CoreError::MassDeletion` 新增兩端缺少的檔案數及刪除範圍指紋。`DeletionPolicy::Allow` 與 `Restore` 需帶入指紋。 |

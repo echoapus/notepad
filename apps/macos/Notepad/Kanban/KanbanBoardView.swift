@@ -5,6 +5,7 @@ private struct KanbanCardTarget: Identifiable, Equatable {
     let id = UUID()
     let column: Int
     let index: Int
+    let originalText: String
 }
 
 private struct KanbanColumnDeletion: Identifiable {
@@ -12,6 +13,40 @@ private struct KanbanColumnDeletion: Identifiable {
     let index: Int
     let title: String
     let cardCount: Int
+}
+
+private struct KanbanColumnOption: Identifiable {
+    let index: Int
+    let title: String
+    var id: Int { index }
+}
+
+private struct IndexedKanbanColumn: Identifiable {
+    struct Identity: Hashable {
+        let title: String
+        let occurrence: Int
+    }
+
+    let id: Identity
+    let index: Int
+    let column: KanbanColumn
+}
+
+private struct IndexedKanbanCard: Identifiable {
+    struct Identity: Hashable {
+        let text: String
+        let occurrence: Int
+    }
+
+    let id: Identity
+    let index: Int
+    let card: KanbanCard
+}
+
+private struct KanbanStaleContentError: LocalizedError {
+    var errorDescription: String? {
+        "看板內容已變更，請再試一次。"
+    }
 }
 
 /// 卡片 Markdown 文字與連結顯示輔助
@@ -65,9 +100,17 @@ struct KanbanBoardView: View {
     @ObservedObject var controller: EditorController
 
     @State private var editingCard: KanbanCardTarget?
+    @State private var editingCardDraft: String = ""
     @State private var editingColumnIndex: Int?
     @State private var linkedNoteTarget: KanbanCardTarget?
     @State private var pendingColumnDeletion: KanbanColumnDeletion?
+    @State private var activeDraggedCard: KanbanCardTarget?
+    @State private var clearAddCardFocusGeneration: Int = 0
+
+    private var cardFontSize: CGFloat {
+        let scale = appState.editorFontSize / AppState.defaultEditorFontSize
+        return max(10, CGFloat(12.0 * scale))
+    }
 
     var body: some View {
         Group {
@@ -88,9 +131,6 @@ struct KanbanBoardView: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
-        .onDisappear {
-            undoManager?.removeAllActions(withTarget: controller)
-        }
         .sheet(item: $linkedNoteTarget) { target in
             KanbanLinkedNoteSheet { title in
                 createLinkedNoteAndAttach(title: title, target: target)
@@ -109,25 +149,38 @@ struct KanbanBoardView: View {
             }
             Button("刪除", role: .destructive) {
                 pendingColumnDeletion = nil
-                deleteColumn(at: deletion.index)
+                deleteColumn(at: deletion.index, expectedTitle: deletion.title)
             }
         } message: { deletion in
-            Text("此欄位內共有 \(deletion.cardCount) 張卡片，將會一併刪除（可使用 ⌘Z 復原）。")
+            Text("確定要刪除欄位「\(deletion.title)」（共有 \(deletion.cardCount) 張卡片）嗎？欄位內的所有文字（包含非卡片內容）也會一併刪除，可使用 ⌘Z 復原。")
         }
     }
 
     private func boardContent(_ board: KanbanBoard) -> some View {
-        ScrollView(.horizontal) {
+        let columns = indexedColumns(from: board.columns)
+        let columnOptions = board.columns.enumerated().map {
+            KanbanColumnOption(index: $0.offset, title: $0.element.title)
+        }
+
+        return ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: 14) {
-                ForEach(Array(board.columns.enumerated()), id: \.offset) { colIndex, column in
+                ForEach(columns) { item in
+                    let colIndex = item.index
+                    let column = item.column
                     KanbanColumnView(
+                        noteID: noteID,
                         columnIndex: colIndex,
                         columnCount: board.columns.count,
+                        allColumns: columnOptions,
                         column: column,
+                        cardFontSize: cardFontSize,
                         isRenaming: editingColumnIndex == colIndex,
                         editingCardIndex: editingCard?.column == colIndex ? editingCard?.index : nil,
+                        editingCardDraft: $editingCardDraft,
+                        activeDraggedCard: activeDraggedCard,
+                        clearAddCardFocusGeneration: clearAddCardFocusGeneration,
                         onBeginRename: {
-                            editingCard = nil
+                            commitActiveCardEditIfNeeded()
                             editingColumnIndex = colIndex
                         },
                         onCommitRename: { newTitle in
@@ -140,80 +193,184 @@ struct KanbanBoardView: View {
                             }
                         },
                         onMoveColumn: { from, to in
+                            commitActiveCardEditIfNeeded()
                             editingColumnIndex = nil
-                            editingCard = nil
                             moveColumn(from: from, to: to)
                         },
                         onRequestDeleteColumn: {
+                            commitActiveCardEditIfNeeded()
                             editingColumnIndex = nil
-                            editingCard = nil
-                            if column.cards.isEmpty {
-                                deleteColumn(at: colIndex)
-                            } else {
-                                pendingColumnDeletion = KanbanColumnDeletion(
-                                    index: colIndex,
-                                    title: column.title,
-                                    cardCount: column.cards.count
-                                )
-                            }
+                            pendingColumnDeletion = KanbanColumnDeletion(
+                                index: colIndex,
+                                title: column.title,
+                                cardCount: column.cards.count
+                            )
                         },
                         onAddCard: { cardText in
+                            commitActiveCardEditIfNeeded()
                             addCard(to: colIndex, text: cardText)
                         },
                         onToggleCardDone: { cardIndex, done in
+                            commitActiveCardEditIfNeeded()
                             setCardDone(column: colIndex, index: cardIndex, done: done)
                         },
-                        onBeginEditCard: { cardIndex in
+                        onBeginEditCard: { cardIndex, cardText in
+                            commitActiveCardEditIfNeeded()
                             editingColumnIndex = nil
-                            editingCard = KanbanCardTarget(column: colIndex, index: cardIndex)
+                            editingCardDraft = cardText
+                            editingCard = KanbanCardTarget(
+                                column: colIndex,
+                                index: cardIndex,
+                                originalText: cardText
+                            )
                         },
-                        onCommitEditCard: { cardIndex, newText in
-                            editingCard = nil
-                            editCard(column: colIndex, index: cardIndex, text: newText)
+                        onCommitEditCard: {
+                            commitActiveCardEditIfNeeded()
                         },
                         onCancelEditCard: { cardIndex in
                             if editingCard?.column == colIndex && editingCard?.index == cardIndex {
                                 editingCard = nil
+                                editingCardDraft = ""
                             }
                         },
                         onDeleteCard: { cardIndex in
-                            editingCard = nil
+                            commitActiveCardEditIfNeeded()
                             deleteCard(column: colIndex, index: cardIndex)
                         },
-                        onAddLinkedNote: { cardIndex in
-                            editingCard = nil
-                            linkedNoteTarget = KanbanCardTarget(column: colIndex, index: cardIndex)
+                        onAddLinkedNote: { cardIndex, cardText in
+                            commitActiveCardEditIfNeeded()
+                            linkedNoteTarget = KanbanCardTarget(
+                                column: colIndex,
+                                index: cardIndex,
+                                originalText: cardText
+                            )
+                        },
+                        onMoveCardUp: { cardIndex, cardText in
+                            commitActiveCardEditIfNeeded()
+                            moveCardWithinColumn(
+                                target: KanbanCardTarget(column: colIndex, index: cardIndex, originalText: cardText),
+                                toIndex: cardIndex - 1
+                            )
+                        },
+                        onMoveCardDown: { cardIndex, cardText in
+                            commitActiveCardEditIfNeeded()
+                            moveCardWithinColumn(
+                                target: KanbanCardTarget(column: colIndex, index: cardIndex, originalText: cardText),
+                                toIndex: cardIndex + 1
+                            )
+                        },
+                        onMoveCardToColumn: { cardIndex, cardText, targetColumn in
+                            commitActiveCardEditIfNeeded()
+                            moveCardToColumn(
+                                target: KanbanCardTarget(column: colIndex, index: cardIndex, originalText: cardText),
+                                toColumn: targetColumn
+                            )
                         },
                         onOpenLink: { href in
                             appState.openNoteLink(href: href, allowExternalHTTP: true)
                         },
-                        onDropCard: { source, rawSlot in
-                            editingCard = nil
+                        onBeginDragCard: { cardIndex, cardText in
+                            commitActiveCardEditIfNeeded()
                             editingColumnIndex = nil
-                            moveCard(from: source, toColumn: colIndex, rawSlot: rawSlot)
+                            activeDraggedCard = KanbanCardTarget(
+                                column: colIndex,
+                                index: cardIndex,
+                                originalText: cardText
+                            )
                         },
-                        onDropSidebarNote: { droppedNoteID in
-                            addNoteLinkCard(noteID: droppedNoteID, toColumn: colIndex)
+                        onDropCard: { source, rawSlot in
+                            let expectedText: String?
+                            if let dragged = activeDraggedCard,
+                               dragged.column == source.column,
+                               dragged.index == source.index
+                            {
+                                expectedText = dragged.originalText
+                            } else {
+                                expectedText = nil
+                            }
+                            activeDraggedCard = nil
+                            commitActiveCardEditIfNeeded()
+                            editingColumnIndex = nil
+                            moveCard(
+                                from: source,
+                                expectedText: expectedText,
+                                toColumn: colIndex,
+                                rawSlot: rawSlot
+                            )
+                        },
+                        onDropSidebarNote: { droppedNoteID, slot in
+                            activeDraggedCard = nil
+                            commitActiveCardEditIfNeeded()
+                            addNoteLinkCard(noteID: droppedNoteID, toColumn: colIndex, slot: slot)
                         }
                     )
                 }
 
                 KanbanAddColumnView { title in
+                    commitActiveCardEditIfNeeded()
                     addColumn(title: title)
                 }
             }
             .padding(16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onHover { _ in
+            if activeDraggedCard != nil && NSEvent.pressedMouseButtons == 0 {
+                activeDraggedCard = nil
+            }
+        }
+    }
+
+    private func indexedColumns(from columns: [KanbanColumn]) -> [IndexedKanbanColumn] {
+        var counts: [String: Int] = [:]
+        return columns.enumerated().map { index, column in
+            let occurrence = counts[column.title, default: 0]
+            counts[column.title] = occurrence + 1
+            return IndexedKanbanColumn(
+                id: .init(title: column.title, occurrence: occurrence),
+                index: index,
+                column: column
+            )
+        }
     }
 
     // MARK: - Kanban Mutations
+
+    private func clearTextInputFocus() {
+        clearAddCardFocusGeneration &+= 1
+        if let window = NSApp.keyWindow, window.firstResponder is NSTextView {
+            window.makeFirstResponder(nil)
+        }
+    }
+
+    private func cardMatches(column: Int, index: Int, expectedText: String, in text: String) -> Bool {
+        guard let board = kanbanParse(text: text),
+              column >= 0,
+              column < board.columns.count,
+              index >= 0,
+              index < board.columns[column].cards.count
+        else {
+            return false
+        }
+        return board.columns[column].cards[index].text == expectedText
+    }
+
+    private func commitActiveCardEditIfNeeded() {
+        guard let target = editingCard else { return }
+        let draft = editingCardDraft
+        editingCard = nil
+        editingCardDraft = ""
+        let sanitized = sanitizeSingleLine(draft)
+        guard !sanitized.isEmpty, sanitized != target.originalText else { return }
+        editCard(target: target, text: sanitized)
+    }
 
     private func applyKanbanMutation(actionName: String, _ transform: (String) throws -> String) {
         guard controller.isLoaded else { return }
         do {
             let updatedText = try transform(controller.text)
             controller.replaceFullText(updatedText, undoManager: undoManager, actionName: actionName)
+            clearTextInputFocus()
         } catch {
             appState.presentError(error)
         }
@@ -231,14 +388,23 @@ struct KanbanBoardView: View {
         }
     }
 
-    private func editCard(column columnIndex: Int, index cardIndex: Int, text rawText: String) {
+    private func editCard(target: KanbanCardTarget, text rawText: String) {
         let sanitized = sanitizeSingleLine(rawText)
         guard !sanitized.isEmpty else { return }
+        guard cardMatches(
+            column: target.column,
+            index: target.index,
+            expectedText: target.originalText,
+            in: controller.text
+        ) else {
+            appState.presentError(KanbanStaleContentError())
+            return
+        }
         applyKanbanMutation(actionName: "編輯卡片") { current in
             try kanbanEditCard(
                 text: current,
-                column: UInt32(clamping: columnIndex),
-                index: UInt32(clamping: cardIndex),
+                column: UInt32(clamping: target.column),
+                index: UInt32(clamping: target.index),
                 cardText: sanitized
             )
         }
@@ -267,9 +433,33 @@ struct KanbanBoardView: View {
 
     private func moveCard(
         from source: DragPayload.CardLocation,
+        expectedText: String?,
         toColumn targetColumn: Int,
         rawSlot: Int
     ) {
+        guard source.noteID == noteID else { return }
+        if let expectedText {
+            guard cardMatches(
+                column: source.column,
+                index: source.index,
+                expectedText: expectedText,
+                in: controller.text
+            ) else {
+                appState.presentError(KanbanStaleContentError())
+                return
+            }
+        } else {
+            guard let board = kanbanParse(text: controller.text),
+                  source.column >= 0,
+                  source.column < board.columns.count,
+                  source.index >= 0,
+                  source.index < board.columns[source.column].cards.count
+            else {
+                appState.presentError(KanbanStaleContentError())
+                return
+            }
+        }
+
         let targetIndex: Int
         if source.column == targetColumn {
             if rawSlot == source.index || rawSlot == source.index + 1 {
@@ -288,6 +478,64 @@ struct KanbanBoardView: View {
                 fromIndex: UInt32(clamping: source.index),
                 toColumn: UInt32(clamping: targetColumn),
                 toIndex: UInt32(clamping: targetIndex),
+                autoDone: autoDone
+            )
+        }
+    }
+
+    private func moveCardWithinColumn(target: KanbanCardTarget, toIndex newIndex: Int) {
+        guard newIndex >= 0, newIndex != target.index else { return }
+        guard cardMatches(
+            column: target.column,
+            index: target.index,
+            expectedText: target.originalText,
+            in: controller.text
+        ),
+              let board = kanbanParse(text: controller.text),
+              newIndex < board.columns[target.column].cards.count
+        else {
+            appState.presentError(KanbanStaleContentError())
+            return
+        }
+
+        let autoDone = appState.kanbanAutoDone
+        applyKanbanMutation(actionName: "移動卡片") { current in
+            try kanbanMoveCard(
+                text: current,
+                fromColumn: UInt32(clamping: target.column),
+                fromIndex: UInt32(clamping: target.index),
+                toColumn: UInt32(clamping: target.column),
+                toIndex: UInt32(clamping: newIndex),
+                autoDone: autoDone
+            )
+        }
+    }
+
+    private func moveCardToColumn(target: KanbanCardTarget, toColumn targetColumn: Int) {
+        guard target.column != targetColumn else { return }
+        guard cardMatches(
+            column: target.column,
+            index: target.index,
+            expectedText: target.originalText,
+            in: controller.text
+        ),
+              let board = kanbanParse(text: controller.text),
+              targetColumn >= 0,
+              targetColumn < board.columns.count
+        else {
+            appState.presentError(KanbanStaleContentError())
+            return
+        }
+
+        let destinationIndex = board.columns[targetColumn].cards.count
+        let autoDone = appState.kanbanAutoDone
+        applyKanbanMutation(actionName: "移動卡片") { current in
+            try kanbanMoveCard(
+                text: current,
+                fromColumn: UInt32(clamping: target.column),
+                fromIndex: UInt32(clamping: target.index),
+                toColumn: UInt32(clamping: targetColumn),
+                toIndex: UInt32(clamping: destinationIndex),
                 autoDone: autoDone
             )
         }
@@ -313,7 +561,15 @@ struct KanbanBoardView: View {
         }
     }
 
-    private func deleteColumn(at columnIndex: Int) {
+    private func deleteColumn(at columnIndex: Int, expectedTitle: String) {
+        guard let board = kanbanParse(text: controller.text),
+              columnIndex >= 0,
+              columnIndex < board.columns.count,
+              board.columns[columnIndex].title == expectedTitle
+        else {
+            appState.presentError(KanbanStaleContentError())
+            return
+        }
         applyKanbanMutation(actionName: "刪除欄位") { current in
             try kanbanDeleteColumn(text: current, column: UInt32(clamping: columnIndex))
         }
@@ -330,7 +586,7 @@ struct KanbanBoardView: View {
         }
     }
 
-    private func addNoteLinkCard(noteID droppedNoteID: String, toColumn columnIndex: Int) {
+    private func addNoteLinkCard(noteID droppedNoteID: String, toColumn columnIndex: Int, slot: Int) {
         guard let core = appState.core else { return }
         Task {
             do {
@@ -338,10 +594,29 @@ struct KanbanBoardView: View {
                     try core.noteLink(noteId: droppedNoteID)
                 }.value
                 applyKanbanMutation(actionName: "新增筆記卡片") { current in
-                    try kanbanAddCard(
+                    let added = try kanbanAddCard(
                         text: current,
                         column: UInt32(clamping: columnIndex),
                         cardText: link
+                    )
+                    guard let board = kanbanParse(text: added),
+                          columnIndex >= 0,
+                          columnIndex < board.columns.count
+                    else {
+                        return added
+                    }
+                    let lastIndex = board.columns[columnIndex].cards.count - 1
+                    let clampedSlot = max(0, min(slot, lastIndex))
+                    guard clampedSlot < lastIndex else {
+                        return added
+                    }
+                    return try kanbanMoveCard(
+                        text: added,
+                        fromColumn: UInt32(clamping: columnIndex),
+                        fromIndex: UInt32(clamping: lastIndex),
+                        toColumn: UInt32(clamping: columnIndex),
+                        toIndex: UInt32(clamping: clampedSlot),
+                        autoDone: false
                     )
                 }
             } catch {
@@ -353,21 +628,30 @@ struct KanbanBoardView: View {
     private func createLinkedNoteAndAttach(title: String, target: KanbanCardTarget) {
         let trimmed = sanitizeSingleLine(title)
         guard !trimmed.isEmpty else { return }
+        guard cardMatches(
+            column: target.column,
+            index: target.index,
+            expectedText: target.originalText,
+            in: controller.text
+        ) else {
+            appState.presentError(KanbanStaleContentError())
+            return
+        }
         let folder = appState.findNote(id: noteID)?.folder ?? ""
 
         Task {
             do {
                 let link = try await appState.createLinkedNote(title: trimmed, in: folder)
-                guard let board = kanbanParse(text: controller.text),
-                      target.column >= 0,
-                      target.column < board.columns.count,
-                      target.index >= 0,
-                      target.index < board.columns[target.column].cards.count
-                else {
+                guard cardMatches(
+                    column: target.column,
+                    index: target.index,
+                    expectedText: target.originalText,
+                    in: controller.text
+                ) else {
+                    appState.presentError(KanbanStaleContentError())
                     return
                 }
-                let currentCardText = board.columns[target.column].cards[target.index].text
-                let updatedCardText = currentCardText.isEmpty ? link : "\(currentCardText) \(link)"
+                let updatedCardText = target.originalText.isEmpty ? link : "\(target.originalText) \(link)"
                 applyKanbanMutation(actionName: "新增連結筆記") { current in
                     try kanbanEditCard(
                         text: current,
@@ -394,11 +678,17 @@ struct KanbanBoardView: View {
 // MARK: - Column View
 
 private struct KanbanColumnView: View {
+    let noteID: String
     let columnIndex: Int
     let columnCount: Int
+    let allColumns: [KanbanColumnOption]
     let column: KanbanColumn
+    let cardFontSize: CGFloat
     let isRenaming: Bool
     let editingCardIndex: Int?
+    @Binding var editingCardDraft: String
+    let activeDraggedCard: KanbanCardTarget?
+    let clearAddCardFocusGeneration: Int
 
     let onBeginRename: () -> Void
     let onCommitRename: (String) -> Void
@@ -407,14 +697,18 @@ private struct KanbanColumnView: View {
     let onRequestDeleteColumn: () -> Void
     let onAddCard: (String) -> Void
     let onToggleCardDone: (Int, Bool) -> Void
-    let onBeginEditCard: (Int) -> Void
-    let onCommitEditCard: (Int, String) -> Void
+    let onBeginEditCard: (Int, String) -> Void
+    let onCommitEditCard: () -> Void
     let onCancelEditCard: (Int) -> Void
     let onDeleteCard: (Int) -> Void
-    let onAddLinkedNote: (Int) -> Void
+    let onAddLinkedNote: (Int, String) -> Void
+    let onMoveCardUp: (Int, String) -> Void
+    let onMoveCardDown: (Int, String) -> Void
+    let onMoveCardToColumn: (Int, String, Int) -> Void
     let onOpenLink: (String) -> Void
+    let onBeginDragCard: (Int, String) -> Void
     let onDropCard: (DragPayload.CardLocation, Int) -> Void
-    let onDropSidebarNote: (String) -> Void
+    let onDropSidebarNote: (String, Int) -> Void
 
     @State private var draftTitle: String = ""
     @State private var hasRenameFieldFocused: Bool = false
@@ -426,33 +720,113 @@ private struct KanbanColumnView: View {
     @State private var targetedSlot: Int?
     @State private var isColumnDropTargeted: Bool = false
 
+    private enum ActiveDragKind {
+        case sameBoardCard(DragPayload.CardLocation)
+        case sidebarNote
+        case incompatible
+        case unknown
+    }
+
     private var trimmedNewCard: String {
         newCardText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var otherColumns: [KanbanColumnOption] {
+        allColumns.filter { $0.index != columnIndex }
+    }
+
+    private var currentDragKind: ActiveDragKind {
+        if let raw = NSPasteboard(name: .drag).string(forType: .string) {
+            if let loc = DragPayload.parseCardLocation(from: raw) {
+                return loc.noteID == noteID ? .sameBoardCard(loc) : .incompatible
+            }
+            if DragPayload.parseNoteID(from: raw) != nil {
+                return .sidebarNote
+            }
+            return .incompatible
+        }
+        if let activeDraggedCard {
+            return .sameBoardCard(
+                DragPayload.CardLocation(
+                    noteID: noteID,
+                    column: activeDraggedCard.column,
+                    index: activeDraggedCard.index
+                )
+            )
+        }
+        return .unknown
+    }
+
+    private var shouldHighlightColumnBorder: Bool {
+        guard isColumnDropTargeted && targetedSlot == nil else { return false }
+        switch currentDragKind {
+        case .incompatible:
+            return false
+        case .sameBoardCard, .sidebarNote, .unknown:
+            return true
+        }
+    }
+
+    private func shouldShowDropIndicator(forSlot slot: Int) -> Bool {
+        guard targetedSlot == slot else { return false }
+        switch currentDragKind {
+        case .sameBoardCard(let dragged):
+            if dragged.column == columnIndex && (slot == dragged.index || slot == dragged.index + 1) {
+                return false
+            }
+            return true
+        case .sidebarNote, .unknown:
+            return true
+        case .incompatible:
+            return false
+        }
+    }
+
+    private func indexedCards(from cards: [KanbanCard]) -> [IndexedKanbanCard] {
+        var counts: [String: Int] = [:]
+        return cards.enumerated().map { index, card in
+            let occurrence = counts[card.text, default: 0]
+            counts[card.text] = occurrence + 1
+            return IndexedKanbanCard(
+                id: .init(text: card.text, occurrence: occurrence),
+                index: index,
+                card: card
+            )
+        }
+    }
+
     var body: some View {
+        let cards = indexedCards(from: column.cards)
+
         VStack(alignment: .leading, spacing: 8) {
             headerView
 
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(column.cards.enumerated()), id: \.offset) { cardIndex, card in
+                    ForEach(cards) { item in
+                        let cardIndex = item.index
+                        let card = item.card
                         VStack(alignment: .leading, spacing: 4) {
-                            dropIndicator(visible: targetedSlot == cardIndex)
+                            dropIndicator(visible: shouldShowDropIndicator(forSlot: cardIndex))
 
                             KanbanCardView(
+                                noteID: noteID,
                                 columnIndex: columnIndex,
                                 cardIndex: cardIndex,
+                                cardCountInColumn: column.cards.count,
+                                otherColumns: otherColumns,
                                 card: card,
+                                cardFontSize: cardFontSize,
                                 isEditing: editingCardIndex == cardIndex,
+                                editingDraft: $editingCardDraft,
                                 onToggleDone: {
                                     onToggleCardDone(cardIndex, !card.done)
                                 },
                                 onBeginEdit: {
-                                    onBeginEditCard(cardIndex)
+                                    onBeginEditCard(cardIndex, card.text)
                                 },
-                                onCommitEdit: { updated in
-                                    onCommitEditCard(cardIndex, updated)
+                                onCommitEdit: {
+                                    onCommitEditCard()
                                 },
                                 onCancelEdit: {
                                     onCancelEditCard(cardIndex)
@@ -461,9 +835,21 @@ private struct KanbanColumnView: View {
                                     onDeleteCard(cardIndex)
                                 },
                                 onAddLinkedNote: {
-                                    onAddLinkedNote(cardIndex)
+                                    onAddLinkedNote(cardIndex, card.text)
                                 },
-                                onOpenLink: onOpenLink
+                                onMoveUp: {
+                                    onMoveCardUp(cardIndex, card.text)
+                                },
+                                onMoveDown: {
+                                    onMoveCardDown(cardIndex, card.text)
+                                },
+                                onMoveToColumn: { targetColumn in
+                                    onMoveCardToColumn(cardIndex, card.text, targetColumn)
+                                },
+                                onOpenLink: onOpenLink,
+                                onBeginDrag: {
+                                    onBeginDragCard(cardIndex, card.text)
+                                }
                             )
                         }
                         .dropDestination(for: String.self) { items, _ in
@@ -479,9 +865,16 @@ private struct KanbanColumnView: View {
 
                     // 欄尾放置區：支援將卡片拖至欄尾或拖入空欄
                     VStack(alignment: .leading, spacing: 0) {
-                        dropIndicator(visible: targetedSlot == column.cards.count)
-                        Color.clear
-                            .frame(maxWidth: .infinity, minHeight: column.cards.isEmpty ? 72 : 32)
+                        dropIndicator(visible: shouldShowDropIndicator(forSlot: column.cards.count))
+                        if column.cards.isEmpty {
+                            Text("拖曳卡片到這裡")
+                                .font(.callout)
+                                .foregroundStyle(.tertiary)
+                                .frame(maxWidth: .infinity, minHeight: 72, alignment: .center)
+                        } else {
+                            Color.clear
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                        }
                     }
                     .contentShape(Rectangle())
                     .dropDestination(for: String.self) { items, _ in
@@ -511,16 +904,21 @@ private struct KanbanColumnView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(
-                    (isColumnDropTargeted && targetedSlot == nil)
+                    shouldHighlightColumnBorder
                         ? Color.accentColor
                         : Color.primary.opacity(0.08),
-                    lineWidth: (isColumnDropTargeted && targetedSlot == nil) ? 1.5 : 1
+                    lineWidth: shouldHighlightColumnBorder ? 1.5 : 1
                 )
         )
         .dropDestination(for: String.self) { items, _ in
             handleDrop(items: items, slot: column.cards.count)
         } isTargeted: { targeted in
             isColumnDropTargeted = targeted
+        }
+        .onChange(of: clearAddCardFocusGeneration) { _, _ in
+            if isNewCardFocused {
+                isNewCardFocused = false
+            }
         }
         .onChange(of: isRenaming, initial: true) { _, active in
             if active {
@@ -627,7 +1025,7 @@ private struct KanbanColumnView: View {
         HStack(spacing: 6) {
             TextField("＋ 新增卡片", text: $newCardText)
                 .textFieldStyle(.plain)
-                .font(.callout)
+                .font(.system(size: cardFontSize))
                 .focused($isNewCardFocused)
                 .onSubmit {
                     submitNewCard()
@@ -674,8 +1072,9 @@ private struct KanbanColumnView: View {
     private func submitNewCard() {
         let trimmed = trimmedNewCard
         guard !trimmed.isEmpty else { return }
-        onAddCard(trimmed)
         newCardText = ""
+        isNewCardFocused = false
+        onAddCard(trimmed)
     }
 
     private func commitRenameIfChanged() {
@@ -691,10 +1090,11 @@ private struct KanbanColumnView: View {
         var handled = false
         for payload in items {
             if let source = DragPayload.parseCardLocation(from: payload) {
+                guard source.noteID == noteID else { continue }
                 onDropCard(source, slot)
                 handled = true
-            } else if let noteID = DragPayload.parseNoteID(from: payload) {
-                onDropSidebarNote(noteID)
+            } else if let droppedNoteID = DragPayload.parseNoteID(from: payload) {
+                onDropSidebarNote(droppedNoteID, slot)
                 handled = true
             }
         }
@@ -705,21 +1105,35 @@ private struct KanbanColumnView: View {
 // MARK: - Card View
 
 private struct KanbanCardView: View {
+    let noteID: String
     let columnIndex: Int
     let cardIndex: Int
+    let cardCountInColumn: Int
+    let otherColumns: [KanbanColumnOption]
     let card: KanbanCard
+    let cardFontSize: CGFloat
     let isEditing: Bool
+    @Binding var editingDraft: String
 
     let onToggleDone: () -> Void
     let onBeginEdit: () -> Void
-    let onCommitEdit: (String) -> Void
+    let onCommitEdit: () -> Void
     let onCancelEdit: () -> Void
     let onDelete: () -> Void
     let onAddLinkedNote: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onMoveToColumn: (Int) -> Void
     let onOpenLink: (String) -> Void
+    let onBeginDrag: () -> Void
 
-    @State private var draftText: String = ""
+    @State private var hasEditFieldFocused: Bool = false
     @FocusState private var isEditFocused: Bool
+
+    private func makeDragPayload() -> String {
+        onBeginDrag()
+        return DragPayload.card(noteID: noteID, column: columnIndex, index: cardIndex)
+    }
 
     var body: some View {
         Group {
@@ -727,9 +1141,9 @@ private struct KanbanCardView: View {
                 editingCardBody
             } else {
                 displayCardBody
-                    .draggable(DragPayload.card(column: columnIndex, index: cardIndex)) {
+                    .draggable(makeDragPayload()) {
                         Text(KanbanCardMarkdown.attributedString(from: card.text))
-                            .font(.callout)
+                            .font(.system(size: cardFontSize))
                             .lineLimit(2)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
@@ -740,12 +1154,20 @@ private struct KanbanCardView: View {
         }
         .onChange(of: isEditing, initial: true) { _, active in
             if active {
-                draftText = card.text
+                hasEditFieldFocused = false
                 DispatchQueue.main.async {
                     isEditFocused = true
                 }
             } else {
                 isEditFocused = false
+                hasEditFieldFocused = false
+            }
+        }
+        .onChange(of: isEditFocused) { _, focused in
+            if focused {
+                hasEditFieldFocused = true
+            } else if hasEditFieldFocused && isEditing {
+                onCommitEdit()
             }
         }
     }
@@ -756,15 +1178,15 @@ private struct KanbanCardView: View {
                 onToggleDone()
             } label: {
                 Image(systemName: card.done ? "checkmark.circle.fill" : "circle")
-                    .font(.callout)
+                    .font(.system(size: cardFontSize))
                     .foregroundStyle(card.done ? Color.accentColor : Color.secondary)
                     .padding(.top, 1)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(card.done ? "標記為未完成" : "標記為完成")
+            .accessibilityLabel(card.done ? "將「\(card.text)」標記為未完成" : "將「\(card.text)」標記為完成")
 
             Text(KanbanCardMarkdown.attributedString(from: card.text))
-                .font(.callout)
+                .font(.system(size: cardFontSize))
                 .strikethrough(card.done)
                 .foregroundStyle(card.done ? .secondary : .primary)
                 .multilineTextAlignment(.leading)
@@ -787,6 +1209,24 @@ private struct KanbanCardView: View {
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         )
         .contentShape(Rectangle())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(card.text)，\(card.done ? "已完成" : "未完成")")
+        .accessibilityAction(named: "編輯", onBeginEdit)
+        .accessibilityAction(named: "新增連結筆記", onAddLinkedNote)
+        .accessibilityAction(named: "刪除", onDelete)
+        .accessibilityActions {
+            if cardIndex > 0 {
+                Button("上移", action: onMoveUp)
+            }
+            if cardIndex < cardCountInColumn - 1 {
+                Button("下移", action: onMoveDown)
+            }
+            ForEach(otherColumns) { target in
+                Button("移至欄位：\(target.title)") {
+                    onMoveToColumn(target.index)
+                }
+            }
+        }
         .onTapGesture(count: 2) {
             onBeginEdit()
         }
@@ -796,6 +1236,24 @@ private struct KanbanCardView: View {
             }
             Button("新增連結筆記…") {
                 onAddLinkedNote()
+            }
+            Divider()
+            Button("上移") {
+                onMoveUp()
+            }
+            .disabled(cardIndex == 0)
+            Button("下移") {
+                onMoveDown()
+            }
+            .disabled(cardIndex >= cardCountInColumn - 1)
+            if !otherColumns.isEmpty {
+                Menu("移至欄位") {
+                    ForEach(otherColumns) { target in
+                        Button(target.title) {
+                            onMoveToColumn(target.index)
+                        }
+                    }
+                }
             }
             if !card.links.isEmpty {
                 Divider()
@@ -814,12 +1272,13 @@ private struct KanbanCardView: View {
 
     private var editingCardBody: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("卡片內容", text: $draftText)
+            TextField("卡片內容", text: $editingDraft, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
-                .font(.callout)
+                .font(.system(size: cardFontSize))
+                .lineLimit(1...6)
                 .focused($isEditFocused)
                 .onSubmit {
-                    commitEditIfChanged()
+                    onCommitEdit()
                 }
                 .onExitCommand {
                     onCancelEdit()
@@ -833,11 +1292,11 @@ private struct KanbanCardView: View {
                 .controlSize(.small)
 
                 Button("儲存") {
-                    commitEditIfChanged()
+                    onCommitEdit()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(editingDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(10)
@@ -849,15 +1308,6 @@ private struct KanbanCardView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(Color.accentColor.opacity(0.6), lineWidth: 1)
         )
-    }
-
-    private func commitEditIfChanged() {
-        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed == card.text {
-            onCancelEdit()
-        } else {
-            onCommitEdit(trimmed)
-        }
     }
 }
 

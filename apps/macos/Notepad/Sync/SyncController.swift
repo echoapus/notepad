@@ -4,7 +4,7 @@ import Foundation
 @MainActor
 final class SyncController: ObservableObject {
     enum Status: Equatable, Sendable {
-        case idle, syncing, offline, error(String)
+        case idle, syncing, offline, pausedForDeletion, error(String)
     }
 
     @Published private(set) var status: Status = .idle
@@ -12,12 +12,13 @@ final class SyncController: ObservableObject {
     @Published private(set) var lastSyncDate: Date?
     @Published private(set) var conflicts: [ConflictInfo] = []
     @Published private(set) var isEnabled = false
-    /// 自動同步因大量刪除而暫停，等待使用者選擇處理方式。
-    @Published private(set) var pendingDeletion: PendingDeletion?
+    @Published private(set) var deletionAlert: PendingDeletion?
 
     struct PendingDeletion: Equatable {
-        let deleted: UInt32
         let total: UInt32
+        let localMissing: UInt32
+        let remoteMissing: UInt32
+        let fingerprint: UInt64
     }
 
     var onSyncFinished: ((SyncReport) -> Void)?
@@ -29,6 +30,8 @@ final class SyncController: ObservableObject {
     private var conflictTask: Task<Void, Never>?
     private var isStarting = false
     private var isRunning = false
+    private var pendingDeletion: PendingDeletion?
+    private var dismissedDeletionFingerprints: Set<UInt64> = []
 
     var statusText: String {
         switch status {
@@ -39,6 +42,8 @@ final class SyncController: ObservableObject {
             return "同步中"
         case .offline:
             return "離線"
+        case .pausedForDeletion:
+            return "同步已暫停（大量刪除待確認）"
         case .error(let message):
             return message
         }
@@ -48,6 +53,9 @@ final class SyncController: ObservableObject {
         #if DEBUG
         assert(Self.failureStatus(CoreError.Sync(message: "WebDAV: error sending request for url (…)")) == .offline)
         assert(Self.failureStatus(CoreError.Sync(message: "WebDAV: PROPFIND /: server error (503 Service Unavailable)")) != .offline)
+        assert(Self.failureStatus(CoreError.MassDeletion(
+            message: "", deleted: 3, total: 10, localMissing: 1, remoteMissing: 2, fingerprint: 1
+        )) == .pausedForDeletion)
         #endif
     }
 
@@ -61,14 +69,20 @@ final class SyncController: ObservableObject {
         if !sameVault || !sameTarget {
             lastReport = nil
             lastSyncDate = nil
+            clearPendingDeletion()
+            dismissedDeletionFingerprints.removeAll()
+            status = .idle
         }
 
         self.core = core
         self.settings = settings
         isEnabled = settings.kind != .none
         refreshConflicts(core: core)
-        guard isEnabled else { return }
+        guard isEnabled, pendingDeletion == nil else { return }
+        startScheduler(core: core, triggerImmediately: true)
+    }
 
+    private func startScheduler(core: NotepadCore, triggerImmediately: Bool) {
         let generation = self.generation
         let previous = lifecycleTask
         let target = settings.target
@@ -101,17 +115,20 @@ final class SyncController: ObservableObject {
                 guard let self, self.generation == generation else { return }
                 self.isStarting = false
                 self.isRunning = true
-                core.triggerSync()
+                if triggerImmediately { core.triggerSync() }
             } catch {
                 guard let self, self.generation == generation else { return }
                 self.isStarting = false
-                self.status = Self.failureStatus(error)
+                self.handleFailure(error)
             }
         }
     }
 
     func stop() {
         stopScheduler()
+        clearPendingDeletion()
+        dismissedDeletionFingerprints.removeAll()
+        status = .idle
         core = nil
         settings = SyncSettings()
         isEnabled = false
@@ -121,6 +138,10 @@ final class SyncController: ObservableObject {
     }
 
     func syncNow() {
+        if status == .pausedForDeletion {
+            showDeletionAlert()
+            return
+        }
         guard let core, isEnabled, !isStarting else { return }
         if isRunning {
             core.triggerSync()
@@ -131,39 +152,66 @@ final class SyncController: ObservableObject {
 
     /// 依使用者選擇處理大量刪除：`.allow` 照常刪除、`.restore` 還原檔案。
     func resolveDeletion(_ policy: DeletionPolicy) {
-        pendingDeletion = nil
-        guard let core, isEnabled, isRunning else { return }
+        guard let core, isEnabled, deletionAlert != nil else { return }
+        deletionAlert = nil
         let generation = self.generation
         let target = settings.target
+        let previous = lifecycleTask
+        isStarting = true
         status = .syncing
-        Task { [weak self] in
+        lifecycleTask = Task { [weak self] in
+            await previous?.value
+            guard self?.generation == generation else { return }
             do {
                 let report = try await Task.detached(priority: .userInitiated) {
                     try core.syncNow(target: target, deletions: policy)
                 }.value
                 guard let self, self.generation == generation else { return }
+                self.clearPendingDeletion()
                 self.lastReport = report
                 self.lastSyncDate = Date(timeIntervalSince1970: TimeInterval(report.finishedUnix))
                 self.status = .idle
                 self.refreshConflicts(core: core)
                 self.onSyncFinished?(report)
+                self.startScheduler(core: core, triggerImmediately: false)
             } catch {
                 guard let self, self.generation == generation else { return }
+                self.isStarting = false
                 self.handleFailure(error)
             }
         }
     }
 
-    /// 這次先不同步；下一次自動同步會再詢問。
     func dismissDeletion() {
+        guard let deletionAlert else { return }
+        dismissedDeletionFingerprints.insert(deletionAlert.fingerprint)
+        self.deletionAlert = nil
+    }
+
+    private func showDeletionAlert() {
+        deletionAlert = pendingDeletion
+    }
+
+    private func clearPendingDeletion() {
         pendingDeletion = nil
+        deletionAlert = nil
     }
 
     private func handleFailure(_ error: Error) {
-        if case .MassDeletion(_, let deleted, let total) = error as? CoreError {
-            pendingDeletion = PendingDeletion(deleted: deleted, total: total)
+        if case .MassDeletion(_, _, let total, let localMissing, let remoteMissing, let fingerprint) = error as? CoreError {
+            // 暫停排程，等使用者確認後再用目前的刪除範圍比對指紋。
+            if isRunning { stopScheduler() }
+            pendingDeletion = PendingDeletion(
+                total: total,
+                localMissing: localMissing,
+                remoteMissing: remoteMissing,
+                fingerprint: fingerprint
+            )
+            if deletionAlert == nil, !dismissedDeletionFingerprints.contains(fingerprint) {
+                showDeletionAlert()
+            }
         }
-        status = Self.failureStatus(error)
+        status = pendingDeletion == nil ? Self.failureStatus(error) : .pausedForDeletion
     }
 
     func syncIfRunning() {
@@ -214,11 +262,11 @@ final class SyncController: ObservableObject {
                     return .error("WebDAV 伺服器網址無效。")
                 }
                 if detail.contains("vault and remote folders overlap") {
-                    return .error("同步資料夾與 Vault 不可位於彼此的路徑內。")
+                    return .error("同步資料夾與筆記資料夾不可位於彼此的路徑內。")
                 }
                 return .error("同步失敗，請確認同步設定與遠端資料夾。")
             case .MassDeletion:
-                return .error("同步已暫停：這次同步會刪除大量檔案。")
+                return .pausedForDeletion
             case .Io:
                 return .error("無法讀寫同步所需的資料，請確認存取權限。")
             case .InvalidInput:
@@ -247,8 +295,7 @@ final class SyncController: ObservableObject {
         conflictTask = nil
         isStarting = false
         isRunning = false
-        pendingDeletion = nil
-        status = .idle
+        status = pendingDeletion == nil ? .idle : .pausedForDeletion
         guard let core, isEnabled else { return }
 
         // Rust 會等待同步執行緒結束，下一次啟動必須等這次停止完成。

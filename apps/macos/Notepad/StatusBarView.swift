@@ -114,7 +114,7 @@ struct StatusBarView: View {
 
     @ViewBuilder
     private var syncStatusControl: some View {
-        if !syncController.conflicts.isEmpty {
+        if syncController.status != .pausedForDeletion && !syncController.conflicts.isEmpty {
             Button {
                 isShowingConflicts.toggle()
             } label: {
@@ -159,6 +159,9 @@ struct StatusBarView: View {
                 Text(syncController.statusText)
             }
             .foregroundStyle(.secondary)
+        case .pausedForDeletion:
+            Text(syncController.statusText)
+                .foregroundStyle(.orange)
         case .error:
             HStack(spacing: 4) {
                 Image(systemName: "exclamationmark.circle.fill")
@@ -182,6 +185,8 @@ struct StatusBarView: View {
             return "正在同步…"
         case .offline:
             return "目前離線，點一下重試同步"
+        case .pausedForDeletion:
+            return "檢視大量刪除的確認選項"
         case .error(let message):
             return "\(message)（點一下重試）"
         case .idle:

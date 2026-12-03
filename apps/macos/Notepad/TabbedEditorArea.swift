@@ -4,6 +4,8 @@ struct TabbedEditorArea: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var trackedControllers: [String: EditorController] = [:]
+
     var body: some View {
         VStack(spacing: 0) {
             if !appState.tabs.isEmpty {
@@ -39,9 +41,15 @@ struct TabbedEditorArea: View {
                     }
                 case .board:
                     if let controller = appState.editorController(for: selectedTab.noteID) {
-                        BoardTabContentView(tab: selectedTab, controller: controller)
-                            .id(selectedTab.id)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        BoardTabContentView(
+                            tab: selectedTab,
+                            controller: controller,
+                            onTrackController: { id, ctrl in
+                                trackedControllers[id] = ctrl
+                            }
+                        )
+                        .id(selectedTab.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ProgressView("載入中…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -90,6 +98,26 @@ struct TabbedEditorArea: View {
         .onChange(of: colorScheme, initial: true) { _, newScheme in
             appState.updateAppearance(isDark: newScheme == .dark)
         }
+        .onChange(of: appState.tabs.map(\.id)) { _, openTabIDs in
+            let openSet = Set(openTabIDs)
+            for (id, controller) in trackedControllers where !openSet.contains(id) {
+                controller.clearBoardUndoActions()
+                trackedControllers.removeValue(forKey: id)
+            }
+        }
+        .onChange(of: appState.vaultPath) { _, _ in
+            clearAllTrackedBoardUndoActions()
+        }
+        .onDisappear {
+            clearAllTrackedBoardUndoActions()
+        }
+    }
+
+    private func clearAllTrackedBoardUndoActions() {
+        for controller in trackedControllers.values {
+            controller.clearBoardUndoActions()
+        }
+        trackedControllers.removeAll()
     }
 }
 
@@ -110,25 +138,31 @@ private struct EditorTabContentView: View {
             Divider()
 
             ZStack {
-                MarkdownEditorView(
-                    controller: controller,
-                    initialScrollPosition: tab.scrollPosition,
-                    onScrollPositionChange: { scrollY in
-                        Task { @MainActor in
-                            appState.updateTabScrollPosition(id: tab.id, scrollPosition: scrollY)
-                        }
-                    },
-                    onAppearanceChange: { isDark in
-                        Task { @MainActor in
-                            appState.updateAppearance(isDark: isDark)
-                        }
+                if let loadError = controller.loadError, !controller.isLoaded {
+                    NoteLoadErrorView(message: loadError) {
+                        controller.loadIfNeeded()
                     }
-                )
+                } else {
+                    MarkdownEditorView(
+                        controller: controller,
+                        initialScrollPosition: tab.scrollPosition,
+                        onScrollPositionChange: { scrollY in
+                            Task { @MainActor in
+                                appState.updateTabScrollPosition(id: tab.id, scrollPosition: scrollY)
+                            }
+                        },
+                        onAppearanceChange: { isDark in
+                            Task { @MainActor in
+                                appState.updateAppearance(isDark: isDark)
+                            }
+                        }
+                    )
 
-                if controller.isLoading && !controller.isLoaded {
-                    ProgressView("載入中…")
-                        .padding(16)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    if controller.isLoading && !controller.isLoaded {
+                        ProgressView("載入中…")
+                            .padding(16)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -174,6 +208,10 @@ private struct PreviewTabContentView: View {
                             appState.openNoteLink(href: href, allowExternalHTTP: false)
                         }
                     )
+                } else if let loadError = controller.loadError {
+                    NoteLoadErrorView(message: loadError) {
+                        controller.loadIfNeeded()
+                    }
                 } else {
                     ProgressView("載入中…")
                         .padding(16)
@@ -183,7 +221,7 @@ private struct PreviewTabContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
-            if !controller.isLoaded {
+            if !controller.isLoaded && controller.loadError == nil {
                 controller.loadIfNeeded()
             }
         }
@@ -195,6 +233,7 @@ private struct BoardTabContentView: View {
 
     let tab: NoteTab
     @ObservedObject var controller: EditorController
+    let onTrackController: (String, EditorController) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -210,6 +249,10 @@ private struct BoardTabContentView: View {
                         noteID: tab.noteID,
                         controller: controller
                     )
+                } else if let loadError = controller.loadError {
+                    NoteLoadErrorView(message: loadError) {
+                        controller.loadIfNeeded()
+                    }
                 } else {
                     ProgressView("載入中…")
                         .padding(16)
@@ -219,10 +262,28 @@ private struct BoardTabContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
-            if !controller.isLoaded {
+            onTrackController(tab.id, controller)
+            if !controller.isLoaded && controller.loadError == nil {
                 controller.loadIfNeeded()
             }
         }
+    }
+}
+
+private struct NoteLoadErrorView: View {
+    let message: String
+    let onRetry: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("無法開啟筆記", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(message)
+        } actions: {
+            Button("重試", action: onRetry)
+                .buttonStyle(.borderedProminent)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

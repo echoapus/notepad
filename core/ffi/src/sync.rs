@@ -22,10 +22,10 @@ pub enum SyncTarget {
 pub enum DeletionPolicy {
     /// 先停下並回傳 `CoreError::MassDeletion`。
     Ask,
-    /// 照常刪除。
-    Allow,
-    /// 從另一端把消失的檔案複製回來。
-    Restore,
+    /// 刪除範圍與指紋相符才繼續刪除。
+    Allow { fingerprint: u64 },
+    /// 刪除範圍與指紋相符才從另一端還原檔案。
+    Restore { fingerprint: u64 },
 }
 
 #[derive(uniffi::Record)]
@@ -55,8 +55,14 @@ impl NotepadCore {
         let remote = target.open_remote()?;
         let deletions = match deletions {
             DeletionPolicy::Ask => Deletions::Ask,
-            DeletionPolicy::Allow => Deletions::Allow,
-            DeletionPolicy::Restore => Deletions::Restore,
+            DeletionPolicy::Allow { fingerprint } => Deletions::Confirmed {
+                fingerprint,
+                restore: false,
+            },
+            DeletionPolicy::Restore { fingerprint } => Deletions::Confirmed {
+                fingerprint,
+                restore: true,
+            },
         };
         run_sync(&self.vault()?, remote.as_deref(), deletions)
     }
@@ -186,11 +192,21 @@ fn run_sync(
 impl From<notepad_sync::Error> for CoreError {
     fn from(error: notepad_sync::Error) -> Self {
         let message = error.to_string();
-        if let notepad_sync::Error::MassDeletion { deleted, total } = error {
+        if let notepad_sync::Error::MassDeletion {
+            deleted,
+            total,
+            local_missing,
+            remote_missing,
+            fingerprint,
+        } = error
+        {
             return Self::MassDeletion {
                 message,
                 deleted: count_u32(deleted),
                 total: count_u32(total),
+                local_missing: count_u32(local_missing),
+                remote_missing: count_u32(remote_missing),
+                fingerprint,
             };
         }
         if error.is_auth_failure() {

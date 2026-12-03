@@ -11,6 +11,7 @@ enum TabMode: String, Codable, Equatable, Sendable {
 /// 拖曳傳遞的純文字負載格式，避免筆記、分頁與看板卡片拖曳互相干擾
 enum DragPayload {
     struct CardLocation: Equatable, Sendable {
+        let noteID: String
         let column: Int
         let index: Int
     }
@@ -27,8 +28,8 @@ enum DragPayload {
         "\(tabPrefix)\(id)"
     }
 
-    static func card(column: Int, index: Int) -> String {
-        "\(cardPrefix)\(column):\(index)"
+    static func card(noteID: String, column: Int, index: Int) -> String {
+        "\(cardPrefix)\(noteID):\(column):\(index)"
     }
 
     static func parseNoteID(from payload: String) -> String? {
@@ -47,15 +48,16 @@ enum DragPayload {
         guard payload.hasPrefix(cardPrefix) else { return nil }
         let body = payload.dropFirst(cardPrefix.count)
         let parts = body.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 2,
-              let column = Int(parts[0]),
-              let index = Int(parts[1]),
+        guard parts.count == 3,
+              !parts[0].isEmpty,
+              let column = Int(parts[1]),
+              let index = Int(parts[2]),
               column >= 0,
               index >= 0
         else {
             return nil
         }
-        return CardLocation(column: column, index: index)
+        return CardLocation(noteID: String(parts[0]), column: column, index: index)
     }
 }
 
@@ -223,8 +225,18 @@ final class AppState: ObservableObject {
         return editorController(for: selectedTabID)
     }
 
+    @Published private var isEditorFocused = false
+
     var canFormatActiveEditor: Bool {
-        core != nil && selectedTab?.mode == .edit
+        core != nil && selectedTab?.mode == .edit && isEditorFocused
+            && NSApp.keyWindow?.firstResponder is MarkdownNSTextView
+    }
+
+    func updateEditorFocus() {
+        let isFocused = NSApp.keyWindow?.firstResponder is MarkdownNSTextView
+        if isEditorFocused != isFocused {
+            isEditorFocused = isFocused
+        }
     }
 
     // MARK: - Persistence Keys
@@ -733,6 +745,12 @@ final class AppState: ObservableObject {
         }
     }
 
+    func selectAdjacentTab(forward: Bool) {
+        guard let index = tabs.firstIndex(where: { $0.id == selectedTabID }) else { return }
+        let target = (index + (forward ? 1 : -1) + tabs.count) % tabs.count
+        selectTab(id: tabs[target].id)
+    }
+
     func closeTab(id: String) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         if pendingPrintTabID == id {
@@ -898,7 +916,7 @@ final class AppState: ObservableObject {
     }
 
     func applyFormatToActiveEditor(_ command: FormatCommand) {
-        guard selectedTab?.mode == .edit,
+        guard canFormatActiveEditor,
               let controller = activeEditorController
         else {
             return
@@ -969,7 +987,6 @@ final class AppState: ObservableObject {
     func openNoteLink(href: String, allowExternalHTTP: Bool = true) {
         guard let core else { return }
         let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
 
         Task {
             let resolved = await Task.detached(priority: .userInitiated) {
@@ -982,13 +999,15 @@ final class AppState: ObservableObject {
                 return
             }
 
-            if allowExternalHTTP,
-               let url = URL(string: trimmed),
+            if let url = URL(string: trimmed),
                let scheme = url.scheme?.lowercased(),
                scheme == "http" || scheme == "https"
             {
-                NSWorkspace.shared.open(url)
+                if allowExternalHTTP { NSWorkspace.shared.open(url) }
+                return
             }
+
+            self.presentError(message: "找不到連結的筆記，可能已移動或刪除。")
         }
     }
 
@@ -1149,7 +1168,11 @@ final class AppState: ObservableObject {
     // MARK: - Error Presentation
 
     func presentError(_ error: Error) {
-        errorMessage = formatError(error)
+        presentError(message: formatError(error))
+    }
+
+    private func presentError(message: String) {
+        errorMessage = message
         isShowingError = true
     }
 
@@ -1166,7 +1189,7 @@ final class AppState: ObservableObject {
                 return "同步失敗：\(message)"
             case .Auth(let message):
                 return "驗證失敗：\(message)"
-            case .MassDeletion(let message, _, _):
+            case .MassDeletion(let message, _, _, _, _, _):
                 return "同步已暫停：\(message)"
             case .Unsupported(let message):
                 return "目前平台不支援：\(message)"

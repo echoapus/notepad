@@ -55,6 +55,7 @@ final class EditorController: ObservableObject {
     @Published private(set) var lastSaved: Date?
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var isLoaded: Bool = false
+    @Published private(set) var loadError: String?
     @Published private(set) var isDirty: Bool = false
     @Published private(set) var isSaving: Bool = false
 
@@ -158,6 +159,7 @@ final class EditorController: ObservableObject {
     private var isApplyingLoadedText: Bool = false
     private var isSyncingSelectionFromTextView: Bool = false
     private var pendingHighlightResult: (text: String, result: HighlightResult)?
+    private let registeredUndoManagers = NSHashTable<UndoManager>.weakObjects()
 
     private var resignActiveToken: NotificationToken?
 
@@ -283,6 +285,7 @@ final class EditorController: ObservableObject {
 
     func loadIfNeeded() {
         guard !isLoaded, loadTask == nil else { return }
+        loadError = nil
         isLoading = true
         textView?.isEditable = false
 
@@ -299,6 +302,7 @@ final class EditorController: ObservableObject {
                 self.loadTask = nil
                 self.text = doc.text
                 self.saveState.queue.sync { self.saveState.diskText = doc.text }
+                self.loadError = nil
                 self.isLoaded = true
                 self.isLoading = false
                 self.editVersion = 0
@@ -309,6 +313,7 @@ final class EditorController: ObservableObject {
                     self.lastSaved = Date(timeIntervalSince1970: TimeInterval(doc.summary.modifiedUnix))
                 }
 
+                self.clearBoardUndoActions()
                 self.applyLoadedTextToTextView(resetUndo: true)
                 self.restoreSelectionAndScroll()
                 self.scheduleHighlight(delayNanoseconds: 0)
@@ -317,7 +322,7 @@ final class EditorController: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 self.loadTask = nil
                 self.isLoading = false
-                self.onError?(error)
+                self.loadError = Self.formatLoadError(error)
             }
         }
     }
@@ -348,6 +353,7 @@ final class EditorController: ObservableObject {
             if doc.summary.modifiedUnix > 0 {
                 self.lastSaved = Date(timeIntervalSince1970: TimeInterval(doc.summary.modifiedUnix))
             }
+            self.clearBoardUndoActions()
             self.applyLoadedTextToTextView(resetUndo: true)
 
             let newLength = (doc.text as NSString).length
@@ -357,6 +363,34 @@ final class EditorController: ObservableObject {
             self.scheduleHighlight(delayNanoseconds: 0)
             self.scheduleFormatState(delayNanoseconds: 0)
         }
+    }
+
+    /// 清除看板等非 `NSTextView` 路徑註冊於視窗 `UndoManager` 的復原動作
+    func clearBoardUndoActions() {
+        for manager in registeredUndoManagers.allObjects {
+            manager.removeAllActions(withTarget: self)
+        }
+        registeredUndoManagers.removeAllObjects()
+    }
+
+    private static func formatLoadError(_ error: Error) -> String {
+        if let coreError = error as? CoreError {
+            switch coreError {
+            case .NotFound(let message):
+                return "找不到筆記：\(message)"
+            case .InvalidInput(let message):
+                return "無法讀取筆記：\(message)"
+            case .Io(let message):
+                return "檔案讀取錯誤：\(message)"
+            case .Unsupported(let message):
+                return "目前平台不支援：\(message)"
+            case .Sync(let message), .Auth(let message):
+                return message
+            default:
+                return error.localizedDescription
+            }
+        }
+        return error.localizedDescription
     }
 
     // MARK: - Theme
@@ -421,6 +455,7 @@ final class EditorController: ObservableObject {
         guard updatedText != previousText else { return }
 
         if let undoManager {
+            registeredUndoManagers.add(undoManager)
             let updatedUTF16Length = UInt32(clamping: (updatedText as NSString).length)
             let undoEdit = TextEdit(
                 start: 0,
@@ -744,8 +779,10 @@ final class EditorController: ObservableObject {
         formatStateTask?.cancel()
         formatStateTask = nil
         isLoaded = false
+        loadError = nil
         isDirty = false
         inFlightSaveVersion = nil
+        clearBoardUndoActions()
     }
 
     // MARK: - Highlighting & Word Stats

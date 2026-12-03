@@ -72,188 +72,193 @@ struct FormatToolbar: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
-            // 文字樣式群組：[B][I][S][</>]
-            HStack(spacing: 2) {
-                FormatIconButton(
-                    systemImage: "bold",
-                    accessibilityLabel: "粗體",
-                    helpText: "粗體 (⌘B)",
-                    isActive: controller.formatState.bold,
-                    isDisabled: isDisabled
-                ) {
-                    controller.applyFormatCommand(.bold)
-                }
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    // 文字樣式群組：[B][I][S][</>]
+                    HStack(spacing: 2) {
+                        FormatIconButton(
+                            systemImage: "bold",
+                            accessibilityLabel: "粗體",
+                            helpText: "粗體 (⌘B)",
+                            isActive: controller.formatState.bold,
+                            isDisabled: isDisabled
+                        ) {
+                            controller.applyFormatCommand(.bold)
+                        }
 
-                FormatIconButton(
-                    systemImage: "italic",
-                    accessibilityLabel: "斜體",
-                    helpText: "斜體 (⌘I)",
-                    isActive: controller.formatState.italic,
-                    isDisabled: isDisabled
-                ) {
-                    controller.applyFormatCommand(.italic)
-                }
+                        FormatIconButton(
+                            systemImage: "italic",
+                            accessibilityLabel: "斜體",
+                            helpText: "斜體 (⌘I)",
+                            isActive: controller.formatState.italic,
+                            isDisabled: isDisabled
+                        ) {
+                            controller.applyFormatCommand(.italic)
+                        }
 
-                FormatIconButton(
-                    systemImage: "strikethrough",
-                    accessibilityLabel: "刪除線",
-                    helpText: "刪除線 (⌘⇧X)",
-                    isActive: controller.formatState.strikethrough,
-                    isDisabled: isDisabled
-                ) {
-                    controller.applyFormatCommand(.strikethrough)
-                }
+                        FormatIconButton(
+                            systemImage: "strikethrough",
+                            accessibilityLabel: "刪除線",
+                            helpText: "刪除線 (⌘⇧X)",
+                            isActive: controller.formatState.strikethrough,
+                            isDisabled: isDisabled
+                        ) {
+                            controller.applyFormatCommand(.strikethrough)
+                        }
 
-                FormatIconButton(
-                    systemImage: "chevron.left.forwardslash.chevron.right",
-                    accessibilityLabel: "行內程式碼",
-                    helpText: "行內程式碼 (⌘E)",
-                    isActive: controller.formatState.inlineCode,
-                    isDisabled: isDisabled
-                ) {
-                    controller.applyFormatCommand(.inlineCode)
-                }
-            }
+                        FormatIconButton(
+                            systemImage: "chevron.left.forwardslash.chevron.right",
+                            accessibilityLabel: "行內程式碼",
+                            helpText: "行內程式碼 (⌘⇧E)",
+                            isActive: controller.formatState.inlineCode,
+                            isDisabled: isDisabled
+                        ) {
+                            controller.applyFormatCommand(.inlineCode)
+                        }
+                    }
 
-            ToolbarSectionDivider()
+                    ToolbarSectionDivider()
 
-            // 標題下拉選單：[H▾]
-            HeadingMenuButton(
-                headingLevel: controller.formatState.heading,
-                isDisabled: isDisabled
-            ) { level in
-                controller.applyFormatCommand(.heading(level: level))
-            }
+                    // 標題下拉選單：[H▾]
+                    HeadingMenuButton(
+                        headingLevel: controller.formatState.heading,
+                        isDisabled: isDisabled
+                    ) { level in
+                        controller.applyFormatCommand(.heading(level: level))
+                    }
 
-            ToolbarSectionDivider()
+                    ToolbarSectionDivider()
 
-            // 段落清單與引用群組：[•][1.][☑][❝]
-            HStack(spacing: 2) {
-                FormatIconButton(
-                    systemImage: "list.bullet",
-                    accessibilityLabel: "項目清單",
-                    helpText: "項目清單",
-                    isActive: controller.formatState.list == .bullet,
-                    isDisabled: isDisabled
-                ) {
-                    controller.applyFormatCommand(.bulletList)
-                }
+                    // 段落清單與引用群組：[•][1.][☑][❝]
+                    HStack(spacing: 2) {
+                        FormatIconButton(
+                            systemImage: "list.bullet",
+                            accessibilityLabel: "項目清單",
+                            helpText: "項目清單",
+                            isActive: controller.formatState.list == .bullet,
+                            isDisabled: isDisabled
+                        ) {
+                            controller.applyFormatCommand(.bulletList)
+                        }
 
-                FormatIconButton(
-                    systemImage: "list.number",
-                    accessibilityLabel: "編號清單",
-                    helpText: "編號清單",
-                    isActive: controller.formatState.list == .numbered,
-                    isDisabled: isDisabled
-                ) {
-                    controller.applyFormatCommand(.numberedList)
-                }
+                        FormatIconButton(
+                            systemImage: "list.number",
+                            accessibilityLabel: "編號清單",
+                            helpText: "編號清單",
+                            isActive: controller.formatState.list == .numbered,
+                            isDisabled: isDisabled
+                        ) {
+                            controller.applyFormatCommand(.numberedList)
+                        }
 
-                FormatIconButton(
-                    systemImage: "checklist",
-                    accessibilityLabel: "待辦清單",
-                    helpText: "待辦清單",
-                    isActive: controller.formatState.list == .task,
-                    isDisabled: isDisabled
-                ) {
-                    controller.applyFormatCommand(.taskList)
-                }
+                        FormatIconButton(
+                            systemImage: "checklist",
+                            accessibilityLabel: "待辦清單",
+                            helpText: "待辦清單",
+                            isActive: controller.formatState.list == .task,
+                            isDisabled: isDisabled
+                        ) {
+                            controller.applyFormatCommand(.taskList)
+                        }
 
-                FormatIconButton(
-                    systemImage: "text.quote",
-                    accessibilityLabel: "引用",
-                    helpText: "引用",
-                    isActive: controller.formatState.quote,
-                    isDisabled: isDisabled
-                ) {
-                    controller.applyFormatCommand(.quote)
-                }
-            }
+                        FormatIconButton(
+                            systemImage: "text.quote",
+                            accessibilityLabel: "引用",
+                            helpText: "引用",
+                            isActive: controller.formatState.quote,
+                            isDisabled: isDisabled
+                        ) {
+                            controller.applyFormatCommand(.quote)
+                        }
+                    }
 
-            ToolbarSectionDivider()
+                    ToolbarSectionDivider()
 
-            // 插入元素群組：[🔗][🖼][▦][{ }][◇]
-            HStack(spacing: 2) {
-                FormatIconButton(
-                    systemImage: "link",
-                    accessibilityLabel: "插入連結",
-                    helpText: "插入連結 (⌘K)",
-                    isActive: false,
-                    isDisabled: isDisabled
-                ) {
-                    controller.applyFormatCommand(.link)
-                }
+                    // 插入元素群組：[🔗][🖼][▦][{ }][◇]
+                    HStack(spacing: 2) {
+                        FormatIconButton(
+                            systemImage: "link",
+                            accessibilityLabel: "插入連結",
+                            helpText: "插入連結 (⌘K)",
+                            isActive: false,
+                            isDisabled: isDisabled
+                        ) {
+                            controller.applyFormatCommand(.link)
+                        }
 
-                FormatIconButton(
-                    systemImage: "photo",
-                    accessibilityLabel: "插入圖片",
-                    helpText: "插入圖片",
-                    isActive: false,
-                    isDisabled: isDisabled
-                ) {
-                    openImagePanel()
-                }
+                        FormatIconButton(
+                            systemImage: "photo",
+                            accessibilityLabel: "插入圖片",
+                            helpText: "插入圖片",
+                            isActive: false,
+                            isDisabled: isDisabled
+                        ) {
+                            openImagePanel()
+                        }
 
-                FormatIconButton(
-                    systemImage: "tablecells",
-                    accessibilityLabel: "插入表格",
-                    helpText: "插入表格",
-                    isActive: isShowingTablePopover,
-                    isDisabled: isDisabled
-                ) {
-                    isShowingTablePopover.toggle()
-                }
-                .popover(isPresented: $isShowingTablePopover, arrowEdge: .bottom) {
-                    TableInsertPopover(
-                        rows: $tableRows,
-                        cols: $tableCols,
-                        onCancel: {
-                            isShowingTablePopover = false
-                        },
-                        onInsert: { rows, cols in
-                            isShowingTablePopover = false
-                            controller.applyFormatCommand(
-                                .table(rows: UInt8(clamping: rows), cols: UInt8(clamping: cols))
+                        FormatIconButton(
+                            systemImage: "tablecells",
+                            accessibilityLabel: "插入表格",
+                            helpText: "插入表格",
+                            isActive: isShowingTablePopover,
+                            isDisabled: isDisabled
+                        ) {
+                            isShowingTablePopover.toggle()
+                        }
+                        .popover(isPresented: $isShowingTablePopover, arrowEdge: .bottom) {
+                            TableInsertPopover(
+                                rows: $tableRows,
+                                cols: $tableCols,
+                                onCancel: {
+                                    isShowingTablePopover = false
+                                },
+                                onInsert: { rows, cols in
+                                    isShowingTablePopover = false
+                                    controller.applyFormatCommand(
+                                        .table(rows: UInt8(clamping: rows), cols: UInt8(clamping: cols))
+                                    )
+                                }
                             )
                         }
-                    )
-                }
 
-                FormatIconButton(
-                    systemImage: "curlybraces",
-                    accessibilityLabel: "插入程式碼區塊",
-                    helpText: "插入程式碼區塊 (⌘⇧C)",
-                    isActive: isShowingCodeLanguagePopover,
-                    isDisabled: isDisabled
-                ) {
-                    isShowingCodeLanguagePopover.toggle()
-                }
-                .popover(isPresented: $isShowingCodeLanguagePopover, arrowEdge: .bottom) {
-                    CodeLanguagePopover(
-                        onSelect: { token in
-                            FormatPreferences.lastCodeLanguage = token
-                            isShowingCodeLanguagePopover = false
-                            controller.applyFormatCommand(.codeBlock(language: token))
+                        FormatIconButton(
+                            systemImage: "curlybraces",
+                            accessibilityLabel: "插入程式碼區塊",
+                            helpText: "插入程式碼區塊 (⌘⇧C)",
+                            isActive: isShowingCodeLanguagePopover,
+                            isDisabled: isDisabled
+                        ) {
+                            isShowingCodeLanguagePopover.toggle()
                         }
-                    )
-                }
+                        .popover(isPresented: $isShowingCodeLanguagePopover, arrowEdge: .bottom) {
+                            CodeLanguagePopover(
+                                onSelect: { token in
+                                    FormatPreferences.lastCodeLanguage = token
+                                    isShowingCodeLanguagePopover = false
+                                    controller.applyFormatCommand(.codeBlock(language: token))
+                                }
+                            )
+                        }
 
-                FormatIconButton(
-                    systemImage: "flowchart",
-                    accessibilityLabel: "插入 Mermaid 流程圖",
-                    helpText: "插入 Mermaid 流程圖",
-                    isActive: false,
-                    isDisabled: isDisabled
-                ) {
-                    controller.applyFormatCommand(.mermaid)
+                        FormatIconButton(
+                            systemImage: "flowchart",
+                            accessibilityLabel: "插入 Mermaid 流程圖",
+                            helpText: "插入 Mermaid 流程圖",
+                            isActive: false,
+                            isDisabled: isDisabled
+                        ) {
+                            controller.applyFormatCommand(.mermaid)
+                        }
+                    }
                 }
+                .frame(height: 34)
             }
-
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if isKanban {
                 KanbanModeSwitcher(activeMode: .edit, onSelectMode: onSelectMode)
+                    .fixedSize()
             } else {
                 ModeToggleButton(
                     title: "預覽",
@@ -261,6 +266,7 @@ struct FormatToolbar: View {
                     helpText: "切換至預覽 (⌘⇧P)",
                     action: { onSelectMode(.preview) }
                 )
+                .fixedSize()
             }
         }
         .padding(.horizontal, 10)
@@ -372,6 +378,7 @@ private struct FormatIconButton: View {
         }
         .help(helpText)
         .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     private var backgroundColor: Color {
@@ -431,8 +438,9 @@ private struct HeadingMenuButton: View {
         .onHover { hovering in
             isHovered = hovering
         }
-        .help("標題 (⌘1–⌘3 / ⌘0)")
+        .help("標題 (⌘1–⌘3 / 內文 ⌘⌥0)")
         .accessibilityLabel("標題")
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     private var backgroundColor: Color {
@@ -457,88 +465,29 @@ private struct KanbanModeSwitcher: View {
     let activeMode: TabMode
     let onSelectMode: (TabMode) -> Void
 
-    var body: some View {
-        HStack(spacing: 2) {
-            KanbanModeSegmentButton(
-                title: "看板",
-                systemImage: "rectangle.split.3x1",
-                isActive: activeMode == .board,
-                helpText: "切換至看板檢視"
-            ) {
-                onSelectMode(.board)
+    private var selection: Binding<TabMode> {
+        Binding(
+            get: { activeMode },
+            set: { newMode in
+                if newMode != activeMode {
+                    onSelectMode(newMode)
+                }
             }
-
-            KanbanModeSegmentButton(
-                title: "編輯",
-                systemImage: "pencil",
-                isActive: activeMode == .edit,
-                helpText: "切換至 Markdown 編輯"
-            ) {
-                onSelectMode(.edit)
-            }
-
-            KanbanModeSegmentButton(
-                title: "預覽",
-                systemImage: "eye",
-                isActive: activeMode == .preview,
-                helpText: "切換至預覽"
-            ) {
-                onSelectMode(.preview)
-            }
-        }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
         )
     }
-}
-
-private struct KanbanModeSegmentButton: View {
-    let title: String
-    let systemImage: String
-    let isActive: Bool
-    let helpText: String
-    let action: () -> Void
-
-    @State private var isHovered: Bool = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 11, weight: isActive ? .semibold : .medium))
-                Text(title)
-                    .font(.callout)
-            }
-            .foregroundStyle(isActive ? Color.accentColor : Color.primary)
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(backgroundColor)
-            )
-            .contentShape(Rectangle())
+        Picker("檢視模式", selection: selection) {
+            Text("看板").tag(TabMode.board)
+            Text("編輯").tag(TabMode.edit)
+            Text("預覽").tag(TabMode.preview)
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            isHovered = hovering
-        }
-        .help(helpText)
-    }
-
-    private var backgroundColor: Color {
-        if isActive {
-            return Color.accentColor.opacity(0.18)
-        }
-        if isHovered {
-            return Color.primary.opacity(0.08)
-        }
-        return Color.clear
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+        .help("切換檢視模式 (⌘⇧P)")
+        .accessibilityLabel("檢視模式")
     }
 }
 

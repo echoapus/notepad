@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'sha256-oFgWIJsiDS2BX82Uvyyy3UxfF50+73slFCauacssqBM='; img-src 'self' vault: data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'sha256-n0fr9MH+NzvCukjbALzHs8nFliyd/3O2yFTC0OoNE9A='; img-src 'self' vault: data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <title>筆記預覽</title>
   <link rel="stylesheet" href="style.css" />
   <style id="theme-vars">/*THEME_VARS*/</style>
@@ -173,6 +173,13 @@
   var mermaidLoadPromise = null;
 
   function loadMermaid() {
+    if (
+      window.mermaid &&
+      typeof window.mermaid.initialize === "function" &&
+      typeof window.mermaid.run === "function"
+    ) {
+      return Promise.resolve(window.mermaid);
+    }
     if (mermaidLoadPromise) {
       return mermaidLoadPromise;
     }

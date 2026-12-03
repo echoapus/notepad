@@ -13,9 +13,12 @@ struct SettingsView: View {
     @State private var draft = SyncSettings.load()
     @State private var savedSettings = SyncSettings.load()
     @State private var password = ""
-    @State private var accountMessage: String?
+    @State private var hasStoredPassword = false
+    @State private var passwordCheckTask: Task<Void, Never>?
+    @State private var accountMessage: StatusMessage?
     @State private var isWorkingOnAccount = false
-    @State private var vaultMessage: String?
+    @State private var isConfirmingSignOut = false
+    @State private var vaultMessage: StatusMessage?
     @State private var isWorkingOnVault = false
     @State private var imageCleanup: ImageCleanup?
     @State private var isConfirmingEmptyTrash = false
@@ -41,12 +44,17 @@ struct SettingsView: View {
             editorTab
                 .tabItem { Label("編輯器", systemImage: "text.alignleft") }
             vaultTab
-                .tabItem { Label("Vault", systemImage: "folder") }
+                .tabItem { Label("筆記資料夾", systemImage: "folder") }
         }
-        .frame(width: 520, height: 430)
+        .frame(minWidth: 520, minHeight: 430)
         .environment(\.locale, Locale(identifier: "zh_Hant_TW"))
         .onAppear {
             appState.bindSyncController(syncController)
+            refreshStoredPasswordStatus(debounce: false)
+        }
+        .onDisappear {
+            passwordCheckTask?.cancel()
+            passwordCheckTask = nil
         }
     }
 
@@ -61,9 +69,16 @@ struct SettingsView: View {
                 if draft.kind == .webdav {
                     TextField("伺服器網址", text: $draft.webdavURL)
                     TextField("帳號", text: $draft.webdavUsername)
-                    SecureField("密碼", text: $password)
+                    SecureField(
+                        "密碼",
+                        text: $password,
+                        prompt: hasStoredPassword ? Text("已儲存在鑰匙圈（留空沿用）") : nil
+                    )
                 } else if draft.kind == .localDir {
-                    TextField("同步資料夾路徑", text: $draft.localDirPath)
+                    HStack {
+                        TextField("同步資料夾路徑", text: $draft.localDirPath)
+                        Button("選擇…", action: chooseLocalSyncFolder)
+                    }
                 }
                 HStack {
                     if draft.kind == .webdav {
@@ -71,7 +86,9 @@ struct SettingsView: View {
                     }
                     Button("儲存", action: saveAccount)
                     if savedSettings.kind == .webdav {
-                        Button("登出", action: signOut)
+                        Button("登出", role: .destructive) {
+                            isConfirmingSignOut = true
+                        }
                     }
                     if isWorkingOnAccount {
                         ProgressView().controlSize(.small)
@@ -81,7 +98,7 @@ struct SettingsView: View {
             .disabled(isWorkingOnAccount)
 
             if let accountMessage {
-                Text(accountMessage).foregroundStyle(.secondary)
+                SettingsStatusBanner(message: accountMessage)
             }
 
             Section {
@@ -100,6 +117,13 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .onChange(of: draft) { _, _ in
             if !isWorkingOnAccount && draft != savedSettings { accountMessage = nil }
+            refreshStoredPasswordStatus(debounce: true)
+        }
+        .alert("確定要登出 WebDAV 同步帳號？", isPresented: $isConfirmingSignOut) {
+            Button("取消", role: .cancel) {}
+            Button("登出", role: .destructive, action: signOut)
+        } message: {
+            Text("這會停止自動同步並從鑰匙圈移除已儲存的密碼，本機筆記不會受到影響。")
         }
     }
 
@@ -134,27 +158,38 @@ struct SettingsView: View {
             ) {
                 Text("編輯器字級：\(appState.editorFontSize, format: .number) 點")
             }
-            Toggle("限制行寬", isOn: $appState.limitLineWidth)
+            Toggle(isOn: $appState.limitLineWidth) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("限制行寬")
+                    Text("將編輯區文字維持在舒適的閱讀寬度並置中顯示")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
         .formStyle(.grouped)
     }
 
     private var editorTab: some View {
         Form {
-            Stepper("Tab 寬度：\(tabWidth) 個空格", value: $tabWidth, in: 1...8)
-            Stepper(value: $autosaveDelay, in: 0.5...10, step: 0.5) {
-                Text("自動儲存延遲：\(autosaveDelay, format: .number) 秒")
-            }
-            Picker("程式碼區塊預設語言", selection: $lastCodeLanguage) {
-                Text("未指定").tag("")
-                ForEach(Self.languages, id: \.token) { language in
-                    Text(language.name).tag(language.token)
+            Section {
+                Stepper("Tab 寬度：\(tabWidth) 個空格", value: $tabWidth, in: 1...8)
+                Stepper(value: $autosaveDelay, in: 0.5...10, step: 0.5) {
+                    Text("自動儲存延遲：\(autosaveDelay, format: .number) 秒")
                 }
-                if !lastCodeLanguage.isEmpty && !Self.languages.contains(where: { $0.token == lastCodeLanguage }) {
-                    Text(lastCodeLanguage).tag(lastCodeLanguage)
+                Picker("程式碼區塊預設語言", selection: $lastCodeLanguage) {
+                    Text("未指定").tag("")
+                    ForEach(Self.languages, id: \.token) { language in
+                        Text(language.name).tag(language.token)
+                    }
+                    if !lastCodeLanguage.isEmpty && !Self.languages.contains(where: { $0.token == lastCodeLanguage }) {
+                        Text(lastCodeLanguage).tag(lastCodeLanguage)
+                    }
                 }
             }
-            Toggle("拖到最後一欄時自動標記完成", isOn: $appState.kanbanAutoDone)
+            Section("看板") {
+                Toggle("卡片移入最後一欄時標記完成，移出時取消完成", isOn: $appState.kanbanAutoDone)
+            }
         }
         .formStyle(.grouped)
     }
@@ -189,7 +224,7 @@ struct SettingsView: View {
                 ProgressView().controlSize(.small)
             }
             if let vaultMessage {
-                Text(vaultMessage).foregroundStyle(.secondary)
+                SettingsStatusBanner(message: vaultMessage)
             }
         }
         .formStyle(.grouped)
@@ -197,7 +232,7 @@ struct SettingsView: View {
         .sheet(item: $imageCleanup) { cleanup in
             UnusedImagesSheet(paths: cleanup.paths) { selected in
                 guard appState.core === cleanup.core else {
-                    vaultMessage = "Vault 位置已變更，請重新掃描。"
+                    vaultMessage = StatusMessage(kind: .error, text: "筆記資料夾位置已變更，請重新掃描。")
                     return
                 }
                 runVaultAction(core: cleanup.core, failure: "無法移動圖片，請重新掃描後再試。") {
@@ -220,6 +255,51 @@ struct SettingsView: View {
         }
     }
 
+    private func chooseLocalSyncFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.title = "選擇同步資料夾"
+        panel.prompt = "選擇"
+
+        let currentPath = normalizedDraft().localDirPath
+        if !currentPath.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: currentPath, isDirectory: true)
+        }
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        draft.localDirPath = url.path
+    }
+
+    private func refreshStoredPasswordStatus(debounce: Bool) {
+        passwordCheckTask?.cancel()
+        let settings = normalizedDraft()
+        guard settings.kind == .webdav,
+              !settings.webdavURL.isEmpty,
+              !settings.webdavUsername.isEmpty
+        else {
+            hasStoredPassword = false
+            return
+        }
+        passwordCheckTask = Task {
+            if debounce {
+                do {
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            let exists = await Task.detached(priority: .utility) {
+                hasWebdavPassword(url: settings.webdavURL, username: settings.webdavUsername)
+            }.value
+            guard !Task.isCancelled else { return }
+            hasStoredPassword = exists
+        }
+    }
+
     private func normalizedDraft() -> SyncSettings {
         var settings = draft
         settings.webdavURL = settings.webdavURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -234,15 +314,21 @@ struct SettingsView: View {
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
-            accountMessage = "請輸入有效的 HTTPS 伺服器網址（僅本機 localhost 允許使用 HTTP），並將帳號密碼填在各自的欄位。"
+            accountMessage = StatusMessage(
+                kind: .error,
+                text: "請輸入有效的 HTTPS 伺服器網址（僅本機 localhost 允許使用 HTTP），並將帳號密碼填在各自的欄位。"
+            )
             return false
         }
         guard scheme == "https" || Self.isLoopbackHost(host) else {
-            accountMessage = "除了本機（localhost）外，伺服器網址必須使用 HTTPS。"
+            accountMessage = StatusMessage(
+                kind: .error,
+                text: "除了本機（localhost）外，伺服器網址必須使用 HTTPS。"
+            )
             return false
         }
         guard !settings.webdavUsername.isEmpty else {
-            accountMessage = "請輸入 WebDAV 帳號。"
+            accountMessage = StatusMessage(kind: .error, text: "請輸入 WebDAV 帳號。")
             return false
         }
         return true
@@ -257,14 +343,14 @@ struct SettingsView: View {
         guard validateWebdav(settings) else { return }
         let password = self.password
         guard !password.isEmpty else {
-            accountMessage = "請輸入 WebDAV 密碼以測試連線。"
+            accountMessage = StatusMessage(kind: .error, text: "請輸入 WebDAV 密碼以測試連線。")
             return
         }
         runAccountAction {
             try await Task.detached(priority: .userInitiated) {
                 try testWebdav(url: settings.webdavURL, username: settings.webdavUsername, password: password)
             }.value
-            return "連線成功。"
+            return StatusMessage(kind: .success, text: "連線成功。")
         }
     }
 
@@ -272,7 +358,7 @@ struct SettingsView: View {
         let settings = normalizedDraft()
         if settings.kind == .webdav && !validateWebdav(settings) { return }
         if settings.kind == .localDir && !settings.localDirPath.hasPrefix("/") {
-            accountMessage = "請輸入同步資料夾的完整路徑。"
+            accountMessage = StatusMessage(kind: .error, text: "請輸入同步資料夾的完整路徑。")
             return
         }
         let password = self.password
@@ -285,10 +371,12 @@ struct SettingsView: View {
                     try storeWebdavPassword(url: settings.webdavURL, username: settings.webdavUsername, password: password)
                     return true
                 }.value
-                guard hasPassword else { return "請輸入 WebDAV 密碼。" }
+                guard hasPassword else {
+                    return StatusMessage(kind: .error, text: "請輸入 WebDAV 密碼。")
+                }
             }
             try applySettings(settings)
-            return "已儲存同步設定。"
+            return StatusMessage(kind: .success, text: "已儲存同步設定。")
         }
     }
 
@@ -305,7 +393,7 @@ struct SettingsView: View {
             var settings = account
             settings.kind = .none
             try applySettings(settings)
-            return "已登出 WebDAV。"
+            return StatusMessage(kind: .success, text: "已登出 WebDAV。")
         }
     }
 
@@ -314,6 +402,7 @@ struct SettingsView: View {
         savedSettings = settings
         draft = settings
         password = ""
+        refreshStoredPasswordStatus(debounce: false)
         if let core = appState.core {
             syncController.start(core: core, settings: settings)
         } else {
@@ -321,7 +410,7 @@ struct SettingsView: View {
         }
     }
 
-    private func runAccountAction(_ action: @escaping @MainActor () async throws -> String) {
+    private func runAccountAction(_ action: @escaping @MainActor () async throws -> StatusMessage) {
         guard !isWorkingOnAccount else { return }
         isWorkingOnAccount = true
         accountMessage = nil
@@ -332,11 +421,11 @@ struct SettingsView: View {
             } catch {
                 switch SyncController.failureStatus(error) {
                 case .offline:
-                    accountMessage = "目前無法連線，請確認網路與伺服器狀態。"
+                    accountMessage = StatusMessage(kind: .error, text: "目前無法連線，請確認網路與伺服器狀態。")
                 case .error(let message):
-                    accountMessage = message
+                    accountMessage = StatusMessage(kind: .error, text: message)
                 default:
-                    accountMessage = "操作失敗，請稍後再試。"
+                    accountMessage = StatusMessage(kind: .error, text: "操作失敗，請稍後再試。")
                 }
             }
         }
@@ -352,13 +441,13 @@ struct SettingsView: View {
                 let paths = try await Task.detached(priority: .userInitiated) { try core.unusedImages() }.value
                 guard appState.core === core else { return }
                 if paths.isEmpty {
-                    vaultMessage = "沒有未使用的圖片。"
+                    vaultMessage = StatusMessage(kind: .success, text: "沒有未使用的圖片。")
                 } else {
                     imageCleanup = ImageCleanup(core: core, paths: paths.sorted())
                 }
             } catch {
                 guard appState.core === core else { return }
-                vaultMessage = "無法掃描未使用的圖片，請稍後再試。"
+                vaultMessage = StatusMessage(kind: .error, text: "無法掃描未使用的圖片，請稍後再試。")
             }
         }
     }
@@ -377,11 +466,34 @@ struct SettingsView: View {
             guard appState.core === core else { return }
             if let result {
                 syncController.noteEdited()
-                vaultMessage = result
+                vaultMessage = StatusMessage(kind: .success, text: result)
             } else {
-                vaultMessage = failure
+                vaultMessage = StatusMessage(kind: .error, text: failure)
             }
         }
+    }
+}
+
+private struct StatusMessage {
+    enum Kind {
+        case success
+        case error
+    }
+
+    let kind: Kind
+    let text: String
+}
+
+private struct SettingsStatusBanner: View {
+    let message: StatusMessage
+
+    var body: some View {
+        Label {
+            Text(message.text)
+        } icon: {
+            Image(systemName: message.kind == .success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+        }
+        .foregroundStyle(message.kind == .success ? Color.green : Color.red)
     }
 }
 
@@ -398,10 +510,25 @@ private struct UnusedImagesSheet: View {
     let paths: [String]
     let onConfirm: ([String]) -> Void
 
+    private var allSelected: Bool {
+        !paths.isEmpty && selected.count == Set(paths).count
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("選擇要移到垃圾桶的圖片")
-                .font(.headline)
+            HStack {
+                Text("選擇要移到垃圾桶的圖片")
+                    .font(.headline)
+                Spacer()
+                Button(allSelected ? "取消全選" : "全選") {
+                    if allSelected {
+                        selected.removeAll()
+                    } else {
+                        selected = Set(paths)
+                    }
+                }
+                .disabled(paths.isEmpty)
+            }
             List(paths, id: \.self) { path in
                 Toggle(isOn: Binding(
                     get: { selected.contains(path) },
@@ -421,7 +548,7 @@ private struct UnusedImagesSheet: View {
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("移到垃圾桶", role: .destructive) {
+                Button("移到垃圾桶（\(selected.count)）", role: .destructive) {
                     onConfirm(paths.filter { selected.contains($0) })
                     dismiss()
                 }
@@ -429,6 +556,6 @@ private struct UnusedImagesSheet: View {
             }
         }
         .padding(16)
-        .frame(width: 520, height: 340)
+        .frame(minWidth: 520, minHeight: 340)
     }
 }

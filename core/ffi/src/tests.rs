@@ -337,6 +337,63 @@ fn local_sync_propagates_a_note_between_cores() {
     assert!(document.text.ends_with("同步內容\n"));
 }
 
+#[test]
+fn sync_now_requires_new_confirmation_for_different_deleted_paths() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let remote = scratch.0.join("remote");
+    let target = || SyncTarget::LocalDir {
+        path: remote.to_str().unwrap().into(),
+    };
+    let first = core.create_note("第一篇".into(), String::new()).unwrap();
+    let second = core.create_note("第二篇".into(), String::new()).unwrap();
+    core.sync_now(target(), DeletionPolicy::Ask).unwrap();
+
+    let first_remote = remote.join(&first.path);
+    let original = fs::read(&first_remote).unwrap();
+    fs::remove_file(&first_remote).unwrap();
+    let Err(CoreError::MassDeletion {
+        deleted: 1,
+        total: 2,
+        local_missing: 0,
+        remote_missing: 1,
+        fingerprint,
+        ..
+    }) = core.sync_now(target(), DeletionPolicy::Ask)
+    else {
+        panic!("expected a mass deletion");
+    };
+
+    fs::write(&first_remote, original).unwrap();
+    fs::remove_file(remote.join(&second.path)).unwrap();
+    let Err(CoreError::MassDeletion {
+        deleted: 1,
+        total: 2,
+        local_missing: 0,
+        remote_missing: 1,
+        fingerprint: updated,
+        ..
+    }) = core.sync_now(target(), DeletionPolicy::Allow { fingerprint })
+    else {
+        panic!("expected a new confirmation for the changed path");
+    };
+    assert_ne!(fingerprint, updated);
+    let second_local = Path::new(&core.vault_path()).join(&second.path);
+    assert!(second_local.is_file());
+
+    let report = core
+        .sync_now(
+            target(),
+            DeletionPolicy::Allow {
+                fingerprint: updated,
+            },
+        )
+        .unwrap();
+    assert_eq!(report.deleted, 1);
+    assert!(!second_local.exists());
+    assert!(first_remote.is_file());
+}
+
 enum SyncEvent {
     Started(ThreadId),
     Finished(ThreadId, SyncReport),

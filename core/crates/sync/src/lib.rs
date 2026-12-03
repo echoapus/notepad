@@ -29,8 +29,14 @@ pub enum Error {
     Busy,
     #[error("file changed during sync: {0}")]
     Changed(String),
-    #[error("sync would delete {deleted} of {total} files")]
-    MassDeletion { deleted: usize, total: usize },
+    #[error("請確認同步刪除範圍（{total} 個已同步檔案中有 {deleted} 個缺少）。")]
+    MassDeletion {
+        deleted: usize,
+        total: usize,
+        local_missing: usize,
+        remote_missing: usize,
+        fingerprint: u64,
+    },
     #[error("WebDAV: {0}")]
     Auth(String),
     #[error("WebDAV: {0}")]

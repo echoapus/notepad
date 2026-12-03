@@ -28,12 +28,15 @@ pub enum CoreError {
     Sync { message: String },
     #[error("{message}")]
     Auth { message: String },
-    /// 這次同步會刪除至少 30% 的已同步檔案；尚未做任何變更。
+    /// 刪除範圍達到告警門檻，或與先前確認的範圍不同。
     #[error("{message}")]
     MassDeletion {
         message: String,
         deleted: u32,
         total: u32,
+        local_missing: u32,
+        remote_missing: u32,
+        fingerprint: u64,
     },
     #[error("{message}")]
     Unsupported { message: String },

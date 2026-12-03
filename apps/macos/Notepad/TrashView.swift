@@ -307,7 +307,7 @@ struct TrashView: View {
                 return "同步失敗：\(message)"
             case .Auth(let message):
                 return "驗證失敗：\(message)"
-            case .MassDeletion(let message, _, _):
+            case .MassDeletion(let message, _, _, _, _, _):
                 return "同步已暫停：\(message)"
             case .Unsupported(let message):
                 return "目前平台不支援：\(message)"
