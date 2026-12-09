@@ -167,6 +167,51 @@ fn mass_deletion_requires_both_configured_thresholds() {
 }
 
 #[test]
+fn stale_restore_asks_again_instead_of_deleting() {
+    let pair = Fixture::new();
+    let limit = DeletionLimit {
+        percent: 30,
+        min_files: 2,
+    };
+    let first = format!("{}.md", pair.a.create_note("First", "").unwrap());
+    let second = format!("{}.md", pair.a.create_note("Second", "").unwrap());
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    let original = pair.remote_bytes(&first);
+    pair.remote.delete(&first, None).unwrap();
+    pair.remote.delete(&second, None).unwrap();
+    let Err(Error::MassDeletion { fingerprint, .. }) =
+        sync_with(&pair.b, &pair.remote, Deletions::Ask, limit)
+    else {
+        panic!("expected a mass deletion on the remote");
+    };
+
+    // Another device puts one note back before the user picks restore.
+    pair.remote.create(&first, &original).unwrap();
+    let stale = Deletions::Confirmed {
+        fingerprint,
+        restore: true,
+    };
+    let Err(Error::MassDeletion {
+        deleted: 1,
+        fingerprint: updated,
+        ..
+    }) = sync_with(&pair.b, &pair.remote, stale, limit)
+    else {
+        panic!("expected a new question for the stale restore");
+    };
+    assert!(pair.b.root().join(&second).exists());
+
+    let restore = Deletions::Confirmed {
+        fingerprint: updated,
+        restore: true,
+    };
+    sync_with(&pair.b, &pair.remote, restore, limit).unwrap();
+    assert!(pair.b.root().join(&second).exists());
+    assert!(pair.remote.get(&second).unwrap().is_some());
+}
+
+#[test]
 fn confirmation_expires_when_the_missing_side_changes() {
     let pair = Fixture::new();
     let limit = DeletionLimit::default();

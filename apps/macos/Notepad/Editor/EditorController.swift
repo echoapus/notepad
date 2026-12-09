@@ -1372,6 +1372,8 @@ final class EditorController: ObservableObject {
         scrollView?.backgroundColor = background
 
         if let textView {
+            // 設定 textColor 會覆寫整篇的前景色，下次上色必須整篇重設
+            appliedHighlight = nil
             textView.editorBackgroundColor = background
             textView.badgeForegroundColor = foreground
             textView.textColor = foreground

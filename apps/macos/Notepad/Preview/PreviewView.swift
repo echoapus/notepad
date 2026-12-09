@@ -55,7 +55,8 @@ private enum PreviewHTMLBuilder {
         let pixels = (16 * size / AppState.defaultEditorFontSize * 10).rounded() / 10
         let name = family.filter { !"\"\\<>;{}".contains($0) }
         let stack = name.isEmpty ? "" : "font-family: \"\(name)\", var(--font-sans);"
-        return "\nbody { \(stack) font-size: \(pixels)px; }"
+        // 字級只套用在螢幕上，列印沿用 style.css 的列印字級
+        return "\nbody { \(stack) }\n@media screen { body { font-size: \(pixels)px; } }"
     }
 
     static func buildPage(content: PreviewContent, fontCSS: String) -> (html: String, baseURL: URL?) {
@@ -135,7 +136,7 @@ struct PreviewView: NSViewRepresentable {
     var onAppearanceChange: (@MainActor (Bool) -> Void)?
     var onOpenNoteLink: (@MainActor (String) -> Void)?
 
-    private var fontCSS: String {
+    @MainActor private var fontCSS: String {
         PreviewHTMLBuilder.fontCSS(family: appState.editorFontFamily, size: appState.editorFontSize)
     }
 

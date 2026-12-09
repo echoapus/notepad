@@ -76,10 +76,12 @@ final class SyncController: ObservableObject {
         DeletionLimit(percent: UInt32(deletionPercent), minFiles: UInt32(deletionMinFiles))
     }
 
+    /// 等待刪除確認時不重啟：確認完成後的啟動流程本來就會讀取最新設定
+    /// 重啟會取消排程中的編輯後同步，所以啟動後立即同步一次補上
     private func restartSchedulerIfActive() {
-        if isRunning || isStarting, let core {
+        if isRunning || isStarting, pendingDeletion == nil, let core {
             stopScheduler()
-            startScheduler(core: core, triggerImmediately: false)
+            startScheduler(core: core, triggerImmediately: true)
         }
     }
 

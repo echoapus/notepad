@@ -142,7 +142,7 @@ impl NotepadCore {
 
 Swift 預設傳入 `DeletionLimit(percent: 30, minFiles: 1)`。核心將 `percent` 限制在 1–100，`min_files` 至少為 1。缺少的檔案數須同時滿足 `deleted >= min_files` 與 `deleted * 100 >= total * percent` 才達門檻。
 
-Swift 平時傳入 `.ask`。使用者確認繼續刪除或還原時，將 `MassDeletion` 的指紋傳入 `.allow(fingerprint:)` 或 `.restore(fingerprint:)`。指紋由缺少檔案的路徑及所在端決定。範圍變動且仍達兩項門檻時，核心會回傳含最新數量和指紋的 `MassDeletion` 重新確認。任一項低於門檻時照常同步。
+Swift 平時傳入 `.ask`。使用者確認繼續刪除或還原時，將 `MassDeletion` 的指紋傳入 `.allow(fingerprint:)` 或 `.restore(fingerprint:)`。指紋由缺少檔案的路徑及所在端決定。範圍變動且仍達兩項門檻時，核心會回傳含最新數量和指紋的 `MassDeletion` 重新確認。任一項低於門檻時，`.allow` 照常同步。`.restore` 的指紋過期且仍有缺少的檔案時，不論是否達到門檻，一律重新確認，避免還原變成刪除。
 
 ## 4. 編輯器
 
@@ -272,3 +272,4 @@ impl NotepadCore {
 | 2026-12-03 | `start_auto_sync` 新增 `interval_minutes`（定期同步間隔，1–1440 分鐘）。 |
 | 2026-12-03 | `sync_now` 與 `start_auto_sync` 新增 `DeletionLimit`（刪除比例與最少檔案數）。`create_board` 新增 `columns`（自訂初始欄位）。 |
 | 2026-12-03 | `TreeOrder` 新增 `Modified`（Swift 為 `.modified`）。筆記依修改時間由新到舊排序，同時間依標題排序。資料夾維持依標題排序。 |
+| 2026-12-09 | 指紋過期的 `.restore` 只要仍有缺少的檔案就回傳 `MassDeletion`，不再因低於門檻而照常同步。 |

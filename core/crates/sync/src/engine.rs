@@ -344,7 +344,17 @@ impl Engine<'_> {
                 }
                 Ok(true)
             }
-            // A stale confirmation needs no new question once the deletions fall below the threshold.
+            // A stale restore must not turn into deletions, so it always asks again.
+            Deletions::Confirmed { restore: true, .. } if !deleted.is_empty() => {
+                Err(Error::MassDeletion {
+                    deleted: deleted.len(),
+                    total,
+                    local_missing,
+                    remote_missing,
+                    fingerprint,
+                })
+            }
+            // A stale allow needs no new question once the deletions fall below the threshold.
             _ if !reached_limit => Ok(false),
             Deletions::Ask | Deletions::Confirmed { .. } => Err(Error::MassDeletion {
                 deleted: deleted.len(),

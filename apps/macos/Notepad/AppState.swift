@@ -437,6 +437,7 @@ final class AppState: ObservableObject {
         assert(Self.parseKanbanColumns("").isEmpty)
         assert(Self.parseKanbanColumns(" , ， ").isEmpty)
         assert(Self.parseKanbanColumns("待辦, 進行中，完成, ") == ["待辦", "進行中", "完成"])
+        assert(Self.parseKanbanColumns("待辦\n進行中") == ["待辦", "進行中"])
         #endif
 
         terminateObserver = NotificationCenter.default.addObserver(
@@ -807,7 +808,7 @@ final class AppState: ObservableObject {
 
     static func parseKanbanColumns(_ raw: String) -> [String] {
         raw
-            .split(whereSeparator: { $0 == "," || $0 == "，" })
+            .split(whereSeparator: { $0 == "," || $0 == "，" || $0.isNewline })
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }
@@ -915,7 +916,7 @@ final class AppState: ObservableObject {
         return tabs.first(where: { $0.id == id })?.mode == .board
     }
 
-    func openNote(id: String, title: String? = nil, isKanban: Bool? = nil) {
+    func openNote(id: String, title: String? = nil, isKanban: Bool? = nil, initialMode requestedMode: TabMode? = nil) {
         if let currentID = selectedTabID, currentID != id {
             flushEditor(for: currentID)
             if pendingPrintTabID == currentID {
@@ -944,7 +945,9 @@ final class AppState: ObservableObject {
         }
 
         let openAsBoard = isKanban ?? kanbanOverrides[id] ?? existingSummary?.isKanban ?? false
-        let initialMode: TabMode = openAsBoard ? .board : (defaultOpenMode == TabMode.preview.rawValue ? .preview : .edit)
+        let initialMode: TabMode = openAsBoard
+            ? .board
+            : requestedMode ?? (defaultOpenMode == TabMode.preview.rawValue ? .preview : .edit)
 
         let tab = NoteTab(noteID: id, title: resolvedTitle, mode: initialMode, scrollPosition: 0)
         tabs.append(tab)
@@ -952,8 +955,8 @@ final class AppState: ObservableObject {
         persistTabs()
     }
 
-    func openNote(_ note: NoteSummary) {
-        openNote(id: note.id, title: note.title, isKanban: note.isKanban)
+    func openNote(_ note: NoteSummary, initialMode: TabMode? = nil) {
+        openNote(id: note.id, title: note.title, isKanban: note.isKanban, initialMode: initialMode)
     }
 
     func selectTab(id: String) {
@@ -1176,7 +1179,8 @@ final class AppState: ObservableObject {
                 let summary = try await Task.detached(priority: .userInitiated) {
                     try core.createNote(title: title, folder: targetFolder)
                 }.value
-                self.openNote(summary)
+                // 新筆記是空白的，一律用編輯模式開啟
+                self.openNote(summary, initialMode: .edit)
                 self.reloadTree()
                 self.syncController?.noteEdited()
             } catch {
