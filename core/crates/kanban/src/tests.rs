@@ -3,6 +3,28 @@ use super::*;
 const HEADER: &str = "---\nkanban: true\n---\n";
 
 #[test]
+fn template_uses_default_or_trimmed_custom_columns() {
+    assert_eq!(template(&[]).unwrap(), TEMPLATE);
+    assert_eq!(template(&["待辦", "進行中", "完成"]).unwrap(), TEMPLATE);
+    let text = template(&["  排程 ", "\t已發佈"]).unwrap();
+    assert_eq!(text, format!("{HEADER}## 排程\n\n## 已發佈\n"));
+    let board = Board::parse(&text).unwrap();
+    assert_eq!(board.columns.len(), 2);
+    assert_eq!(board.columns[0].title(), "排程");
+    assert_eq!(board.columns[1].title(), "已發佈");
+}
+
+#[test]
+fn template_rejects_blank_or_multiline_titles() {
+    for title in ["", " \t"] {
+        assert!(matches!(template(&["有效", title]), Err(Error::EmptyTitle)));
+    }
+    for title in ["一\n二", "一\r二", "一\n"] {
+        assert!(matches!(template(&["有效", title]), Err(Error::Multiline)));
+    }
+}
+
+#[test]
 fn round_trips_preamble_column_notes_and_fenced_code() {
     let text = concat!(
         "---\n  kanban: TrUe  \n## metadata\n...\n",

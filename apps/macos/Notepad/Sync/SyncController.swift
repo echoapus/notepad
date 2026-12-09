@@ -18,19 +18,69 @@ final class SyncController: ObservableObject {
         didSet {
             guard intervalMinutes != oldValue else { return }
             UserDefaults.standard.set(intervalMinutes, forKey: Self.intervalKey)
-            if isRunning || isStarting, let core {
-                stopScheduler()
-                startScheduler(core: core, triggerImmediately: false)
+            restartSchedulerIfActive()
+        }
+    }
+    /// 大量刪除警告門檻（百分比）；變更後以新門檻重啟排程
+    @Published var deletionPercent: Int = SyncController.storedDeletionPercent() {
+        didSet {
+            let normalized = Self.deletionPercentChoices.contains(deletionPercent) ? deletionPercent : 30
+            if deletionPercent != normalized {
+                deletionPercent = normalized
+                return
             }
+            guard Self.storedDeletionPercent() != normalized else { return }
+            UserDefaults.standard.set(normalized, forKey: Self.deletionPercentKey)
+            restartSchedulerIfActive()
+        }
+    }
+    /// 大量刪除警告最少刪除檔案數；變更後以新門檻重啟排程
+    @Published var deletionMinFiles: Int = SyncController.storedDeletionMinFiles() {
+        didSet {
+            let clamped = min(max(deletionMinFiles, Self.minDeletionFiles), Self.maxDeletionFiles)
+            if deletionMinFiles != clamped {
+                deletionMinFiles = clamped
+                return
+            }
+            guard Self.storedDeletionMinFiles() != clamped else { return }
+            UserDefaults.standard.set(clamped, forKey: Self.deletionMinFilesKey)
+            restartSchedulerIfActive()
         }
     }
 
     static let intervalChoices = [1, 5, 15, 30, 60]
+    static let deletionPercentChoices = [20, 30, 50]
+    static let minDeletionFiles = 1
+    static let maxDeletionFiles = 50
     private static let intervalKey = "syncIntervalMinutes"
+    private static let deletionPercentKey = "syncDeletionPercent"
+    private static let deletionMinFilesKey = "syncDeletionMinFiles"
 
     private static func storedIntervalMinutes() -> Int {
         let stored = UserDefaults.standard.integer(forKey: intervalKey)
         return intervalChoices.contains(stored) ? stored : 5
+    }
+
+    private static func storedDeletionPercent() -> Int {
+        let stored = UserDefaults.standard.integer(forKey: deletionPercentKey)
+        return deletionPercentChoices.contains(stored) ? stored : 30
+    }
+
+    private static func storedDeletionMinFiles() -> Int {
+        let stored = UserDefaults.standard.integer(forKey: deletionMinFilesKey)
+        guard stored >= minDeletionFiles else { return minDeletionFiles }
+        return min(stored, maxDeletionFiles)
+    }
+
+    private var deletionLimit: DeletionLimit {
+        DeletionLimit(percent: UInt32(deletionPercent), minFiles: UInt32(deletionMinFiles))
+    }
+
+    private func restartSchedulerIfActive() {
+        if isRunning || isStarting, let core {
+            stopScheduler()
+            startScheduler(core: core, triggerImmediately: false)
+        }
     }
 
     struct PendingDeletion: Equatable {
@@ -106,6 +156,7 @@ final class SyncController: ObservableObject {
         let previous = lifecycleTask
         let target = settings.target
         let interval = UInt32(intervalMinutes)
+        let limit = deletionLimit
         let listener = SyncListenerBridge { [weak self] event in
             guard let self, self.generation == generation else { return }
             switch event {
@@ -130,7 +181,7 @@ final class SyncController: ObservableObject {
             guard self?.generation == generation else { return }
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    try core.startAutoSync(target: target, intervalMinutes: interval, listener: listener)
+                    try core.startAutoSync(target: target, intervalMinutes: interval, limit: limit, listener: listener)
                 }.value
                 guard let self, self.generation == generation else { return }
                 self.isStarting = false
@@ -176,6 +227,7 @@ final class SyncController: ObservableObject {
         deletionAlert = nil
         let generation = self.generation
         let target = settings.target
+        let limit = deletionLimit
         let previous = lifecycleTask
         isStarting = true
         status = .syncing
@@ -184,7 +236,7 @@ final class SyncController: ObservableObject {
             guard self?.generation == generation else { return }
             do {
                 let report = try await Task.detached(priority: .userInitiated) {
-                    try core.syncNow(target: target, deletions: policy)
+                    try core.syncNow(target: target, deletions: policy, limit: limit)
                 }.value
                 guard let self, self.generation == generation else { return }
                 self.clearPendingDeletion()

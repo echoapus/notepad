@@ -114,7 +114,7 @@ struct KanbanBoardView: View {
 
     var body: some View {
         Group {
-            if let board = kanbanParse(text: controller.text) {
+            if let board = controller.kanbanBoard {
                 boardContent(board)
             } else {
                 ContentUnavailableView {
@@ -449,7 +449,7 @@ struct KanbanBoardView: View {
                 return
             }
         } else {
-            guard let board = kanbanParse(text: controller.text),
+            guard let board = controller.kanbanBoard,
                   source.column >= 0,
                   source.column < board.columns.count,
                   source.index >= 0,
@@ -491,7 +491,7 @@ struct KanbanBoardView: View {
             expectedText: target.originalText,
             in: controller.text
         ),
-              let board = kanbanParse(text: controller.text),
+              let board = controller.kanbanBoard,
               newIndex < board.columns[target.column].cards.count
         else {
             appState.presentError(KanbanStaleContentError())
@@ -519,7 +519,7 @@ struct KanbanBoardView: View {
             expectedText: target.originalText,
             in: controller.text
         ),
-              let board = kanbanParse(text: controller.text),
+              let board = controller.kanbanBoard,
               targetColumn >= 0,
               targetColumn < board.columns.count
         else {
@@ -562,7 +562,7 @@ struct KanbanBoardView: View {
     }
 
     private func deleteColumn(at columnIndex: Int, expectedTitle: String) {
-        guard let board = kanbanParse(text: controller.text),
+        guard let board = controller.kanbanBoard,
               columnIndex >= 0,
               columnIndex < board.columns.count,
               board.columns[columnIndex].title == expectedTitle

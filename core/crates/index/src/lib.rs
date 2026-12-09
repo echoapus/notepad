@@ -112,6 +112,7 @@ pub struct Tree {
 pub enum TreeOrder {
     Title,
     Created,
+    Modified,
 }
 
 pub struct Index(Connection);
@@ -297,7 +298,8 @@ impl Index {
         self.list_tree(TreeOrder::Title)
     }
 
-    /// List notes within each folder in ascending order, breaking ties by path.
+    /// List notes within each folder. Modification times sort newest first, then by title.
+    /// Other orders are ascending. Remaining ties are broken by path.
     /// Invalid creation timestamps sort before valid ones.
     pub fn list_tree(&self, order: TreeOrder) -> Result<Tree> {
         let mut entries = self.entries()?;
@@ -308,6 +310,12 @@ impl Index {
                     OffsetDateTime::parse(&entry.created, &Rfc3339).ok()
                 });
             }
+            TreeOrder::Modified => entries.sort_by(|left, right| {
+                right
+                    .modified
+                    .cmp(&left.modified)
+                    .then_with(|| left.title.cmp(&right.title))
+            }),
         }
         let mut root = Tree::default();
         for entry in entries {
@@ -409,6 +417,36 @@ mod tests {
         let notes = &by_created.folders["專案"].notes;
         assert_eq!(notes[0].title, "Beta");
         assert_eq!(notes[1].title, "Alpha");
+        Ok(())
+    }
+
+    #[test]
+    fn tree_sorts_by_newest_modification_then_title() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::open(directory.path())?;
+        let folder = vault.create_folder("", "專案")?;
+        for (name, title, seconds) in [
+            ("first.md", "Zeta", 200),
+            ("second.md", "Alpha", 100),
+            ("third.md", "Beta", 200),
+        ] {
+            let path = vault.root().join(&folder).join(name);
+            fs::write(&path, format!("---\ntitle: {title}\n---\n"))?;
+            fs::File::options()
+                .write(true)
+                .open(path)?
+                .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))?;
+        }
+        let mut index = Index::open(&vault)?;
+        index.rebuild_from_vault(&vault)?;
+
+        let tree = index.list_tree(TreeOrder::Modified)?;
+        let titles: Vec<_> = tree.folders["專案"]
+            .notes
+            .iter()
+            .map(|note| note.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Beta", "Zeta", "Alpha"]);
         Ok(())
     }
 

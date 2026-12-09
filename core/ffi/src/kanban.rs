@@ -151,8 +151,15 @@ pub fn kanban_move_column(text: String, from: u32, to: u32) -> Result<String, Co
 
 #[uniffi::export]
 impl NotepadCore {
-    pub fn create_board(&self, title: String, folder: String) -> Result<NoteSummary, CoreError> {
-        self.create_note_with_text(title, folder, notepad_kanban::TEMPLATE)
+    pub fn create_board(
+        &self,
+        title: String,
+        folder: String,
+        columns: Vec<String>,
+    ) -> Result<NoteSummary, CoreError> {
+        let columns: Vec<_> = columns.iter().map(String::as_str).collect();
+        let text = notepad_kanban::template(&columns)?;
+        self.create_note_with_text(title, folder, &text)
     }
 
     pub fn resolve_note_link(&self, href: String) -> Option<NoteSummary> {

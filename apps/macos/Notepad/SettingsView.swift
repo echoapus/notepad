@@ -115,6 +115,16 @@ struct SettingsView: View {
                         Text(minutes == 60 ? "每小時" : "每 \(minutes) 分鐘").tag(minutes)
                     }
                 }
+                Picker("大量刪除警告門檻", selection: $syncController.deletionPercent) {
+                    ForEach(SyncController.deletionPercentChoices, id: \.self) { percent in
+                        Text("\(percent)%").tag(percent)
+                    }
+                }
+                Stepper(
+                    "至少刪除 \(syncController.deletionMinFiles) 個檔案才警告",
+                    value: $syncController.deletionMinFiles,
+                    in: SyncController.minDeletionFiles...SyncController.maxDeletionFiles
+                )
                 Button("立即同步") { syncController.syncNow() }
                     .disabled(!syncController.isEnabled || isWorkingOnAccount)
             }
@@ -163,6 +173,11 @@ struct SettingsView: View {
             ) {
                 Text("編輯器字級：\(appState.editorFontSize, format: .number) 點")
             }
+            Picker("行距", selection: $appState.editorLineSpacing) {
+                Text("標準").tag(1.0)
+                Text("舒適").tag(1.3)
+                Text("寬鬆").tag(1.6)
+            }
             Toggle(isOn: $appState.limitLineWidth) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("限制行寬")
@@ -171,6 +186,13 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            Stepper(
+                "最大行寬：\(appState.editorMaxLineWidth) 字元",
+                value: $appState.editorMaxLineWidth,
+                in: AppState.minEditorMaxLineWidth...AppState.maxEditorMaxLineWidth,
+                step: AppState.editorMaxLineWidthStep
+            )
+            .disabled(!appState.limitLineWidth)
         }
         .formStyle(.grouped)
     }
@@ -178,6 +200,10 @@ struct SettingsView: View {
     private var editorTab: some View {
         Form {
             Section {
+                Picker("開啟筆記時", selection: $appState.defaultOpenMode) {
+                    Text("編輯").tag("edit")
+                    Text("預覽").tag("preview")
+                }
                 Stepper("Tab 寬度：\(tabWidth) 個空格", value: $tabWidth, in: 1...8)
                 Stepper(value: $autosaveDelay, in: 0.5...10, step: 0.5) {
                     Text("自動儲存延遲：\(autosaveDelay, format: .number) 秒")
@@ -192,11 +218,25 @@ struct SettingsView: View {
                     }
                 }
             }
+            Section {
+                Toggle("智慧引號", isOn: $appState.editorSmartQuotes)
+                Toggle("智慧破折號", isOn: $appState.editorSmartDashes)
+                Toggle("拼字檢查", isOn: $appState.editorSpellCheck)
+            }
             Section("看板") {
                 Toggle("卡片移入最後一欄時標記完成，移出時取消完成", isOn: $appState.kanbanAutoDone)
+                TextField(
+                    "新看板的預設欄位",
+                    text: $appState.kanbanDefaultColumns,
+                    prompt: Text("待辦, 進行中, 完成")
+                )
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var availableFolderPaths: [String] {
+        appState.availableFolderPaths
     }
 
     private var vaultTab: some View {
@@ -215,6 +255,19 @@ struct SettingsView: View {
                 }
             }
             .disabled(isWorkingOnVault)
+
+            Section {
+                Picker("新筆記預設資料夾", selection: $appState.defaultNoteFolder) {
+                    Text("根目錄").tag("")
+                    ForEach(availableFolderPaths, id: \.self) { path in
+                        Text(path).tag(path)
+                    }
+                    if !appState.defaultNoteFolder.isEmpty && !availableFolderPaths.contains(appState.defaultNoteFolder) {
+                        Text("\(appState.defaultNoteFolder)（不存在，將改存於根目錄）").tag(appState.defaultNoteFolder)
+                    }
+                }
+                .disabled(appState.core == nil)
+            }
 
             Section {
                 Button("清理未使用的圖片…", action: scanUnusedImages)

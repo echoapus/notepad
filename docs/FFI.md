@@ -32,7 +32,7 @@ pub enum CoreError {
 
 所有可能失敗的函式回傳 `Result<T, CoreError>`（Swift：`throws`）。
 
-`MassDeletion` 在缺少至少 30% 的已同步檔案，或刪除範圍與先前確認的指紋不同時回傳。`total` 是已同步檔案數（排除 `.trash/`），`deleted` 是其中任一端缺少的檔案數（排除移動）。`local_missing` 與 `remote_missing` 分別計算僅本機或僅遠端缺少的檔案，兩端都缺少的路徑只計入 `deleted`。Swift 對應為 `CoreError.MassDeletion(message:deleted:total:localMissing:remoteMissing:fingerprint:)`，其中 `fingerprint` 為 `UInt64`。
+未確認的刪除範圍同時達到 `DeletionLimit` 的檔案數與比例門檻時，核心回傳 `MassDeletion`。`total` 是已同步檔案數（排除 `.trash/`），`deleted` 是其中任一端缺少的檔案數（排除移動）。`local_missing` 與 `remote_missing` 分別計算僅本機或僅遠端缺少的檔案，兩端都缺少的路徑只計入 `deleted`。Swift 對應為 `CoreError.MassDeletion(message:deleted:total:localMissing:remoteMissing:fingerprint:)`，其中 `fingerprint` 為 `UInt64`。
 
 ## 2. Vault（`NotepadCore` 物件）
 
@@ -87,7 +87,7 @@ impl NotepadCore {
 #[derive(uniffi::Record)] pub struct NoteSummary { pub id: String, pub title: String, pub folder: String, pub path: String, pub created: String, pub modified_unix: i64, pub is_kanban: bool }   // is_kanban：front matter 有 `kanban: true`；path：相對 Vault 的檔案路徑（外部建立的 .md 不一定是 <id>.md）
 #[derive(uniffi::Record)] pub struct NoteDocument { pub summary: NoteSummary, pub text: String }   // text：完整檔案內容（含 front matter）
 #[derive(uniffi::Record)] pub struct FolderNode { pub name: String, pub path: String, pub folders: Vec<FolderNode>, pub notes: Vec<NoteSummary> }
-#[derive(uniffi::Enum)]   pub enum TreeOrder { Title, Created }
+#[derive(uniffi::Enum)]   pub enum TreeOrder { Title, Created, Modified }
 #[derive(uniffi::Record)] pub struct TrashEntry { pub id: String, pub title: String, pub original_folder: String, pub deleted_unix: i64 }
 #[derive(uniffi::Record)] pub struct ConflictInfo { pub copy: NoteSummary, pub original: Option<NoteSummary> }
 
@@ -113,6 +113,9 @@ pub enum DeletionPolicy {
 }
 
 #[derive(uniffi::Record)]
+pub struct DeletionLimit { pub percent: u32, pub min_files: u32 }
+
+#[derive(uniffi::Record)]
 pub struct SyncReport { pub uploaded: u32, pub downloaded: u32, pub merged: u32, pub conflicts: u32, pub deleted: u32, pub finished_unix: i64 }
 
 #[uniffi::export(callback_interface)]
@@ -124,8 +127,8 @@ pub trait SyncListener: Send + Sync {
 
 #[uniffi::export]
 impl NotepadCore {
-    pub fn sync_now(&self, target: SyncTarget, deletions: DeletionPolicy) -> Result<SyncReport, CoreError>;  // 同步執行（Swift 在背景 Task 呼叫）
-    pub fn start_auto_sync(&self, target: SyncTarget, interval_minutes: u32, listener: Box<dyn SyncListener>) -> Result<(), CoreError>;  // 編輯後 5 秒＋每 interval_minutes 分鐘（限 1–1440）；一律用 Ask
+    pub fn sync_now(&self, target: SyncTarget, deletions: DeletionPolicy, limit: DeletionLimit) -> Result<SyncReport, CoreError>;  // 同步執行（Swift 在背景 Task 呼叫）
+    pub fn start_auto_sync(&self, target: SyncTarget, interval_minutes: u32, limit: DeletionLimit, listener: Box<dyn SyncListener>) -> Result<(), CoreError>;  // 編輯後 5 秒＋每 interval_minutes 分鐘（限 1–1440）；一律用 Ask
     pub fn notify_edited(&self);       // 每次 save_note 後呼叫（save_note 內部也會呼叫）
     pub fn trigger_sync(&self);        // 手動（點狀態列）
     pub fn stop_auto_sync(&self);
@@ -137,7 +140,9 @@ impl NotepadCore {
 #[uniffi::export] pub fn test_webdav(url: String, username: String, password: String) -> Result<(), CoreError>;   // 設定頁「測試連線」
 ```
 
-Swift 平時傳入 `.ask`。使用者確認繼續刪除或還原時，將 `MassDeletion` 的指紋傳入 `.allow(fingerprint:)` 或 `.restore(fingerprint:)`。指紋由缺少檔案的路徑及所在端決定。範圍變動且仍達 30% 時，核心會回傳含最新數量和指紋的 `MassDeletion` 重新確認；低於 30% 則照常同步。
+Swift 預設傳入 `DeletionLimit(percent: 30, minFiles: 1)`。核心將 `percent` 限制在 1–100，`min_files` 至少為 1。缺少的檔案數須同時滿足 `deleted >= min_files` 與 `deleted * 100 >= total * percent` 才達門檻。
+
+Swift 平時傳入 `.ask`。使用者確認繼續刪除或還原時，將 `MassDeletion` 的指紋傳入 `.allow(fingerprint:)` 或 `.restore(fingerprint:)`。指紋由缺少檔案的路徑及所在端決定。範圍變動且仍達兩項門檻時，核心會回傳含最新數量和指紋的 `MassDeletion` 重新確認。任一項低於門檻時照常同步。
 
 ## 4. 編輯器
 
@@ -248,11 +253,13 @@ apps/macos/scripts/build-core.sh
 
 #[uniffi::export]
 impl NotepadCore {
-    pub fn create_board(&self, title: String, folder: String) -> Result<NoteSummary, CoreError>;  // 預設三欄：待辦、進行中、完成
+    pub fn create_board(&self, title: String, folder: String, columns: Vec<String>) -> Result<NoteSummary, CoreError>;
     pub fn resolve_note_link(&self, href: String) -> Option<NoteSummary>;   // 接受相對 Vault 路徑或 vault:// 網址（百分比編碼、可含 #片段）；不是現存筆記回 None
     pub fn note_link(&self, note_id: String) -> Result<String, CoreError>;  // 回傳 `[標題](路徑)`，標題中的 [ ] 跳脫、路徑百分比編碼
 }
 ```
+
+`columns` 為空陣列時使用預設的待辦、進行中、完成三欄。自訂欄名會去除首尾空白，空白或含換行的欄名會回傳 `InvalidInput`。
 
 ## 變更紀錄
 
@@ -263,3 +270,5 @@ impl NotepadCore {
 | 2026-12-02 | `NoteSummary` 新增 `path`；新增 `move_folder`（S1 回饋） |
 | 2026-12-03 | `CoreError::MassDeletion` 新增兩端缺少的檔案數及刪除範圍指紋。`DeletionPolicy::Allow` 與 `Restore` 需帶入指紋。 |
 | 2026-12-03 | `start_auto_sync` 新增 `interval_minutes`（定期同步間隔，1–1440 分鐘）。 |
+| 2026-12-03 | `sync_now` 與 `start_auto_sync` 新增 `DeletionLimit`（刪除比例與最少檔案數）。`create_board` 新增 `columns`（自訂初始欄位）。 |
+| 2026-12-03 | `TreeOrder` 新增 `Modified`（Swift 為 `.modified`）。筆記依修改時間由新到舊排序，同時間依標題排序。資料夾維持依標題排序。 |

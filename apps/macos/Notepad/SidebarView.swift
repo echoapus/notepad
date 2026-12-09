@@ -134,6 +134,16 @@ struct SidebarView: View {
                         Text("依建立時間排序")
                     }
                 }
+
+                Button {
+                    appState.setTreeOrder(.modified)
+                } label: {
+                    if appState.treeOrder == .modified {
+                        Label("依修改時間排序", systemImage: "checkmark")
+                    } else {
+                        Text("依修改時間排序")
+                    }
+                }
             } label: {
                 Image(systemName: "arrow.up.arrow.down")
                     .font(.callout)
@@ -154,7 +164,7 @@ struct SidebarView: View {
             .accessibilityLabel("新增資料夾")
 
             Button {
-                appState.createNote(in: "")
+                appState.createNote()
             } label: {
                 Image(systemName: "square.and.pencil")
                     .font(.callout)
@@ -164,7 +174,7 @@ struct SidebarView: View {
             .accessibilityLabel("新增筆記")
 
             Button {
-                appState.createBoard(in: "")
+                appState.createBoard()
             } label: {
                 Image(systemName: "rectangle.split.3x1")
                     .font(.callout)
@@ -267,13 +277,13 @@ struct SidebarView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Button("新增第一則筆記") {
-                    appState.createNote(in: "")
+                    appState.createNote()
                 }
                 .buttonStyle(.link)
                 .font(.callout)
 
                 Button("新增看板") {
-                    appState.createBoard(in: "")
+                    appState.createBoard()
                 }
                 .buttonStyle(.link)
                 .font(.callout)

@@ -9,7 +9,7 @@ use tempfile::{tempdir, TempDir};
 
 use crate::journal::{ConflictCopy, Pending, Resolution};
 use crate::remote::etag;
-use crate::{sync, sync_with, Deletions, Error, LocalDirRemote, RemoteStorage};
+use crate::{sync, sync_with, DeletionLimit, Deletions, Error, LocalDirRemote, RemoteStorage};
 
 struct Fixture {
     a: Vault,
@@ -88,6 +88,7 @@ fn switching_remotes_syncs_both_sides_without_deletions() {
 #[test]
 fn mass_deletion_asks_first_and_can_restore() {
     let pair = Fixture::new();
+    let limit = DeletionLimit::default();
     let ids: Vec<_> = (0..4)
         .map(|i| {
             pair.a
@@ -101,7 +102,7 @@ fn mass_deletion_asks_first_and_can_restore() {
 
     // 1 of 4 (25%) stays under the threshold.
     pair.remote.delete(&path(ids[0]), None).unwrap();
-    sync_with(&pair.b, &pair.remote, Deletions::Ask).unwrap();
+    sync_with(&pair.b, &pair.remote, Deletions::Ask, limit).unwrap();
     assert!(!pair.b.root().join(path(ids[0])).exists());
 
     // 1 of 3 (33%) asks and changes nothing.
@@ -112,7 +113,7 @@ fn mass_deletion_asks_first_and_can_restore() {
         local_missing: 0,
         remote_missing: 1,
         fingerprint,
-    }) = sync_with(&pair.b, &pair.remote, Deletions::Ask)
+    }) = sync_with(&pair.b, &pair.remote, Deletions::Ask, limit)
     else {
         panic!("expected a mass deletion on the remote");
     };
@@ -125,6 +126,7 @@ fn mass_deletion_asks_first_and_can_restore() {
             fingerprint,
             restore: true,
         },
+        limit,
     )
     .unwrap();
     assert_eq!(report.uploaded, 1);
@@ -136,14 +138,44 @@ fn mass_deletion_asks_first_and_can_restore() {
 }
 
 #[test]
+fn mass_deletion_requires_both_configured_thresholds() {
+    for (percent, min_files, should_ask) in [(50, 1, true), (51, 1, false), (50, 2, false)] {
+        let pair = Fixture::new();
+        let id = pair.a.create_note("Example", "").unwrap();
+        pair.a.create_note("Another", "").unwrap();
+        sync(&pair.a, &pair.remote).unwrap();
+        sync(&pair.b, &pair.remote).unwrap();
+        let path = format!("{id}.md");
+        pair.remote.delete(&path, None).unwrap();
+
+        let limit = DeletionLimit { percent, min_files };
+        let result = sync_with(&pair.b, &pair.remote, Deletions::Ask, limit);
+        if should_ask {
+            assert!(matches!(
+                result,
+                Err(Error::MassDeletion {
+                    deleted: 1,
+                    total: 2,
+                    ..
+                })
+            ));
+        } else {
+            assert_eq!(result.unwrap().deleted_local, 1);
+        }
+        assert_eq!(pair.b.root().join(path).exists(), should_ask);
+    }
+}
+
+#[test]
 fn confirmation_expires_when_the_missing_side_changes() {
     let pair = Fixture::new();
+    let limit = DeletionLimit::default();
     let id = pair.seed("original\n");
     let path = format!("{id}.md");
     let original = pair.remote_bytes(&path);
     pair.remote.delete(&path, None).unwrap();
     let Err(Error::MassDeletion { fingerprint, .. }) =
-        sync_with(&pair.b, &pair.remote, Deletions::Ask)
+        sync_with(&pair.b, &pair.remote, Deletions::Ask, limit)
     else {
         panic!("expected a mass deletion on the remote");
     };
@@ -160,7 +192,7 @@ fn confirmation_expires_when_the_missing_side_changes() {
         local_missing: 1,
         remote_missing: 0,
         fingerprint: updated,
-    }) = sync_with(&pair.b, &pair.remote, confirmation)
+    }) = sync_with(&pair.b, &pair.remote, confirmation, limit)
     else {
         panic!("expected a new mass deletion on the local side");
     };
@@ -168,9 +200,13 @@ fn confirmation_expires_when_the_missing_side_changes() {
     assert!(!pair.b.root().join(&path).exists());
     assert_eq!(pair.remote_bytes(&path), original);
 
-    fs::write(pair.b.root().join(&path), &original).unwrap();
-    // Nothing is missing any more, so the stale confirmation syncs without asking.
-    sync_with(&pair.b, &pair.remote, confirmation).unwrap();
+    let limit = DeletionLimit {
+        min_files: 2,
+        ..limit
+    };
+    let report = sync_with(&pair.b, &pair.remote, confirmation, limit).unwrap();
+    assert_eq!(report.deleted_remote, 1);
+    assert!(!pair.b.root().join(&path).exists());
 }
 
 #[test]

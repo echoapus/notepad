@@ -17,11 +17,35 @@ pub enum Error {
     OutOfRange,
     #[error("欄標題與卡片文字不能含換行")]
     Multiline,
+    #[error("欄標題不可空白")]
+    EmptyTitle,
     #[error("請先關閉程式碼區塊，再新增或移動欄或卡片")]
     OpenFence,
 }
 
 type Result<T> = std::result::Result<T, Error>;
+
+pub fn template(columns: &[&str]) -> Result<String> {
+    if columns.is_empty() {
+        return Ok(TEMPLATE.to_owned());
+    }
+
+    let mut text = String::from("---\nkanban: true\n---");
+    for (index, title) in columns.iter().enumerate() {
+        single_line(title)?;
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(Error::EmptyTitle);
+        }
+        if index > 0 {
+            text.push('\n');
+        }
+        text.push_str("\n## ");
+        text.push_str(title);
+    }
+    text.push('\n');
+    Ok(text)
+}
 
 pub struct Board<'a> {
     preamble: &'a str,

@@ -17,7 +17,7 @@ pub enum SyncTarget {
     WebDav { url: String, username: String },
 }
 
-/// 大量刪除（至少 30% 的已同步檔案）時的處理方式。
+/// 達到大量刪除門檻時的處理方式。
 #[derive(uniffi::Enum)]
 pub enum DeletionPolicy {
     /// 先停下並回傳 `CoreError::MassDeletion`。
@@ -26,6 +26,12 @@ pub enum DeletionPolicy {
     Allow { fingerprint: u64 },
     /// 刪除範圍與指紋相符才從另一端還原檔案。
     Restore { fingerprint: u64 },
+}
+
+#[derive(Clone, Copy, uniffi::Record)]
+pub struct DeletionLimit {
+    pub percent: u32,
+    pub min_files: u32,
 }
 
 #[derive(uniffi::Record)]
@@ -51,6 +57,7 @@ impl NotepadCore {
         &self,
         target: SyncTarget,
         deletions: DeletionPolicy,
+        limit: DeletionLimit,
     ) -> Result<SyncReport, CoreError> {
         let remote = target.open_remote()?;
         let deletions = match deletions {
@@ -64,13 +71,14 @@ impl NotepadCore {
                 restore: true,
             },
         };
-        run_sync(&self.vault()?, remote.as_deref(), deletions)
+        run_sync(&self.vault()?, remote.as_deref(), deletions, limit)
     }
 
     pub fn start_auto_sync(
         &self,
         target: SyncTarget,
         interval_minutes: u32,
+        limit: DeletionLimit,
         listener: Box<dyn SyncListener>,
     ) -> Result<(), CoreError> {
         let Some(remote) = target.open_remote()? else {
@@ -84,7 +92,7 @@ impl NotepadCore {
         };
         let scheduler = Scheduler::start(schedule, move || {
             listener.on_sync_started();
-            match run_sync(&vault, Some(remote.as_ref()), Deletions::Ask) {
+            match run_sync(&vault, Some(remote.as_ref()), Deletions::Ask, limit) {
                 Ok(report) => listener.on_sync_finished(report),
                 Err(error) => listener.on_sync_failed(error),
             }
@@ -179,9 +187,14 @@ fn run_sync(
     vault: &Vault,
     remote: Option<&dyn RemoteStorage>,
     deletions: Deletions,
+    limit: DeletionLimit,
 ) -> Result<SyncReport, CoreError> {
+    let limit = notepad_sync::DeletionLimit {
+        percent: limit.percent,
+        min_files: limit.min_files as usize,
+    };
     let report = match remote {
-        Some(remote) => notepad_sync::sync_with(vault, remote, deletions)?,
+        Some(remote) => notepad_sync::sync_with(vault, remote, deletions, limit)?,
         None => notepad_sync::SyncReport::default(),
     };
     Ok(SyncReport {

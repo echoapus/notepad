@@ -123,6 +123,12 @@ final class AppState: ObservableObject {
     static let defaultEditorFontSize: Double = 14
     static let minEditorFontSize: Double = 10
     static let maxEditorFontSize: Double = 32
+    static let defaultEditorLineSpacing: Double = 1.0
+    static let editorLineSpacingChoices: [Double] = [1.0, 1.3, 1.6]
+    static let defaultEditorMaxLineWidth: Int = 80
+    static let minEditorMaxLineWidth: Int = 60
+    static let maxEditorMaxLineWidth: Int = 140
+    static let editorMaxLineWidthStep: Int = 10
 
     @Published var themeFamily: String = "default" {
         didSet {
@@ -176,6 +182,22 @@ final class AppState: ObservableObject {
             }
         }
     }
+    @Published var editorMaxLineWidth: Int = defaultEditorMaxLineWidth {
+        didSet {
+            let clamped = Self.clampedEditorMaxLineWidth(editorMaxLineWidth)
+            if editorMaxLineWidth != clamped {
+                editorMaxLineWidth = clamped
+                return
+            }
+            let stored = (UserDefaults.standard.object(forKey: DefaultsKey.editorMaxLineWidth) as? NSNumber)?.intValue
+            if stored != clamped {
+                UserDefaults.standard.set(clamped, forKey: DefaultsKey.editorMaxLineWidth)
+            }
+            for controller in editorControllers.values {
+                controller.maxLineWidth = clamped
+            }
+        }
+    }
     @Published var editorFontSize: Double = defaultEditorFontSize {
         didSet {
             let clamped = Self.clampedEditorFontSize(editorFontSize)
@@ -192,11 +214,86 @@ final class AppState: ObservableObject {
             }
         }
     }
+    @Published var editorLineSpacing: Double = defaultEditorLineSpacing {
+        didSet {
+            let normalized = Self.normalizedEditorLineSpacing(editorLineSpacing)
+            if abs(editorLineSpacing - normalized) >= 0.001 {
+                editorLineSpacing = normalized
+                return
+            }
+            let stored = (UserDefaults.standard.object(forKey: DefaultsKey.editorLineSpacing) as? NSNumber)?.doubleValue
+            if stored == nil || abs((stored ?? 0) - normalized) >= 0.001 {
+                UserDefaults.standard.set(normalized, forKey: DefaultsKey.editorLineSpacing)
+            }
+            for controller in editorControllers.values {
+                controller.lineSpacing = CGFloat(normalized)
+            }
+        }
+    }
+    @Published var defaultOpenMode: String = TabMode.edit.rawValue {
+        didSet {
+            let normalized = Self.normalizedDefaultOpenMode(defaultOpenMode)
+            if defaultOpenMode != normalized {
+                defaultOpenMode = normalized
+                return
+            }
+            if UserDefaults.standard.string(forKey: DefaultsKey.defaultOpenMode) != normalized {
+                UserDefaults.standard.set(normalized, forKey: DefaultsKey.defaultOpenMode)
+            }
+        }
+    }
+    @Published var defaultNoteFolder: String = "" {
+        didSet {
+            if (UserDefaults.standard.string(forKey: DefaultsKey.defaultNoteFolder) ?? "") != defaultNoteFolder {
+                UserDefaults.standard.set(defaultNoteFolder, forKey: DefaultsKey.defaultNoteFolder)
+            }
+        }
+    }
     @Published var kanbanAutoDone: Bool = true {
         didSet {
             let stored = UserDefaults.standard.object(forKey: DefaultsKey.kanbanAutoDone) as? Bool
             if stored != kanbanAutoDone {
                 UserDefaults.standard.set(kanbanAutoDone, forKey: DefaultsKey.kanbanAutoDone)
+            }
+        }
+    }
+    @Published var kanbanDefaultColumns: String = "" {
+        didSet {
+            if (UserDefaults.standard.string(forKey: DefaultsKey.kanbanDefaultColumns) ?? "") != kanbanDefaultColumns {
+                UserDefaults.standard.set(kanbanDefaultColumns, forKey: DefaultsKey.kanbanDefaultColumns)
+            }
+        }
+    }
+    @Published var editorSmartQuotes: Bool = false {
+        didSet {
+            let stored = UserDefaults.standard.object(forKey: DefaultsKey.editorSmartQuotes) as? Bool
+            if stored != editorSmartQuotes {
+                UserDefaults.standard.set(editorSmartQuotes, forKey: DefaultsKey.editorSmartQuotes)
+            }
+            for controller in editorControllers.values {
+                controller.smartQuotes = editorSmartQuotes
+            }
+        }
+    }
+    @Published var editorSmartDashes: Bool = false {
+        didSet {
+            let stored = UserDefaults.standard.object(forKey: DefaultsKey.editorSmartDashes) as? Bool
+            if stored != editorSmartDashes {
+                UserDefaults.standard.set(editorSmartDashes, forKey: DefaultsKey.editorSmartDashes)
+            }
+            for controller in editorControllers.values {
+                controller.smartDashes = editorSmartDashes
+            }
+        }
+    }
+    @Published var editorSpellCheck: Bool = false {
+        didSet {
+            let stored = UserDefaults.standard.object(forKey: DefaultsKey.editorSpellCheck) as? Bool
+            if stored != editorSpellCheck {
+                UserDefaults.standard.set(editorSpellCheck, forKey: DefaultsKey.editorSpellCheck)
+            }
+            for controller in editorControllers.values {
+                controller.spellCheck = editorSpellCheck
             }
         }
     }
@@ -254,8 +351,16 @@ final class AppState: ObservableObject {
         static let appearance = "appearance"
         static let editorFontFamily = "editorFontFamily"
         static let limitLineWidth = "limitLineWidth"
+        static let editorMaxLineWidth = "editorMaxLineWidth"
         static let editorFontSize = "editorFontSize"
+        static let editorLineSpacing = "editorLineSpacing"
+        static let defaultOpenMode = "defaultOpenMode"
+        static let defaultNoteFolder = "defaultNoteFolder"
         static let kanbanAutoDone = "kanbanAutoDone"
+        static let kanbanDefaultColumns = "kanbanDefaultColumns"
+        static let editorSmartQuotes = "editorSmartQuotes"
+        static let editorSmartDashes = "editorSmartDashes"
+        static let editorSpellCheck = "editorSpellCheck"
     }
 
     private static let maxRecentlyClosedTabs = 30
@@ -279,7 +384,7 @@ final class AppState: ObservableObject {
 
     init() {
         if let savedOrder = UserDefaults.standard.string(forKey: DefaultsKey.treeOrder) {
-            self.treeOrder = savedOrder == "created" ? .created : .title
+            self.treeOrder = Self.treeOrder(from: savedOrder)
         }
 
         let storedFamily = UserDefaults.standard.string(forKey: DefaultsKey.themeFamily) ?? "default"
@@ -307,13 +412,32 @@ final class AppState: ObservableObject {
         self.appearance = normalizedAppearance
         self.editorFontFamily = storedFontFamily
         self.limitLineWidth = (UserDefaults.standard.object(forKey: DefaultsKey.limitLineWidth) as? Bool) ?? true
+        let storedMaxLineWidth = (UserDefaults.standard.object(forKey: DefaultsKey.editorMaxLineWidth) as? NSNumber)?.intValue
+            ?? Self.defaultEditorMaxLineWidth
+        self.editorMaxLineWidth = Self.clampedEditorMaxLineWidth(storedMaxLineWidth)
         let storedFontSize = (UserDefaults.standard.object(forKey: DefaultsKey.editorFontSize) as? NSNumber)?.doubleValue
             ?? Self.defaultEditorFontSize
         self.editorFontSize = Self.clampedEditorFontSize(storedFontSize)
+        let storedLineSpacing = (UserDefaults.standard.object(forKey: DefaultsKey.editorLineSpacing) as? NSNumber)?.doubleValue
+            ?? Self.defaultEditorLineSpacing
+        self.editorLineSpacing = Self.normalizedEditorLineSpacing(storedLineSpacing)
+        let storedOpenMode = UserDefaults.standard.string(forKey: DefaultsKey.defaultOpenMode) ?? TabMode.edit.rawValue
+        self.defaultOpenMode = Self.normalizedDefaultOpenMode(storedOpenMode)
+        self.defaultNoteFolder = UserDefaults.standard.string(forKey: DefaultsKey.defaultNoteFolder) ?? ""
         self.kanbanAutoDone = (UserDefaults.standard.object(forKey: DefaultsKey.kanbanAutoDone) as? Bool) ?? true
+        self.kanbanDefaultColumns = UserDefaults.standard.string(forKey: DefaultsKey.kanbanDefaultColumns) ?? ""
+        self.editorSmartQuotes = (UserDefaults.standard.object(forKey: DefaultsKey.editorSmartQuotes) as? Bool) ?? false
+        self.editorSmartDashes = (UserDefaults.standard.object(forKey: DefaultsKey.editorSmartDashes) as? Bool) ?? false
+        self.editorSpellCheck = (UserDefaults.standard.object(forKey: DefaultsKey.editorSpellCheck) as? Bool) ?? false
         self.systemIsDark = initialSystemDark
         self.isDarkAppearance = initialDark
         self.themeID = resolveTheme(family: normalizedFamily, dark: initialDark)
+
+        #if DEBUG
+        assert(Self.parseKanbanColumns("").isEmpty)
+        assert(Self.parseKanbanColumns(" , ， ").isEmpty)
+        assert(Self.parseKanbanColumns("待辦, 進行中，完成, ") == ["待辦", "進行中", "完成"])
+        #endif
 
         terminateObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
@@ -507,7 +631,7 @@ final class AppState: ObservableObject {
     func setTreeOrder(_ order: TreeOrder) {
         guard treeOrder != order else { return }
         treeOrder = order
-        UserDefaults.standard.set(order == .created ? "created" : "title", forKey: DefaultsKey.treeOrder)
+        UserDefaults.standard.set(Self.storageValue(for: order), forKey: DefaultsKey.treeOrder)
         reloadTree()
     }
 
@@ -573,7 +697,12 @@ final class AppState: ObservableObject {
             themeID: themeID,
             editorFontFamily: editorFontFamily,
             baseFontSize: CGFloat(editorFontSize),
+            lineSpacing: CGFloat(editorLineSpacing),
             limitLineWidth: limitLineWidth,
+            maxLineWidth: editorMaxLineWidth,
+            smartQuotes: editorSmartQuotes,
+            smartDashes: editorSmartDashes,
+            spellCheck: editorSpellCheck,
             onError: { [weak self] error in
                 self?.presentError(error)
             },
@@ -618,6 +747,13 @@ final class AppState: ObservableObject {
             limitLineWidth = storedLimit
         }
 
+        let storedMaxLineWidth = (UserDefaults.standard.object(forKey: DefaultsKey.editorMaxLineWidth) as? NSNumber)?.intValue
+            ?? Self.defaultEditorMaxLineWidth
+        let clampedMaxLineWidth = Self.clampedEditorMaxLineWidth(storedMaxLineWidth)
+        if editorMaxLineWidth != clampedMaxLineWidth {
+            editorMaxLineWidth = clampedMaxLineWidth
+        }
+
         let storedSize = (UserDefaults.standard.object(forKey: DefaultsKey.editorFontSize) as? NSNumber)?.doubleValue
             ?? Self.defaultEditorFontSize
         let clampedSize = Self.clampedEditorFontSize(storedSize)
@@ -625,15 +761,101 @@ final class AppState: ObservableObject {
             editorFontSize = clampedSize
         }
 
+        let storedLineSpacing = (UserDefaults.standard.object(forKey: DefaultsKey.editorLineSpacing) as? NSNumber)?.doubleValue
+            ?? Self.defaultEditorLineSpacing
+        let normalizedLineSpacing = Self.normalizedEditorLineSpacing(storedLineSpacing)
+        if abs(editorLineSpacing - normalizedLineSpacing) >= 0.001 {
+            editorLineSpacing = normalizedLineSpacing
+        }
+
+        let storedOpenMode = UserDefaults.standard.string(forKey: DefaultsKey.defaultOpenMode) ?? TabMode.edit.rawValue
+        let normalizedOpenMode = Self.normalizedDefaultOpenMode(storedOpenMode)
+        if defaultOpenMode != normalizedOpenMode {
+            defaultOpenMode = normalizedOpenMode
+        }
+
+        let storedDefaultFolder = UserDefaults.standard.string(forKey: DefaultsKey.defaultNoteFolder) ?? ""
+        if defaultNoteFolder != storedDefaultFolder {
+            defaultNoteFolder = storedDefaultFolder
+        }
+
         let storedKanbanAutoDone = (UserDefaults.standard.object(forKey: DefaultsKey.kanbanAutoDone) as? Bool) ?? true
         if kanbanAutoDone != storedKanbanAutoDone {
             kanbanAutoDone = storedKanbanAutoDone
         }
+
+        let storedKanbanColumns = UserDefaults.standard.string(forKey: DefaultsKey.kanbanDefaultColumns) ?? ""
+        if kanbanDefaultColumns != storedKanbanColumns {
+            kanbanDefaultColumns = storedKanbanColumns
+        }
+
+        let storedSmartQuotes = (UserDefaults.standard.object(forKey: DefaultsKey.editorSmartQuotes) as? Bool) ?? false
+        if editorSmartQuotes != storedSmartQuotes {
+            editorSmartQuotes = storedSmartQuotes
+        }
+
+        let storedSmartDashes = (UserDefaults.standard.object(forKey: DefaultsKey.editorSmartDashes) as? Bool) ?? false
+        if editorSmartDashes != storedSmartDashes {
+            editorSmartDashes = storedSmartDashes
+        }
+
+        let storedSpellCheck = (UserDefaults.standard.object(forKey: DefaultsKey.editorSpellCheck) as? Bool) ?? false
+        if editorSpellCheck != storedSpellCheck {
+            editorSpellCheck = storedSpellCheck
+        }
+    }
+
+    static func parseKanbanColumns(_ raw: String) -> [String] {
+        raw
+            .split(whereSeparator: { $0 == "," || $0 == "，" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
     private static func clampedEditorFontSize(_ raw: Double) -> Double {
         let finite = raw.isFinite ? raw : defaultEditorFontSize
         return min(max(finite, minEditorFontSize), maxEditorFontSize)
+    }
+
+    private static func normalizedEditorLineSpacing(_ raw: Double) -> Double {
+        guard raw.isFinite, raw > 0 else { return defaultEditorLineSpacing }
+        for choice in editorLineSpacingChoices where abs(raw - choice) < 0.05 {
+            return choice
+        }
+        return defaultEditorLineSpacing
+    }
+
+    private static func clampedEditorMaxLineWidth(_ raw: Int) -> Int {
+        let clamped = min(max(raw, minEditorMaxLineWidth), maxEditorMaxLineWidth)
+        let offset = clamped - minEditorMaxLineWidth
+        let stepped = ((offset + editorMaxLineWidthStep / 2) / editorMaxLineWidthStep) * editorMaxLineWidthStep
+        return min(max(minEditorMaxLineWidth + stepped, minEditorMaxLineWidth), maxEditorMaxLineWidth)
+    }
+
+    private static func normalizedDefaultOpenMode(_ raw: String) -> String {
+        raw == TabMode.preview.rawValue ? TabMode.preview.rawValue : TabMode.edit.rawValue
+    }
+
+    private static func treeOrder(from raw: String) -> TreeOrder {
+        switch raw {
+        case "created":
+            return .created
+        case "modified":
+            return .modified
+        default:
+            return .title
+        }
+    }
+
+    private static func storageValue(for order: TreeOrder) -> String {
+        switch order {
+        case .title:
+            return "title"
+        case .created:
+            return "created"
+        case .modified:
+            return "modified"
+        }
     }
 
     private static func normalizedThemeFamily(_ raw: String) -> String {
@@ -669,7 +891,8 @@ final class AppState: ObservableObject {
         if tabsChanged {
             persistTabs()
         }
-        if previousKanban != nil && previousKanban != summary.isKanban {
+        // 依修改時間排序時，剛儲存的筆記要移到最前面
+        if treeOrder == .modified || (previousKanban != nil && previousKanban != summary.isKanban) {
             reloadTree()
         }
         syncController?.noteEdited()
@@ -721,7 +944,7 @@ final class AppState: ObservableObject {
         }
 
         let openAsBoard = isKanban ?? kanbanOverrides[id] ?? existingSummary?.isKanban ?? false
-        let initialMode: TabMode = openAsBoard ? .board : .edit
+        let initialMode: TabMode = openAsBoard ? .board : (defaultOpenMode == TabMode.preview.rawValue ? .preview : .edit)
 
         let tab = NoteTab(noteID: id, title: resolvedTitle, mode: initialMode, scrollPosition: 0)
         tabs.append(tab)
@@ -938,12 +1161,20 @@ final class AppState: ObservableObject {
 
     // MARK: - Note & Folder Operations
 
-    func createNote(in folder: String = "", title: String = "未命名筆記") {
+    var availableFolderPaths: [String] {
+        guard let tree else { return [] }
+        var paths: [String] = []
+        Self.collectFolderPaths(from: tree, into: &paths)
+        return paths
+    }
+
+    func createNote(in folder: String? = nil, title: String = "未命名筆記") {
         guard let core else { return }
+        let targetFolder = folder ?? resolvedDefaultNoteFolder()
         Task {
             do {
                 let summary = try await Task.detached(priority: .userInitiated) {
-                    try core.createNote(title: title, folder: folder)
+                    try core.createNote(title: title, folder: targetFolder)
                 }.value
                 self.openNote(summary)
                 self.reloadTree()
@@ -954,12 +1185,14 @@ final class AppState: ObservableObject {
         }
     }
 
-    func createBoard(in folder: String = "", title: String = "未命名看板") {
+    func createBoard(in folder: String? = nil, title: String = "未命名看板") {
         guard let core else { return }
+        let targetFolder = folder ?? resolvedDefaultNoteFolder()
+        let columns = Self.parseKanbanColumns(kanbanDefaultColumns)
         Task {
             do {
                 let summary = try await Task.detached(priority: .userInitiated) {
-                    try core.createBoard(title: title, folder: folder)
+                    try core.createBoard(title: title, folder: targetFolder, columns: columns)
                 }.value
                 self.kanbanOverrides[summary.id] = summary.isKanban
                 self.openNote(summary)
@@ -1420,6 +1653,37 @@ final class AppState: ObservableObject {
             }
         }
         persistTabs()
+    }
+
+    private func resolvedDefaultNoteFolder() -> String {
+        guard !defaultNoteFolder.isEmpty else { return "" }
+        return folderExists(path: defaultNoteFolder) ? defaultNoteFolder : ""
+    }
+
+    private func folderExists(path: String) -> Bool {
+        guard let tree else { return false }
+        return folderExists(path: path, in: tree)
+    }
+
+    private func folderExists(path: String, in folder: FolderNode) -> Bool {
+        if folder.path == path {
+            return true
+        }
+        for child in folder.folders {
+            if folderExists(path: path, in: child) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func collectFolderPaths(from folder: FolderNode, into paths: inout [String]) {
+        if !folder.path.isEmpty {
+            paths.append(folder.path)
+        }
+        for child in folder.folders {
+            collectFolderPaths(from: child, into: &paths)
+        }
     }
 
     func findNote(id: String) -> NoteSummary? {

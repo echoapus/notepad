@@ -30,7 +30,7 @@ pub struct SyncReport {
     pub conflicts: Vec<PathBuf>,
 }
 
-/// What to do when a sync would delete at least 30% of the synchronized files.
+/// What to do when a sync reaches the mass-deletion threshold.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Deletions {
     /// Return `Error::MassDeletion` when the threshold is reached.
@@ -42,10 +42,27 @@ pub enum Deletions {
     Confirmed { fingerprint: u64, restore: bool },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeletionLimit {
+    /// Minimum percentage of synchronized files, clamped to 1–100.
+    pub percent: u32,
+    /// Minimum number of files, clamped to at least one.
+    pub min_files: usize,
+}
+
+impl Default for DeletionLimit {
+    fn default() -> Self {
+        Self {
+            percent: 30,
+            min_files: 1,
+        }
+    }
+}
+
 /// Synchronize a vault against its configured remote. Completed files are checkpointed
 /// individually. A later call resumes an interrupted merge or conflict copy.
 pub fn sync(vault: &Vault, remote: &dyn RemoteStorage) -> Result<SyncReport> {
-    sync_with(vault, remote, Deletions::Allow)
+    sync_with(vault, remote, Deletions::Allow, DeletionLimit::default())
 }
 
 /// Like [`sync`], but checks for mass deletions first.
@@ -53,6 +70,7 @@ pub fn sync_with(
     vault: &Vault,
     remote: &dyn RemoteStorage,
     deletions: Deletions,
+    limit: DeletionLimit,
 ) -> Result<SyncReport> {
     if remote
         .local_root()
@@ -98,6 +116,7 @@ pub fn sync_with(
         report: SyncReport::default(),
         cached,
         deletions,
+        limit,
     };
     let result = (|| {
         if let Some(mut pending) = Pending::load(&engine.journal)? {
@@ -165,6 +184,7 @@ struct Engine<'a> {
     report: SyncReport,
     cached: BTreeMap<String, CachedVersion>,
     deletions: Deletions,
+    limit: DeletionLimit,
 }
 
 #[derive(Clone, Copy)]
@@ -267,7 +287,7 @@ impl Engine<'_> {
         Ok(())
     }
 
-    /// Require confirmation at 30% missing or when a previously confirmed set changes.
+    /// Require confirmation at the configured threshold when the deletion set is unconfirmed.
     /// Returns true when base files were removed so the caller must reread the base.
     fn check_deletions(&self, local: &Listing, remote: &Listing, base: &Listing) -> Result<bool> {
         if self.deletions == Deletions::Allow {
@@ -306,6 +326,9 @@ impl Engine<'_> {
                 fingerprint = (fingerprint ^ u64::from(byte)).wrapping_mul(0x100000001b3);
             }
         }
+        let percent = u128::from(self.limit.percent.clamp(1, 100));
+        let reached_limit = deleted.len() >= self.limit.min_files.max(1)
+            && deleted.len() as u128 * 100 >= total as u128 * percent;
         match self.deletions {
             Deletions::Allow => Ok(false),
             Deletions::Confirmed {
@@ -322,7 +345,7 @@ impl Engine<'_> {
                 Ok(true)
             }
             // A stale confirmation needs no new question once the deletions fall below the threshold.
-            _ if deleted.is_empty() || deleted.len() * 10 < total * 3 => Ok(false),
+            _ if !reached_limit => Ok(false),
             Deletions::Ask | Deletions::Confirmed { .. } => Err(Error::MassDeletion {
                 deleted: deleted.len(),
                 total,

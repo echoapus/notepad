@@ -28,7 +28,7 @@ pub enum CoreError {
     Sync { message: String },
     #[error("{message}")]
     Auth { message: String },
-    /// 刪除範圍達到告警門檻，或與先前確認的範圍不同。
+    /// 未確認的刪除範圍同時達到比例與檔案數門檻。
     #[error("{message}")]
     MassDeletion {
         message: String,

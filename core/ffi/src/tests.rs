@@ -9,6 +9,11 @@ use notepad_vault::{canonical_id, NoteId, Vault};
 
 use super::*;
 
+const DEFAULT_DELETION_LIMIT: DeletionLimit = DeletionLimit {
+    percent: 30,
+    min_files: 1,
+};
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -151,6 +156,39 @@ fn tree_sorts_notes_and_includes_empty_folders() {
     let created_tree = core.tree(TreeOrder::Created).unwrap();
     assert_eq!(created_tree.folders[0].notes[0].title, "Beta");
     assert_eq!(created_tree.folders[0].notes[1].title, "Alpha");
+}
+
+#[test]
+fn tree_sorts_by_newest_modification_then_title() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let root = PathBuf::from(core.vault_path());
+    let folder = core.create_folder(String::new(), "Zeta".into()).unwrap();
+    core.create_folder(String::new(), "Alpha".into()).unwrap();
+    for (name, title, seconds) in [
+        ("first.md", "Zeta", 200),
+        ("second.md", "Alpha", 100),
+        ("third.md", "Beta", 200),
+    ] {
+        let path = root.join(&folder).join(name);
+        fs::write(&path, format!("---\ntitle: {title}\n---\n")).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    let tree = core.tree(TreeOrder::Modified).unwrap();
+    assert_eq!(tree.folders[0].name, "Alpha");
+    assert_eq!(tree.folders[1].name, "Zeta");
+    let titles: Vec<_> = tree.folders[1]
+        .notes
+        .iter()
+        .map(|note| note.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Beta", "Zeta", "Alpha"]);
 }
 
 #[test]
@@ -322,12 +360,14 @@ fn local_sync_propagates_a_note_between_cores() {
         .save_note(note.id.clone(), "同步內容\n".into())
         .unwrap();
 
-    let uploaded = source.sync_now(target(), DeletionPolicy::Ask).unwrap();
+    let uploaded = source
+        .sync_now(target(), DeletionPolicy::Ask, DEFAULT_DELETION_LIMIT)
+        .unwrap();
     assert_eq!(uploaded.uploaded, 1);
     assert!(uploaded.finished_unix > 0);
     assert_eq!(
         destination
-            .sync_now(target(), DeletionPolicy::Ask)
+            .sync_now(target(), DeletionPolicy::Ask, DEFAULT_DELETION_LIMIT)
             .unwrap()
             .downloaded,
         1
@@ -347,7 +387,8 @@ fn sync_now_requires_new_confirmation_for_different_deleted_paths() {
     };
     let first = core.create_note("第一篇".into(), String::new()).unwrap();
     let second = core.create_note("第二篇".into(), String::new()).unwrap();
-    core.sync_now(target(), DeletionPolicy::Ask).unwrap();
+    core.sync_now(target(), DeletionPolicy::Ask, DEFAULT_DELETION_LIMIT)
+        .unwrap();
 
     let first_remote = remote.join(&first.path);
     let original = fs::read(&first_remote).unwrap();
@@ -359,7 +400,7 @@ fn sync_now_requires_new_confirmation_for_different_deleted_paths() {
         remote_missing: 1,
         fingerprint,
         ..
-    }) = core.sync_now(target(), DeletionPolicy::Ask)
+    }) = core.sync_now(target(), DeletionPolicy::Ask, DEFAULT_DELETION_LIMIT)
     else {
         panic!("expected a mass deletion");
     };
@@ -373,7 +414,11 @@ fn sync_now_requires_new_confirmation_for_different_deleted_paths() {
         remote_missing: 1,
         fingerprint: updated,
         ..
-    }) = core.sync_now(target(), DeletionPolicy::Allow { fingerprint })
+    }) = core.sync_now(
+        target(),
+        DeletionPolicy::Allow { fingerprint },
+        DEFAULT_DELETION_LIMIT,
+    )
     else {
         panic!("expected a new confirmation for the changed path");
     };
@@ -387,6 +432,7 @@ fn sync_now_requires_new_confirmation_for_different_deleted_paths() {
             DeletionPolicy::Allow {
                 fingerprint: updated,
             },
+            DEFAULT_DELETION_LIMIT,
         )
         .unwrap();
     assert_eq!(report.deleted, 1);
@@ -422,13 +468,18 @@ impl SyncListener for SyncObserver {
 fn triggering_auto_sync_calls_started_and_finished_on_the_worker() {
     let scratch = Scratch::new();
     let core = scratch.open();
-    core.create_note("同步".into(), String::new()).unwrap();
+    let note = core.create_note("同步".into(), String::new()).unwrap();
+    let remote = scratch.0.join("remote");
     let (sender, events) = mpsc::channel();
     core.start_auto_sync(
         SyncTarget::LocalDir {
-            path: scratch.0.join("remote").to_str().unwrap().into(),
+            path: remote.to_str().unwrap().into(),
         },
         5,
+        DeletionLimit {
+            percent: 30,
+            min_files: 2,
+        },
         Box::new(SyncObserver(sender)),
     )
     .unwrap();
@@ -447,6 +498,17 @@ fn triggering_auto_sync_calls_started_and_finished_on_the_worker() {
         SyncEvent::Failed(error) => panic!("sync failed: {error}"),
         SyncEvent::Started(_) => panic!("sync started twice"),
     }
+
+    fs::remove_file(remote.join(note.path)).unwrap();
+    core.trigger_sync();
+    assert!(matches!(
+        events.recv_timeout(timeout).unwrap(),
+        SyncEvent::Started(thread) if thread == worker
+    ));
+    assert!(matches!(
+        events.recv_timeout(timeout).unwrap(),
+        SyncEvent::Finished(thread, report) if thread == worker && report.deleted == 1
+    ));
     core.stop_auto_sync();
 }
 
@@ -466,9 +528,11 @@ fn webdav_credentials_are_unsupported_without_a_platform_store() {
     ));
     let scratch = Scratch::new();
     assert!(matches!(
-        scratch
-            .open()
-            .sync_now(SyncTarget::WebDav { url, username }, DeletionPolicy::Ask),
+        scratch.open().sync_now(
+            SyncTarget::WebDav { url, username },
+            DeletionPolicy::Ask,
+            DEFAULT_DELETION_LIMIT,
+        ),
         Err(CoreError::Unsupported { .. })
     ));
 }
@@ -709,7 +773,9 @@ fn word_stats_range_uses_utf16_and_excludes_front_matter() {
 fn boards_create_resolve_note_links_and_appear_in_the_tree() {
     let scratch = Scratch::new();
     let core = scratch.open();
-    let board = core.create_board("看板".into(), String::new()).unwrap();
+    let board = core
+        .create_board("看板".into(), String::new(), Vec::new())
+        .unwrap();
     let document = core.read_note(board.id.clone()).unwrap();
     assert!(board.is_kanban);
     assert!(document.summary.is_kanban);
@@ -766,4 +832,32 @@ fn boards_create_resolve_note_links_and_appear_in_the_tree() {
     assert_eq!(tree.folders[0].notes.len(), 1);
     assert_eq!(tree.folders[0].notes[0].id, note.id);
     assert!(!tree.folders[0].notes[0].is_kanban);
+}
+
+#[test]
+fn boards_create_custom_columns_and_reject_invalid_titles() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    for title in [" \t", "甲\n乙"] {
+        assert!(matches!(
+            core.create_board("無效看板".into(), String::new(), vec![title.into()]),
+            Err(CoreError::InvalidInput { .. })
+        ));
+    }
+    let board = core
+        .create_board(
+            "看板".into(),
+            String::new(),
+            vec![" 排程 ".into(), "已發佈".into()],
+        )
+        .unwrap();
+    let document = core.read_note(board.id).unwrap();
+    let parsed = kanban_parse(document.text).unwrap();
+    let titles: Vec<_> = parsed
+        .columns
+        .iter()
+        .map(|column| column.title.as_str())
+        .collect();
+    assert_eq!(titles, ["排程", "已發佈"]);
+    assert_eq!(core.tree(TreeOrder::Title).unwrap().notes.len(), 1);
 }

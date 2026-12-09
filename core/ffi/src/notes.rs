@@ -51,6 +51,7 @@ pub struct FolderNode {
 pub enum TreeOrder {
     Title,
     Created,
+    Modified,
 }
 
 #[derive(uniffi::Record)]
@@ -100,6 +101,7 @@ impl NotepadCore {
         let order = match order {
             TreeOrder::Title => notepad_index::TreeOrder::Title,
             TreeOrder::Created => notepad_index::TreeOrder::Created,
+            TreeOrder::Modified => notepad_index::TreeOrder::Modified,
         };
         let mut tree = state.index.list_tree(order)?;
         // SQLite stores notes, so include any directories with no indexed notes.

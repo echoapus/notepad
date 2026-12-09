@@ -121,6 +121,9 @@ private enum PreviewHTMLBuilder {
 
 /// 將 `WKWebView` 包裝為 SwiftUI 預覽檢視，支援非同步渲染、主題切換、捲動位置保留、外部連結攔截與列印
 struct PreviewView: NSViewRepresentable {
+    /// 所有預覽共用同一個暫存資料區，避免每次切換預覽都新建一個
+    @MainActor private static let dataStore = WKWebsiteDataStore.nonPersistent()
+
     let tabID: String
     let noteTitle: String
     let markdown: String
@@ -146,7 +149,7 @@ struct PreviewView: NSViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(schemeHandler, forURLScheme: VaultSchemeHandler.scheme)
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = Self.dataStore
 
         let webView = PreviewWKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
