@@ -224,7 +224,7 @@ impl Engine<'_> {
                 )));
             }
         }
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "ios")) {
             let mut spellings = BTreeMap::new();
             for &path in files.iter().chain(&dirs) {
                 if let Some(previous) = spellings.insert(path.to_lowercase(), path) {

@@ -215,14 +215,19 @@ Swift 端組預覽頁：讀 App bundle 內的 `preview.html`，把 `/*THEME_VARS
 - 會碰檔案或網路的函式（`sync_now`、`test_webdav`、`tree` 等）Swift 端在背景 `Task` 呼叫
 - callback（`VaultListener`、`SyncListener`）在背景執行緒觸發；Swift 端自行切回 `MainActor`
 
-## 7. 建置（Mac）
+## 7. 建置（Apple Silicon Mac）
 
-```
-apps/macos/scripts/build-core.sh
-  1. cargo build -p notepad-ffi --release --target aarch64-apple-darwin
-  2. cargo run -p notepad-ffi --features bindgen --bin uniffi-bindgen -- generate --metadata-no-deps --library <lib> --language swift --out-dir apps/macos/Notepad/Generated
-  3. 產生 ARM64 NotepadFFI.xcframework（含 notepad_ffiFFI.h 與 module.modulemap）
-```
+`apps/macos/scripts/build-core.sh` 建置下列 ARM64 目標，並在需要時補裝 Rust 工具鏈目標。
+
+| 平台 | Rust 目標 |
+|---|---|
+| macOS | `aarch64-apple-darwin` |
+| iOS 真機 | `aarch64-apple-ios` |
+| iOS 模擬器 | `aarch64-apple-ios-sim` |
+
+腳本從 macOS 靜態函式庫執行一次 UniFFI Swift 綁定產生器。`apps/macos/` 與 `apps/ios/` 共用 `apps/macos/Notepad/Generated/notepad_ffi.swift`，並連結 `apps/macos/Frameworks/NotepadFFI.xcframework` 裡對應的 slice。每個 slice 含靜態函式庫、`notepad_ffiFFI.h` 與 `module.modulemap`。
+
+iOS 透過 `keyring-core` 和 `apple-native-keyring-store` 的受保護儲存區使用系統鑰匙圈。WebDAV 密碼函式與 macOS 使用相同 FFI 契約。
 
 ## 8. 看板（Kanban）
 
@@ -273,3 +278,4 @@ impl NotepadCore {
 | 2026-12-03 | `sync_now` 與 `start_auto_sync` 新增 `DeletionLimit`（刪除比例與最少檔案數）。`create_board` 新增 `columns`（自訂初始欄位）。 |
 | 2026-12-03 | `TreeOrder` 新增 `Modified`（Swift 為 `.modified`）。筆記依修改時間由新到舊排序，同時間依標題排序。資料夾維持依標題排序。 |
 | 2026-12-09 | 指紋過期的 `.restore` 只要仍有缺少的檔案就回傳 `MassDeletion`，不再因低於門檻而照常同步。 |
+| 2026-12-10 | 新增 iOS 鑰匙圈支援。macOS 與 iOS 共用 Swift 綁定及包含三個 ARM64 slices 的 XCFramework。 |

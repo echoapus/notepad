@@ -19,5 +19,9 @@ httpdate = "1.0.3"
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = "4.2.0"
 
+[target.'cfg(target_os = "ios")'.dependencies]
+keyring-core = "1.1"
+apple-native-keyring-store = { version = "1", features = ["protected"] }
+
 [dev-dependencies]
 tempfile = "3.27.0"

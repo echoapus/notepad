@@ -2,7 +2,7 @@
 
 > 來源：`RFP.md` 與設計討論｜更新日期：2026-12-01｜用途：個人自用
 >
-> 目錄：1 概述｜2 設計決定｜3 介面與編輯體驗｜4 分層架構｜5 資料結構｜6 關鍵流程｜7 macOS 介面｜8 風險與對策｜9 里程碑｜10 未來階段：iOS／iPadOS｜11 開發與發佈｜12 變更紀錄
+> 目錄：1 概述｜2 設計決定｜3 介面與編輯體驗｜4 分層架構｜5 資料結構｜6 關鍵流程｜7 macOS 介面｜8 風險與對策｜9 里程碑｜10 iOS／iPadOS｜11 開發與發佈｜12 變更紀錄
 
 ---
 
@@ -10,7 +10,7 @@
 
 一款 macOS Markdown 筆記 App：
 
-- **平台**：macOS（iOS／iPadOS 列入未來階段，見第 10 節）
+- **平台**：macOS、iOS／iPadOS（見第 10 節）
 - **核心**：Rust，所有邏輯只寫一次
 - **介面**：SwiftUI 原生介面
   - 編輯模式：原始 Markdown 加語法上色，搭配類似 Word 的格式工具列
@@ -34,13 +34,13 @@
 
 | 項目 | 決定 | 理由 |
 |---|---|---|
-| 平台範圍 | 目前支援 macOS；iOS／iPadOS 放到未來階段 | 先把桌面版做穩 |
+| 平台範圍 | macOS 14+、iOS／iPadOS 17+ | 各平台採用原生介面 |
 | 技術架構 | Rust 核心＋SwiftUI 原生介面 | 體驗好；邏輯與介面分離 |
 | Markdown 解析器 | `pulldown-cmark` | 可以取得每個語法元素在原文中的位置，上色要用到 |
 | 程式語言上色 | `syntect`（使用純 Rust 的 regex 引擎），編輯和預覽共用 | 只寫一次；預覽不需要另外的 JS 上色函式庫 |
 | Rust ↔ 介面綁定 | UniFFI **0.32**（proc-macro），Swift 使用 `uniffi-bindgen` | 使用 `core/ffi` 提供介面契約 |
 | HTTP／TLS | `reqwest`（blocking）＋`rustls`，加密實作用 `ring`（不用 `aws-lc-rs`） | `aws-lc-rs` 需編譯大量 C 程式碼，小機器編不動 |
-| 鑰匙圈套件範圍 | `keyring` 只在 macOS 引入；其他平台回傳「不支援」 | 避免在 Linux 拉進 `zbus`（D-Bus）；Linux 不在支援範圍 |
+| 鑰匙圈套件範圍 | macOS 使用 `keyring`；iOS 使用 `keyring-core` 與 `apple-native-keyring-store` 的受保護儲存區；其他平台回傳「不支援」 | 各 Apple 平台使用系統鑰匙圈 |
 
 ### 2.2 編輯與介面
 
@@ -80,7 +80,7 @@
 | 衝突提示 | 狀態列提示＋手動合併，不做左右比對畫面 | 最簡單；個人使用很少衝突 |
 | 同步頻率 | 停止輸入 5 秒後；定期檢查遠端（預設 5 分鐘，可在設定改為 1–60 分鐘）；另可手動 | 及時又不浪費流量 |
 | 大量刪除告警 | 刪除的檔案數與其占已同步檔案的比例都達到門檻時先暫停，分別顯示本機與遠端缺少的檔案數，讓使用者選擇還原、繼續刪除或暫停本次同步。兩項門檻皆可設定，預設為 1 個檔案與 30%。已同步檔案數排除 `.trash/`，移動不計入刪除。確認綁定缺少檔案的路徑與所在端，範圍變動且仍達兩項門檻時重新詢問；選擇還原時只要範圍變動就重新詢問 | 防止遠端或本機被清空時把刪除擴散到另一端，也避免舊確認套用到新的刪除範圍 |
-| 帳密存放 | macOS 鑰匙圈，用 `keyring` 套件（僅 macOS 引入） | 安全儲存帳密 |
+| 帳密存放 | macOS 與 iOS 各自使用 App 所屬的系統鑰匙圈 | 安全儲存帳密 |
 
 ### 2.5 開發與範圍
 
@@ -484,54 +484,28 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 
 ---
 
-## 10. 未來階段：iOS／iPadOS
+## 10. iOS／iPadOS
 
-目前桌面版範圍為 M1～M3；M5 已取消。iOS／iPadOS 放到之後，以下是已經討論過的設計，留待屆時使用。
+### 10.1 App 與資料
 
-### 10.1 第一階段要先預留的事
+`apps/ios/` 使用 SwiftUI、UIKit、Swift 5.10 及 XcodeGen。iPhone 和 iPad 使用同一個 App，最低支援 iOS／iPadOS 17。Vault 位於 App 的 `Documents/Notes`，可從「檔案」App 存取。啟動時清理超過 30 天的垃圾桶項目。
 
-| 項目 | 做法 |
-|---|---|
-| Rust 核心 | 不使用 iOS 不支援的功能（例如背景執行緒常駐、任意存取檔案系統）；CI 加上 iOS 目標（`aarch64-apple-ios`）的編譯檢查 |
-| macOS 介面 | 用 SwiftUI，讓 iOS 能共用大部分程式碼；編輯器包裝層把 `NSTextView` 的部分隔離開，之後換成 `UITextView` |
-| 同步引擎 | 設計成可以中斷、下次繼續，因為 iOS 會限制背景執行 |
+### 10.2 介面
 
-### 10.2 iPhone 介面（已討論的設計）
-
-以編輯為主：打開 App 就回到上次的筆記，從左邊緣滑出樹狀列表來切換。
-
-```
-  編輯畫面                      從左邊緣滑出的列表
-┌───────────────────┐        ┌─────────────┬─────┐
-│ ☰  會議記錄    👁 ⋯│        │ 筆記   🔍 ✎ │     │
-├───────────────────┤        ├─────────────┤     │
-│ # 會議記錄         │        │ ▾ 工作      │ 編  │
-│ 今天討論了專案的   │        │   會議記錄  │ 輯  │
-│ 時程……             │        │   專案規劃  │ 畫  │
-│                    │        │ ▸ 個人      │ 面  │
-│                    │        │             │ (暗)│
-├───────────────────┤        │             │     │
-│[B][I][H][•][☑][</>]→│        │ ⟳ 已同步    │     │
-│ ⌨ 鍵盤             │        └─────────────┴─────┘
-└───────────────────┘
-```
-
-- 上方列：☰ 開啟列表、筆記標題、👁 切換預覽、⋯ 更多（字數、同步狀態、分享）
-- 沒有分頁；在列表點選筆記就換掉目前的筆記
-- 不顯示狀態列；字數和同步狀態放在「⋯」選單裡
-- iPad 使用 3.4 的桌面版兩欄版面＋分頁
-- 格式工具列放在鍵盤上方（`inputAccessoryView`），可以左右滑動；較少用的按鈕收進「更多」選單
+- iPhone 和 iPad 共用兩欄 `NavigationSplitView`，iPhone 窄版面在列表與筆記間切換。App 記住上次開啟的筆記。
+- 左欄顯示可展開的筆記樹，支援新增、改名與刪除筆記及資料夾。下拉觸發同步，列表底部顯示同步狀態。
+- 右欄以眼睛按鈕切換編輯與預覽。「⋯」提供字數、同步狀態及分享。看板筆記預設開啟預覽，可切換到 Markdown 編輯。
+- 首版採單篇筆記畫面。圖片可在預覽中顯示，垃圾桶管理、插入圖片、列印及看板操作介面留待後續。
 
 ### 10.3 iOS 平台差異
 
 | 項目 | iOS／iPadOS |
 |---|---|
-| 編輯器 | `UITextView`（包進 SwiftUI） |
-| 套用上色 | `NSTextStorage` 屬性 |
-| Code box 方框 | 與 macOS 相同（TextKit 2） |
-| 預覽 webview | WKWebView＋`WKURLSchemeHandler` |
-| 綁定 | UniFFI（與 macOS 共用） |
-| 同步時機 | 只在前景時；不依賴背景同步 |
+| 編輯器 | SwiftUI 包裝 `UITextView`，用文字屬性套用上色與程式碼區塊背景，鍵盤上方的 `inputAccessoryView` 提供可橫向捲動的格式工具列 |
+| 預覽 | WKWebView，與 macOS 共用預覽資源及 `VaultSchemeHandler` |
+| 綁定 | 與 macOS 共用 UniFFI 產生的 Swift 綁定，Rust 函式庫使用對應的 iOS XCFramework slice |
+| 同步 | 共用 `SyncController` 與 `SyncSettings`；回到前景時啟動，進入背景時停止排程 |
+| 鑰匙圈 | `apple-native-keyring-store` 的受保護儲存區，由 `keyring-core` 存取 WebDAV 密碼 |
 
 ### 10.4 里程碑
 
@@ -547,9 +521,9 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 
 | 電腦 | 用途 | 工具 |
 |---|---|---|
-| Mac | Rust 核心、macOS App | rustup、Xcode、XcodeGen（`brew install xcodegen`）；`apps/macos/scripts/build-core.sh` |
+| Apple Silicon Mac | Rust 核心、macOS 與 iOS App | rustup、Xcode、XcodeGen（`brew install xcodegen`）；`apps/macos/scripts/build-core.sh` |
 
-Rust 核心與 macOS App 在 Mac 上開發和測試。
+Rust 核心、macOS 與 iOS App 在 Mac 上開發和測試。建置腳本產生共用 UniFFI 綁定，並封裝 macOS、iOS 真機及 iOS 模擬器三個 ARM64 slices。
 
 常用指令（在 `core/`）：
 
@@ -585,23 +559,27 @@ notepad/
 │       ├── src/render.rs    ← 渲染指令
 │       └── tests/           ← data_sync.rs、render_cli.rs
 ├── apps/
-│   └── macos/               ← SwiftUI App
+│   ├── macos/               ← SwiftUI App
+│   │   ├── project.yml      ← XcodeGen 專案設定
+│   │   ├── scripts/build-core.sh  ← 編 Rust、產生 Swift 綁定、打包 XCFramework
+│   │   └── Notepad/         ← AppState、Sidebar、Tabs、Editor/、Preview/、Sync/、設定、垃圾桶、狀態列、衝突
+│   └── ios/                 ← iPhone／iPad App，共用 macOS 的綁定、同步與預覽資源處理
 │       ├── project.yml      ← XcodeGen 專案設定
-│       ├── scripts/build-core.sh  ← 編 Rust、產生 Swift 綁定、打包 XCFramework
-│       └── Notepad/         ← AppState、Sidebar、Tabs、Editor/、Preview/、Sync/、設定、垃圾桶、狀態列、衝突
+│       └── Notepad/         ← AppModel、筆記樹、Editor/、Preview/、設定
 ├── resources/               ← preview.html、style.css、mermaid.min.js（Mermaid 11.17.2）、README.md、themes/*.toml
 ├── docs/                    ← RFP.md、ARCHITECTURE.md、FFI.md、WORKPLAN.md
 ├── AGENTS.md                ← 給 Claude／Codex／agy 的共用規則（CLAUDE.md 引用它）
 └── .cc-suite.md             ← cc-suite 設定
 ```
 
-### 11.3 安裝方式（不簽章）
+### 11.3 安裝方式
 
 | 平台 | 產出 | 安裝 |
 |---|---|---|
 | macOS | `.app` | 拖到「應用程式」；第一次開啟時右鍵 →「打開」，或在「系統設定 → 隱私權與安全性」允許 |
+| iOS／iPadOS | `.app` | 在 Xcode 執行 Apple Silicon 模擬器，或選擇簽署團隊後部署到真機，見 [iOS 建置說明](../apps/ios/README.md) |
 
-- 之後若要正式發佈，再申請 Apple 開發者帳號及程式碼簽章憑證
+- 正式發佈前需備妥 Apple 開發者帳號及發佈簽章。
 
 ---
 
@@ -621,3 +599,4 @@ notepad/
 | 2026-12-02 | 加入 Mermaid 11.17.2（已核對 jsDelivr 雜湊），取代佔位檔 |
 | 2026-12-02 | 取消 M5；Codex 接手缺陷修復。條件儲存及 macOS 分頁保護待編譯驗證，結束時儲存失敗保護仍待完成。 |
 | 2026-12-02 | macOS Apple Silicon Release 已編譯並啟動；背景儲存、結束保護及 code box 邊界通過隔離測試。 |
+| 2026-12-10 | 加入 iPhone／iPad App 設計、iOS 鑰匙圈及共用 XCFramework 的三個 Apple 平台 slices。 |

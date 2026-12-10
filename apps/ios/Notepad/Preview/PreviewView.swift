@@ -1,0 +1,381 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+/// 從 App bundle 的 `Preview/preview.html` 組合完整預覽頁面，保持內嵌腳本原封不動以維持 CSP SHA-256 雜湊有效
+private enum PreviewHTMLBuilder {
+    private struct BundleTemplate {
+        let html: String
+        let baseURL: URL
+    }
+
+    private static let cachedTemplate: BundleTemplate? = {
+        guard let templateURL = Bundle.main.url(
+            forResource: "preview",
+            withExtension: "html",
+            subdirectory: "Preview"
+        ),
+        let html = try? String(contentsOf: templateURL, encoding: .utf8)
+        else {
+            return nil
+        }
+        let folderURL = templateURL.deletingLastPathComponent().standardizedFileURL
+        return BundleTemplate(html: html, baseURL: folderURL)
+    }()
+
+    /// 預覽沿用編輯器字級：預設 17 點對應預覽原本的 16px
+    static func fontCSS(size: Double) -> String {
+        let pixels = (16 * size / 17.0 * 10).rounded() / 10
+        return "\n@media screen { body { font-size: \(pixels)px; } }"
+    }
+
+    static func buildPage(content: PreviewContent, fontCSS: String) -> (html: String, baseURL: URL?) {
+        let safeDataTheme = content.dataTheme == "dark" ? "dark" : "light"
+
+        guard let template = cachedTemplate else {
+            return (fallbackHTML(content: content, dataTheme: safeDataTheme, fontCSS: fontCSS), nil)
+        }
+
+        var page = template.html
+
+        // 1. 僅替換 <html> 開頭標籤中的 data-theme（只取代第一次出現，避免改動正文或內嵌腳本）
+        if let range = page.range(of: "data-theme=\"light\"") {
+            page.replaceSubrange(range, with: "data-theme=\"\(safeDataTheme)\"")
+        } else if let range = page.range(of: "data-theme=\"dark\"") {
+            page.replaceSubrange(range, with: "data-theme=\"\(safeDataTheme)\"")
+        }
+
+        // 2. 替換主題 CSS 變數佔位符
+        if let range = page.range(of: "/*THEME_VARS*/") {
+            page.replaceSubrange(range, with: content.themeCss + fontCSS)
+        }
+
+        // 3. 最後替換正文 HTML，確保筆記原文含上述佔位字樣時不會干擾前面替換
+        if let range = page.range(of: "<!--BODY-->") {
+            page.replaceSubrange(range, with: content.bodyHtml)
+        }
+
+        return (page, template.baseURL)
+    }
+
+    private static func fallbackHTML(
+        content: PreviewContent,
+        dataTheme: String,
+        fontCSS: String
+    ) -> String {
+        """
+        <!DOCTYPE html>
+        <html lang="zh-Hant" data-theme="\(dataTheme)">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src vault: data:;" />
+          <title>筆記預覽</title>
+          <style>
+            \(content.themeCss)
+            \(fontCSS)
+            body {
+              margin: 0;
+              padding: 1.5rem 1rem;
+              background: var(--bg, #ffffff);
+              color: var(--fg, #1f2328);
+              font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif;
+              line-height: 1.75;
+            }
+            main#content {
+              max-width: 80ch;
+              margin: 0 auto;
+            }
+          </style>
+        </head>
+        <body>
+          <main id="content">\(content.bodyHtml)</main>
+        </body>
+        </html>
+        """
+    }
+}
+
+/// 將 `WKWebView` 包裝為 iOS SwiftUI 預覽檢視，支援非同步渲染、主題切換、`vault://` 資源與連結攔截
+struct PreviewView: UIViewRepresentable {
+    /// 所有預覽共用同一個暫存資料區，避免每次切換預覽都新建一個
+    @MainActor private static let dataStore = WKWebsiteDataStore.nonPersistent()
+
+    let markdown: String
+    let themeID: String
+    let vaultPath: String
+    let editorFontSize: Double
+    var onOpenNoteLink: (@MainActor (String) -> Void)?
+
+    private var fontCSS: String {
+        PreviewHTMLBuilder.fontCSS(size: editorFontSize)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let schemeHandler = VaultSchemeHandler(vaultPath: vaultPath)
+
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(schemeHandler, forURLScheme: VaultSchemeHandler.scheme)
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        configuration.websiteDataStore = Self.dataStore
+
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsLinkPreview = false
+        webView.isOpaque = false
+
+        let backgroundColor = UIColor(hex: editorColors(themeId: themeID).background) ?? .systemBackground
+        webView.backgroundColor = backgroundColor
+        webView.scrollView.backgroundColor = backgroundColor
+        webView.underPageBackgroundColor = backgroundColor
+
+        context.coordinator.attach(
+            webView: webView,
+            schemeHandler: schemeHandler,
+            onOpenNoteLink: onOpenNoteLink
+        )
+        context.coordinator.renderIfNeeded(
+            markdown: markdown,
+            themeID: themeID,
+            vaultPath: vaultPath,
+            fontCSS: fontCSS
+        )
+
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.onOpenNoteLink = onOpenNoteLink
+        coordinator.renderIfNeeded(
+            markdown: markdown,
+            themeID: themeID,
+            vaultPath: vaultPath,
+            fontCSS: fontCSS
+        )
+    }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        private weak var webView: WKWebView?
+        private var schemeHandler: VaultSchemeHandler?
+
+        var onOpenNoteLink: (@MainActor (String) -> Void)?
+
+        private var lastRenderedMarkdown: String?
+        private var lastRenderedThemeID: String?
+        private var lastRenderedVaultPath: String?
+        private var lastRenderedFontCSS: String?
+        private var previewBaseURL: URL?
+
+        private var renderTask: Task<Void, Never>?
+        private var renderGeneration: UInt64 = 0
+
+        func attach(
+            webView: WKWebView,
+            schemeHandler: VaultSchemeHandler,
+            onOpenNoteLink: (@MainActor (String) -> Void)?
+        ) {
+            self.webView = webView
+            self.schemeHandler = schemeHandler
+            self.onOpenNoteLink = onOpenNoteLink
+        }
+
+        func detach() {
+            renderTask?.cancel()
+            renderTask = nil
+            schemeHandler?.cancelAllTasks()
+
+            webView?.navigationDelegate = nil
+            webView?.uiDelegate = nil
+            webView = nil
+            schemeHandler = nil
+            onOpenNoteLink = nil
+        }
+
+        func renderIfNeeded(markdown: String, themeID: String, vaultPath: String, fontCSS: String) {
+            if lastRenderedVaultPath != vaultPath {
+                schemeHandler?.updateVaultPath(vaultPath)
+            }
+
+            guard lastRenderedMarkdown != markdown
+                || lastRenderedThemeID != themeID
+                || lastRenderedVaultPath != vaultPath
+                || lastRenderedFontCSS != fontCSS
+            else {
+                return
+            }
+
+            lastRenderedMarkdown = markdown
+            lastRenderedThemeID = themeID
+            lastRenderedVaultPath = vaultPath
+            lastRenderedFontCSS = fontCSS
+
+            renderTask?.cancel()
+            renderGeneration &+= 1
+            let generation = renderGeneration
+
+            renderTask = Task { [weak self] in
+                guard let self else { return }
+
+                let (content, backgroundHex) = await Task.detached(priority: .userInitiated) {
+                    let preview = renderPreview(markdown: markdown, themeId: themeID)
+                    let palette = editorColors(themeId: themeID)
+                    return (preview, palette.background)
+                }.value
+
+                guard !Task.isCancelled,
+                      generation == self.renderGeneration,
+                      let webView = self.webView
+                else {
+                    return
+                }
+
+                let backgroundColor = UIColor(hex: backgroundHex) ?? .systemBackground
+                webView.backgroundColor = backgroundColor
+                webView.scrollView.backgroundColor = backgroundColor
+                webView.underPageBackgroundColor = backgroundColor
+
+                let built = PreviewHTMLBuilder.buildPage(content: content, fontCSS: fontCSS)
+                self.previewBaseURL = built.baseURL
+                webView.loadHTMLString(built.html, baseURL: built.baseURL)
+            }
+        }
+
+        // MARK: - WKNavigationDelegate
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let requestURL = navigationAction.request.url else {
+                decisionHandler(.cancel)
+                return
+            }
+
+            let scheme = requestURL.scheme?.lowercased()
+
+            if navigationAction.navigationType == .linkActivated || navigationAction.targetFrame == nil {
+                if scheme == "http" || scheme == "https" || scheme == "mailto" {
+                    UIApplication.shared.open(requestURL)
+                    decisionHandler(.cancel)
+                    return
+                }
+                if isVaultMarkdownLink(requestURL) {
+                    onOpenNoteLink?(requestURL.absoluteString)
+                    decisionHandler(.cancel)
+                    return
+                }
+                if isSameDocumentAnchor(requestURL, currentURL: webView.url) {
+                    decisionHandler(.allow)
+                    return
+                }
+                decisionHandler(.cancel)
+                return
+            }
+
+            if isAllowedInitialLoad(requestURL) {
+                decisionHandler(.allow)
+                return
+            }
+
+            decisionHandler(.cancel)
+        }
+
+        // MARK: - WKUIDelegate
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if let url = navigationAction.request.url {
+                if let scheme = url.scheme?.lowercased(),
+                   scheme == "http" || scheme == "https" || scheme == "mailto"
+                {
+                    UIApplication.shared.open(url)
+                } else if isVaultMarkdownLink(url) {
+                    onOpenNoteLink?(url.absoluteString)
+                }
+            }
+            return nil
+        }
+
+        // MARK: - URL Policy Helpers
+
+        private func isVaultMarkdownLink(_ url: URL) -> Bool {
+            guard url.scheme?.lowercased() == VaultSchemeHandler.scheme else {
+                return false
+            }
+            let absolute = url.absoluteString
+            let schemeColon = "\(VaultSchemeHandler.scheme):"
+            guard absolute.count > schemeColon.count,
+                  absolute.prefix(schemeColon.count).caseInsensitiveCompare(schemeColon) == .orderedSame
+            else {
+                return false
+            }
+            var rawPath = String(absolute.dropFirst(schemeColon.count))
+            if rawPath.hasPrefix("//") {
+                rawPath = String(rawPath.dropFirst(2))
+            }
+            if let cutIndex = rawPath.firstIndex(where: { $0 == "#" || $0 == "?" }) {
+                rawPath = String(rawPath[..<cutIndex])
+            }
+            let decoded = rawPath.removingPercentEncoding ?? rawPath
+            return decoded.lowercased().hasSuffix(".md")
+        }
+
+        private func isAllowedInitialLoad(_ url: URL) -> Bool {
+            if url.absoluteString == "about:blank" {
+                return true
+            }
+            guard let previewBaseURL,
+                  let stripped = urlWithoutFragment(url),
+                  stripped.isFileURL
+            else {
+                return false
+            }
+            return stripped.standardizedFileURL.path == previewBaseURL.standardizedFileURL.path
+        }
+
+        private func isSameDocumentAnchor(_ url: URL, currentURL: URL?) -> Bool {
+            guard url.fragment != nil,
+                  let strippedTarget = urlWithoutFragment(url)
+            else {
+                return false
+            }
+            if let previewBaseURL, strippedTarget.isFileURL {
+                if strippedTarget.standardizedFileURL.path == previewBaseURL.standardizedFileURL.path {
+                    return true
+                }
+            }
+            if let currentURL, let strippedCurrent = urlWithoutFragment(currentURL) {
+                if strippedTarget.isFileURL && strippedCurrent.isFileURL {
+                    return strippedTarget.standardizedFileURL.path == strippedCurrent.standardizedFileURL.path
+                }
+                return strippedTarget == strippedCurrent
+            }
+            return false
+        }
+
+        private func urlWithoutFragment(_ url: URL) -> URL? {
+            guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
+                return nil
+            }
+            components.fragment = nil
+            return components.url
+        }
+    }
+}

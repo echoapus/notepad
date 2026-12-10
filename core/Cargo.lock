@@ -1482,8 +1482,10 @@ dependencies = [
 name = "notepad-sync"
 version = "0.1.0"
 dependencies = [
+ "apple-native-keyring-store",
  "httpdate",
  "keyring",
+ "keyring-core",
  "notepad-index",
  "notepad-merge",
  "notepad-vault",
