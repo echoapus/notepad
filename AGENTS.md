@@ -41,6 +41,7 @@ context; Codex and `agy` both read `AGENTS.md` natively.
 
 ## Project Structure
 
+- `apps/ios/` — iOS 17+ App（XcodeGen），共用 `apps/macos/Notepad/` 的 `Sync/`、`Preview/VaultSchemeHandler.swift` 及 `Generated/`
 - `.claude/` — Claude Code skills, agents, rules, hooks, commands
 - `.agents/skills/` — symlink to `.claude/skills/` (Codex skill scan path)
 - `.codex/prompts/` — Codex slash-command prompts

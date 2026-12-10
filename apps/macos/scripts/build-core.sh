@@ -17,9 +17,10 @@ cleanup() {
 trap cleanup EXIT
 
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
-TARGETS=("aarch64-apple-darwin")
+export IPHONEOS_DEPLOYMENT_TARGET=17.0
+TARGETS=("aarch64-apple-darwin" "aarch64-apple-ios" "aarch64-apple-ios-sim")
 
-echo "==> 檢查 Rust macOS 目標工具鏈..."
+echo "==> 檢查 Rust Apple 平台目標工具鏈..."
 INSTALLED_TARGETS="$(rustup target list --installed)"
 for target in "${TARGETS[@]}"; do
     if ! grep -qx "$target" <<< "$INSTALLED_TARGETS"; then
@@ -32,10 +33,12 @@ echo "==> 清除先前建置產物..."
 rm -rf "$XCFRAMEWORK_OUT" "$GENERATED_DIR"
 mkdir -p "$GENERATED_DIR" "$FRAMEWORKS_DIR"
 
-echo "==> 編譯 notepad-ffi (aarch64-apple-darwin, release)..."
 (
     cd "$CORE_DIR"
-    cargo build -p notepad-ffi --release --target aarch64-apple-darwin
+    for target in "${TARGETS[@]}"; do
+        echo "==> 編譯 notepad-ffi ($target, release)..."
+        cargo build -p notepad-ffi --release --target "$target"
+    done
 )
 
 ARM64_LIB="$CORE_DIR/target/aarch64-apple-darwin/release/libnotepad_ffi.a"
@@ -81,9 +84,12 @@ fi
 mv "$MODULEMAP_SRC" "$HEADERS_DIR/module.modulemap"
 
 echo "==> 建立 $XCFRAMEWORK_OUT..."
+LIBRARY_ARGS=()
+for target in "${TARGETS[@]}"; do
+    LIBRARY_ARGS+=(-library "$CORE_DIR/target/$target/release/libnotepad_ffi.a" -headers "$HEADERS_DIR")
+done
 xcodebuild -create-xcframework \
-    -library "$ARM64_LIB" \
-    -headers "$HEADERS_DIR" \
+    "${LIBRARY_ARGS[@]}" \
     -output "$XCFRAMEWORK_OUT"
 
 echo "==> 完成！"
