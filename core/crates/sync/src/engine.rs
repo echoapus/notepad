@@ -30,9 +30,48 @@ pub struct SyncReport {
     pub conflicts: Vec<PathBuf>,
 }
 
+/// What to do when a sync reaches the mass-deletion threshold.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Deletions {
+    /// Return `Error::MassDeletion` when the threshold is reached.
+    #[default]
+    Ask,
+    /// Propagate the deletions without confirmation.
+    Allow,
+    /// Propagate or restore only the confirmed set of deletions.
+    Confirmed { fingerprint: u64, restore: bool },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeletionLimit {
+    /// Minimum percentage of synchronized files, clamped to 1–100.
+    pub percent: u32,
+    /// Minimum number of files, clamped to at least one.
+    pub min_files: usize,
+}
+
+impl Default for DeletionLimit {
+    fn default() -> Self {
+        Self {
+            percent: 30,
+            min_files: 1,
+        }
+    }
+}
+
 /// Synchronize a vault against its configured remote. Completed files are checkpointed
 /// individually. A later call resumes an interrupted merge or conflict copy.
 pub fn sync(vault: &Vault, remote: &dyn RemoteStorage) -> Result<SyncReport> {
+    sync_with(vault, remote, Deletions::Allow, DeletionLimit::default())
+}
+
+/// Like [`sync`], but checks for mass deletions first.
+pub fn sync_with(
+    vault: &Vault,
+    remote: &dyn RemoteStorage,
+    deletions: Deletions,
+    limit: DeletionLimit,
+) -> Result<SyncReport> {
     if remote
         .local_root()
         .is_some_and(|root| root.starts_with(vault.root()) || vault.root().starts_with(root))
@@ -48,19 +87,23 @@ pub fn sync(vault: &Vault, remote: &dyn RemoteStorage) -> Result<SyncReport> {
     }
 
     let base = state_path(vault, "base")?;
-    fs::create_dir_all(&base)?;
-    let identity_path = state_path(vault, "sync-remote")?;
-    if let Some(previous) = read_file(&identity_path)? {
-        if remote.identity().as_deref().map(str::as_bytes) != Some(previous.as_slice()) {
-            return Err(Error::Invalid(
-                "sync state belongs to a different remote".into(),
-            ));
-        }
-    } else if let Some(identity) = remote.identity() {
-        vault_fs::atomic_write(&identity_path, identity.as_bytes())?;
-    }
-
     let cache_path = state_path(vault, "sync-etags")?;
+    let journal = state_path(vault, "sync-pending")?;
+    if let Some(identity) = remote.identity() {
+        let identity_path = state_path(vault, "sync-remote")?;
+        if read_file(&identity_path)?.as_deref() != Some(identity.as_bytes()) {
+            // Without a base, reconciliation infers no deletions and preserves differing overlaps.
+            match fs::remove_dir_all(&base) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                result => result?,
+            }
+            vault_fs::remove_file(&cache_path)?;
+            vault_fs::remove_file(&journal)?;
+            vault_fs::atomic_write(&identity_path, identity.as_bytes())?;
+        }
+    }
+    fs::create_dir_all(&base)?;
+
     let cached = read_file(&cache_path)?
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
@@ -68,10 +111,12 @@ pub fn sync(vault: &Vault, remote: &dyn RemoteStorage) -> Result<SyncReport> {
         vault,
         remote,
         base,
-        journal: state_path(vault, "sync-pending")?,
+        journal,
         index: Index::open(vault)?,
         report: SyncReport::default(),
         cached,
+        deletions,
+        limit,
     };
     let result = (|| {
         if let Some(mut pending) = Pending::load(&engine.journal)? {
@@ -138,6 +183,8 @@ struct Engine<'a> {
     index: Index,
     report: SyncReport,
     cached: BTreeMap<String, CachedVersion>,
+    deletions: Deletions,
+    limit: DeletionLimit,
 }
 
 #[derive(Clone, Copy)]
@@ -153,7 +200,10 @@ impl Engine<'_> {
             Listing::disk(self.vault.root())?
         };
         let remote = Listing::remote(self.remote)?;
-        let base = Listing::disk(&self.base)?;
+        let mut base = Listing::disk(&self.base)?;
+        if self.check_deletions(&local, &remote, &base)? {
+            base = Listing::disk(&self.base)?;
+        }
 
         let files: BTreeSet<_> = local
             .files
@@ -235,6 +285,85 @@ impl Engine<'_> {
             self.remove_empty_dirs(&base)?;
         }
         Ok(())
+    }
+
+    /// Require confirmation at the configured threshold when the deletion set is unconfirmed.
+    /// Returns true when base files were removed so the caller must reread the base.
+    fn check_deletions(&self, local: &Listing, remote: &Listing, base: &Listing) -> Result<bool> {
+        if self.deletions == Deletions::Allow {
+            return Ok(false);
+        }
+        // Trash payloads leave on purge, and notes moved to the trash are moves, not deletions.
+        let moves = find_moves(local, remote, base);
+        let mut total = 0;
+        let mut deleted = Vec::new();
+        let mut local_missing = 0;
+        let mut remote_missing = 0;
+        let mut fingerprint = 0xcbf29ce484222325u64;
+        for path in base.files.iter().map(String::as_str) {
+            if first_component(path).eq_ignore_ascii_case(".trash") {
+                continue;
+            }
+            total += 1;
+            if moves.contains_key(path) {
+                continue;
+            }
+            let side = match (!local.files.contains(path), !remote.files.contains(path)) {
+                (true, false) => {
+                    local_missing += 1;
+                    1
+                }
+                (false, true) => {
+                    remote_missing += 1;
+                    2
+                }
+                (true, true) => 3,
+                (false, false) => continue,
+            };
+            deleted.push(path);
+            // FNV-1a over sorted paths, using NUL (invalid in paths) to delimit entries.
+            for byte in std::iter::once(side).chain(path.bytes()).chain([0]) {
+                fingerprint = (fingerprint ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+            }
+        }
+        let percent = u128::from(self.limit.percent.clamp(1, 100));
+        let reached_limit = deleted.len() >= self.limit.min_files.max(1)
+            && deleted.len() as u128 * 100 >= total as u128 * percent;
+        match self.deletions {
+            Deletions::Allow => Ok(false),
+            Deletions::Confirmed {
+                fingerprint: confirmed,
+                restore,
+            } if confirmed == fingerprint => {
+                if !restore {
+                    return Ok(false);
+                }
+                // Without a base, reconciliation copies a one-sided file to the other side.
+                for path in deleted {
+                    vault_fs::remove_file(&checked(&self.base, path)?)?;
+                }
+                Ok(true)
+            }
+            // A stale restore must not turn into deletions, so it always asks again.
+            Deletions::Confirmed { restore: true, .. } if !deleted.is_empty() => {
+                Err(Error::MassDeletion {
+                    deleted: deleted.len(),
+                    total,
+                    local_missing,
+                    remote_missing,
+                    fingerprint,
+                })
+            }
+            // A stale allow needs no new question once the deletions fall below the threshold.
+            _ if !reached_limit => Ok(false),
+            Deletions::Ask | Deletions::Confirmed { .. } => Err(Error::MassDeletion {
+                deleted: deleted.len(),
+                total,
+                local_missing,
+                remote_missing,
+                fingerprint,
+            }),
+        }
     }
 
     fn inherit_move_bases(&self, local: &Listing, remote: &Listing, base: &Listing) -> Result<()> {
@@ -325,7 +454,7 @@ impl Engine<'_> {
         let local = read_file(&file)?.map(|bytes| normalize_bytes(path, bytes));
         let remote_bytes = remote.as_ref().map(|file| file.bytes.as_slice());
         let local_bytes = local.as_deref();
-        if local_bytes == remote_bytes && (local_bytes.is_none() || base.is_some()) {
+        if local_bytes == remote_bytes {
             return self.checkpoint(path, local_bytes);
         }
         if base.is_some() && remote_bytes == base.as_deref() {
@@ -341,8 +470,7 @@ impl Engine<'_> {
         }
 
         let (resolution, copy) = match (local_bytes, remote_bytes) {
-            // Journal initial transfers so a completed write can be distinguished
-            // from an independent creation if interrupted before checkpointing.
+            // Journal initial transfers so interrupted writes can resume safely.
             (Some(_), None) if base.is_none() => (Resolution::KeepLocal, None),
             (None, Some(_)) if base.is_none() => (Resolution::KeepRemote, None),
             (Some(local), Some(remote)) => {

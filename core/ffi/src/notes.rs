@@ -30,6 +30,7 @@ pub struct NoteSummary {
     pub path: String,
     pub created: String,
     pub modified_unix: i64,
+    pub is_kanban: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -50,6 +51,7 @@ pub struct FolderNode {
 pub enum TreeOrder {
     Title,
     Created,
+    Modified,
 }
 
 #[derive(uniffi::Record)]
@@ -99,6 +101,7 @@ impl NotepadCore {
         let order = match order {
             TreeOrder::Title => notepad_index::TreeOrder::Title,
             TreeOrder::Created => notepad_index::TreeOrder::Created,
+            TreeOrder::Modified => notepad_index::TreeOrder::Modified,
         };
         let mut tree = state.index.list_tree(order)?;
         // SQLite stores notes, so include any directories with no indexed notes.
@@ -117,10 +120,7 @@ impl NotepadCore {
     }
 
     pub fn create_note(&self, title: String, folder: String) -> Result<NoteSummary, CoreError> {
-        validate_title(&title)?;
-        let state = self.lock()?;
-        let id = state.vault.create_note(&title, folder)?;
-        state.update_note(id)
+        self.create_note_with_text(title, folder, "")
     }
 
     pub fn read_note(&self, id: String) -> Result<NoteDocument, CoreError> {
@@ -353,6 +353,18 @@ impl NotepadCore {
 }
 
 impl NotepadCore {
+    pub(crate) fn create_note_with_text(
+        &self,
+        title: String,
+        folder: String,
+        text: &str,
+    ) -> Result<NoteSummary, CoreError> {
+        validate_title(&title)?;
+        let state = self.lock()?;
+        let id = state.vault.create_note_with_text(&title, folder, text)?;
+        state.update_note(id)
+    }
+
     pub(crate) fn vault(&self) -> Result<Vault, CoreError> {
         Ok(self.lock()?.vault.clone())
     }
@@ -367,21 +379,12 @@ impl NotepadCore {
 impl State {
     // Callers hold the vault lock so other processes cannot change the snapshot during refresh.
     fn refresh_index(&mut self) -> Result<(), CoreError> {
-        let previous: BTreeMap<_, _> = self
-            .index
-            .entries()?
-            .into_iter()
-            .map(|entry| (entry.id, entry))
-            .collect();
-        self.index.refresh(&self.vault, |note| {
-            let current = Entry::from_note(note, SyncState::Modified);
-            previous
-                .get(&note.id)
-                .filter(|entry| {
-                    entry.path == current.path && entry.content_hash == current.content_hash
-                })
-                .map_or(SyncState::Modified, |entry| entry.sync_state)
-        })?;
+        self.index
+            .sync_with_vault(&self.vault, |current, previous| {
+                previous
+                    .filter(|entry| entry.content_hash == current.content_hash)
+                    .map_or(SyncState::Modified, |entry| entry.sync_state)
+            })?;
         Ok(())
     }
 
@@ -432,6 +435,7 @@ fn note_summary(note: &Note) -> NoteSummary {
         path: portable_path(&note.path),
         created: note.created.clone(),
         modified_unix: unix_seconds(note.modified),
+        is_kanban: notepad_kanban::is_board(&note.text),
     }
 }
 
@@ -443,6 +447,7 @@ fn entry_summary(entry: &Entry) -> NoteSummary {
         path: portable_path(&entry.path),
         created: entry.created.clone(),
         modified_unix: entry.modified.div_euclid(1_000),
+        is_kanban: entry.is_kanban,
     }
 }
 

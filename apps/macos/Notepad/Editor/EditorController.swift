@@ -55,6 +55,7 @@ final class EditorController: ObservableObject {
     @Published private(set) var lastSaved: Date?
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var isLoaded: Bool = false
+    @Published private(set) var loadError: String?
     @Published private(set) var isDirty: Bool = false
     @Published private(set) var isSaving: Bool = false
 
@@ -72,6 +73,12 @@ final class EditorController: ObservableObject {
     static let defaultFontSize: CGFloat = 14
     static let minFontSize: CGFloat = 10
     static let maxFontSize: CGFloat = 32
+    static let defaultLineSpacing: CGFloat = 1.0
+    static let lineSpacingChoices: [CGFloat] = [1.0, 1.3, 1.6]
+    static let defaultMaxLineWidth: Int = 80
+    static let minMaxLineWidth: Int = 60
+    static let maxMaxLineWidth: Int = 140
+    static let maxLineWidthStep: Int = 10
 
     let noteID: String
     var editorFontFamily: String = "" {
@@ -109,10 +116,59 @@ final class EditorController: ObservableObject {
         }
     }
 
+    var lineSpacing: CGFloat = defaultLineSpacing {
+        didSet {
+            let normalized = Self.normalizedLineSpacing(lineSpacing)
+            if abs(lineSpacing - normalized) >= 0.001 {
+                lineSpacing = normalized
+                return
+            }
+            guard abs(oldValue - lineSpacing) >= 0.001 else { return }
+            applyTypingAttributes()
+            applyParagraphStyleToExistingText()
+            if isLoaded, textView?.hasMarkedText() == true {
+                scheduleHighlight(delayNanoseconds: 0)
+            }
+        }
+    }
+
     var limitLineWidth: Bool = true {
         didSet {
             guard oldValue != limitLineWidth else { return }
             applyLineWidthConfigurationToTextView()
+        }
+    }
+
+    var maxLineWidth: Int = defaultMaxLineWidth {
+        didSet {
+            let clamped = Self.clampedMaxLineWidth(maxLineWidth)
+            if maxLineWidth != clamped {
+                maxLineWidth = clamped
+                return
+            }
+            guard oldValue != maxLineWidth else { return }
+            applyLineWidthConfigurationToTextView()
+        }
+    }
+
+    var smartQuotes: Bool = false {
+        didSet {
+            guard oldValue != smartQuotes else { return }
+            applyTextInputOptionsToTextView()
+        }
+    }
+
+    var smartDashes: Bool = false {
+        didSet {
+            guard oldValue != smartDashes else { return }
+            applyTextInputOptionsToTextView()
+        }
+    }
+
+    var spellCheck: Bool = false {
+        didSet {
+            guard oldValue != spellCheck else { return }
+            applyTextInputOptionsToTextView()
         }
     }
 
@@ -158,6 +214,22 @@ final class EditorController: ObservableObject {
     private var isApplyingLoadedText: Bool = false
     private var isSyncingSelectionFromTextView: Bool = false
     private var pendingHighlightResult: (text: String, result: HighlightResult)?
+    /// 最近一次上色結果；切回分頁時直接套用，不必等核心重新上色
+    private var lastHighlight: (text: String, themeID: String, result: HighlightResult)?
+    /// 目前文字檢視上已套用的上色狀態；下次只重設有變動的範圍，避免大檔每次打字都整篇重排
+    private var appliedHighlight: AppliedHighlight?
+    /// 自上次套用上色後，文字實際被改動的範圍（目前座標）與長度變化
+    private var editedSinceHighlight: (range: NSRange, delta: Int)?
+    private var storageEditToken: NotificationToken?
+    private var cachedBoard: (text: String, board: KanbanBoard?)?
+
+    private struct AppliedHighlight {
+        let textView: ObjectIdentifier
+        let length: Int
+        let spans: [StyledSpan]
+        let styleKey: String
+    }
+    private let registeredUndoManagers = NSHashTable<UndoManager>.weakObjects()
 
     private var resignActiveToken: NotificationToken?
 
@@ -181,7 +253,12 @@ final class EditorController: ObservableObject {
         themeID: String,
         editorFontFamily: String? = nil,
         baseFontSize: CGFloat? = nil,
+        lineSpacing: CGFloat? = nil,
         limitLineWidth: Bool? = nil,
+        maxLineWidth: Int? = nil,
+        smartQuotes: Bool? = nil,
+        smartDashes: Bool? = nil,
+        spellCheck: Bool? = nil,
         onError: ((Error) -> Void)? = nil,
         onSaved: ((NoteSummary) -> Void)? = nil
     ) {
@@ -200,11 +277,34 @@ final class EditorController: ObservableObject {
             resolvedFontSize = Self.defaultFontSize
         }
         self.baseFontSize = resolvedFontSize
+        if let lineSpacing {
+            self.lineSpacing = Self.normalizedLineSpacing(lineSpacing)
+        } else if let stored = UserDefaults.standard.object(forKey: "editorLineSpacing") as? NSNumber {
+            self.lineSpacing = Self.normalizedLineSpacing(CGFloat(stored.doubleValue))
+        } else {
+            self.lineSpacing = Self.defaultLineSpacing
+        }
         if let limitLineWidth {
             self.limitLineWidth = limitLineWidth
         } else {
             self.limitLineWidth = (UserDefaults.standard.object(forKey: "limitLineWidth") as? Bool) ?? true
         }
+        if let maxLineWidth {
+            self.maxLineWidth = Self.clampedMaxLineWidth(maxLineWidth)
+        } else if let stored = UserDefaults.standard.object(forKey: "editorMaxLineWidth") as? NSNumber {
+            self.maxLineWidth = Self.clampedMaxLineWidth(stored.intValue)
+        } else {
+            self.maxLineWidth = Self.defaultMaxLineWidth
+        }
+        self.smartQuotes = smartQuotes
+            ?? (UserDefaults.standard.object(forKey: "editorSmartQuotes") as? Bool)
+            ?? false
+        self.smartDashes = smartDashes
+            ?? (UserDefaults.standard.object(forKey: "editorSmartDashes") as? Bool)
+            ?? false
+        self.spellCheck = spellCheck
+            ?? (UserDefaults.standard.object(forKey: "editorSpellCheck") as? Bool)
+            ?? false
         self.onError = onError
         self.onSaved = onSaved
 
@@ -222,6 +322,21 @@ final class EditorController: ObservableObject {
 
     private static func clampedFontSize(_ value: CGFloat) -> CGFloat {
         min(max(value, minFontSize), maxFontSize)
+    }
+
+    private static func normalizedLineSpacing(_ value: CGFloat) -> CGFloat {
+        guard value.isFinite, value > 0 else { return defaultLineSpacing }
+        for choice in lineSpacingChoices where abs(value - choice) < 0.05 {
+            return choice
+        }
+        return defaultLineSpacing
+    }
+
+    private static func clampedMaxLineWidth(_ value: Int) -> Int {
+        let clamped = min(max(value, minMaxLineWidth), maxMaxLineWidth)
+        let offset = clamped - minMaxLineWidth
+        let stepped = ((offset + maxLineWidthStep / 2) / maxLineWidthStep) * maxLineWidthStep
+        return min(max(minMaxLineWidth + stepped, minMaxLineWidth), maxMaxLineWidth)
     }
 
     // MARK: - View Attachment
@@ -242,6 +357,23 @@ final class EditorController: ObservableObject {
         textView.onImportImageData = { [weak self] pngData, dropOffset in
             self?.insertImage(pngData: pngData, ext: "png", at: dropOffset)
         }
+        if let storage = textView.textStorage {
+            let token = NotificationCenter.default.addObserver(
+                forName: NSTextStorage.didProcessEditingNotification,
+                object: storage,
+                queue: nil
+            ) { [weak self] notification in
+                guard let storage = notification.object as? NSTextStorage,
+                      storage.editedMask.contains(.editedCharacters)
+                else { return }
+                let edited = storage.editedRange
+                let delta = storage.changeInLength
+                MainActor.assumeIsolated {
+                    self?.recordStorageEdit(edited, delta: delta)
+                }
+            }
+            storageEditToken = NotificationToken(token: token)
+        }
         if savedScrollPosition == 0 && initialScrollPosition > 0 {
             savedScrollPosition = initialScrollPosition
         }
@@ -249,6 +381,7 @@ final class EditorController: ObservableObject {
         applyPaletteToViews()
         applyTypingAttributes()
         applyLineWidthConfigurationToTextView()
+        applyTextInputOptionsToTextView()
 
         if isLoaded {
             applyLoadedTextToTextView(resetUndo: true)
@@ -271,6 +404,9 @@ final class EditorController: ObservableObject {
         textView?.onSelectCodeBoxLanguage = nil
         textView?.onImportImageFiles = nil
         textView?.onImportImageData = nil
+        storageEditToken = nil
+        appliedHighlight = nil
+        editedSinceHighlight = nil
         textView = nil
         scrollView = nil
         Task { @MainActor in
@@ -283,6 +419,7 @@ final class EditorController: ObservableObject {
 
     func loadIfNeeded() {
         guard !isLoaded, loadTask == nil else { return }
+        loadError = nil
         isLoading = true
         textView?.isEditable = false
 
@@ -299,6 +436,7 @@ final class EditorController: ObservableObject {
                 self.loadTask = nil
                 self.text = doc.text
                 self.saveState.queue.sync { self.saveState.diskText = doc.text }
+                self.loadError = nil
                 self.isLoaded = true
                 self.isLoading = false
                 self.editVersion = 0
@@ -309,6 +447,7 @@ final class EditorController: ObservableObject {
                     self.lastSaved = Date(timeIntervalSince1970: TimeInterval(doc.summary.modifiedUnix))
                 }
 
+                self.clearBoardUndoActions()
                 self.applyLoadedTextToTextView(resetUndo: true)
                 self.restoreSelectionAndScroll()
                 self.scheduleHighlight(delayNanoseconds: 0)
@@ -317,7 +456,7 @@ final class EditorController: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 self.loadTask = nil
                 self.isLoading = false
-                self.onError?(error)
+                self.loadError = Self.formatLoadError(error)
             }
         }
     }
@@ -348,6 +487,7 @@ final class EditorController: ObservableObject {
             if doc.summary.modifiedUnix > 0 {
                 self.lastSaved = Date(timeIntervalSince1970: TimeInterval(doc.summary.modifiedUnix))
             }
+            self.clearBoardUndoActions()
             self.applyLoadedTextToTextView(resetUndo: true)
 
             let newLength = (doc.text as NSString).length
@@ -357,6 +497,34 @@ final class EditorController: ObservableObject {
             self.scheduleHighlight(delayNanoseconds: 0)
             self.scheduleFormatState(delayNanoseconds: 0)
         }
+    }
+
+    /// 清除看板等非 `NSTextView` 路徑註冊於視窗 `UndoManager` 的復原動作
+    func clearBoardUndoActions() {
+        for manager in registeredUndoManagers.allObjects {
+            manager.removeAllActions(withTarget: self)
+        }
+        registeredUndoManagers.removeAllObjects()
+    }
+
+    private static func formatLoadError(_ error: Error) -> String {
+        if let coreError = error as? CoreError {
+            switch coreError {
+            case .NotFound(let message):
+                return "找不到筆記：\(message)"
+            case .InvalidInput(let message):
+                return "無法讀取筆記：\(message)"
+            case .Io(let message):
+                return "檔案讀取錯誤：\(message)"
+            case .Unsupported(let message):
+                return "目前平台不支援：\(message)"
+            case .Sync(let message), .Auth(let message):
+                return message
+            default:
+                return error.localizedDescription
+            }
+        }
+        return error.localizedDescription
     }
 
     // MARK: - Theme
@@ -378,34 +546,93 @@ final class EditorController: ObservableObject {
 
     // MARK: - Public Editing Hook (S2b / S2c)
 
-    /// 套用來自核心 `applyFormat` 等工具的最小範圍文字修改（保留 AppKit 復原堆疊並更新選取範圍）
-    func apply(_ edit: TextEdit) {
-        guard isLoaded, let textView else { return }
-        let currentLength = (textView.string as NSString).length
+    /// 套用來自核心 `applyFormat` 或看板操作等工具的文字修改（保留復原堆疊、排程字數統計與自動儲存）
+    func apply(_ edit: TextEdit, undoManager: UndoManager? = nil, actionName: String? = nil) {
+        guard isLoaded else { return }
+
+        if let textView {
+            let currentLength = (textView.string as NSString).length
+            let start = min(Int(edit.start), currentLength)
+            let end = max(start, min(Int(edit.end), currentLength))
+            let replaceRange = NSRange(location: start, length: end - start)
+
+            if replaceRange.length > 0 || !edit.newText.isEmpty {
+                guard textView.shouldChangeText(in: replaceRange, replacementString: edit.newText) else {
+                    return
+                }
+                textView.replaceCharacters(in: replaceRange, with: edit.newText)
+                textView.didChangeText()
+            }
+
+            let newLength = (textView.string as NSString).length
+            let selStart = min(Int(edit.selStart), newLength)
+            let selEnd = max(selStart, min(Int(edit.selEnd), newLength))
+            let newSelection = NSRange(location: selStart, length: selEnd - selStart)
+
+            textView.setSelectedRange(newSelection)
+            textView.scrollRangeToVisible(newSelection)
+            if let window = textView.window, window.firstResponder !== textView {
+                window.makeFirstResponder(textView)
+            }
+            syncSelectionFromTextView(newSelection)
+            scheduleFormatState(delayNanoseconds: 0)
+            return
+        }
+
+        let previousText = text
+        let nsText = previousText as NSString
+        let currentLength = nsText.length
         let start = min(Int(edit.start), currentLength)
         let end = max(start, min(Int(edit.end), currentLength))
         let replaceRange = NSRange(location: start, length: end - start)
+        let updatedText = nsText.replacingCharacters(in: replaceRange, with: edit.newText)
+        guard updatedText != previousText else { return }
 
-        if replaceRange.length > 0 || !edit.newText.isEmpty {
-            guard textView.shouldChangeText(in: replaceRange, replacementString: edit.newText) else {
-                return
+        if let undoManager {
+            registeredUndoManagers.add(undoManager)
+            let updatedUTF16Length = UInt32(clamping: (updatedText as NSString).length)
+            let undoEdit = TextEdit(
+                start: 0,
+                end: updatedUTF16Length,
+                newText: previousText,
+                selStart: 0,
+                selEnd: 0
+            )
+            undoManager.registerUndo(withTarget: self) { target in
+                MainActor.assumeIsolated {
+                    target.apply(undoEdit, undoManager: undoManager, actionName: actionName)
+                }
             }
-            textView.replaceCharacters(in: replaceRange, with: edit.newText)
-            textView.didChangeText()
+            if let actionName, !undoManager.isUndoing && !undoManager.isRedoing {
+                undoManager.setActionName(actionName)
+            }
         }
 
-        let newLength = (textView.string as NSString).length
+        text = updatedText
+        editVersion &+= 1
+        isDirty = true
+
+        let newLength = (updatedText as NSString).length
         let selStart = min(Int(edit.selStart), newLength)
         let selEnd = max(selStart, min(Int(edit.selEnd), newLength))
-        let newSelection = NSRange(location: selStart, length: selEnd - selStart)
+        syncSelectionFromTextView(NSRange(location: selStart, length: selEnd - selStart))
 
-        textView.setSelectedRange(newSelection)
-        textView.scrollRangeToVisible(newSelection)
-        if let window = textView.window, window.firstResponder !== textView {
-            window.makeFirstResponder(textView)
-        }
-        syncSelectionFromTextView(newSelection)
-        scheduleFormatState(delayNanoseconds: 0)
+        scheduleHighlight(delayNanoseconds: Self.highlightDebounceNanoseconds)
+        scheduleDebouncedSave()
+    }
+
+    /// 以完整新內容取代文件（例如看板操作回傳整篇文字時），經由 `apply(_:)` 保留復原、dirty 狀態與自動儲存
+    func replaceFullText(_ newText: String, undoManager: UndoManager? = nil, actionName: String? = nil) {
+        guard isLoaded, newText != text else { return }
+        let currentLength = UInt32(clamping: (text as NSString).length)
+        let edit = TextEdit(
+            start: 0,
+            end: currentLength,
+            newText: newText,
+            selStart: 0,
+            selEnd: 0
+        )
+        apply(edit, undoManager: undoManager, actionName: actionName)
     }
 
     /// 執行格式工具列或快捷鍵指令並套用最小範圍替換
@@ -686,8 +913,10 @@ final class EditorController: ObservableObject {
         formatStateTask?.cancel()
         formatStateTask = nil
         isLoaded = false
+        loadError = nil
         isDirty = false
         inFlightSaveVersion = nil
+        clearBoardUndoActions()
     }
 
     // MARK: - Highlighting & Word Stats
@@ -716,6 +945,7 @@ final class EditorController: ObservableObject {
             }.value
 
             guard let self, !Task.isCancelled, generation == self.highlightGeneration else { return }
+            self.lastHighlight = (targetText, targetThemeID, result)
             self.documentStats = stats
             if !self.hasSelection {
                 self.displayedWordStats = stats
@@ -834,23 +1064,39 @@ final class EditorController: ObservableObject {
         let totalLength = textStorage.length
         let baseFont = resolvedFont(size: baseFontSize, monospace: false, bold: false, italic: false)
         let baseForeground = NSColor(hex: palette.foreground) ?? .textColor
+        let baseParagraphStyle = makeBaseParagraphStyle()
         let baseAttributes: [NSAttributedString.Key: Any] = [
             .font: baseFont,
             .foregroundColor: baseForeground,
-            .paragraphStyle: makeBaseParagraphStyle(),
+            .paragraphStyle: baseParagraphStyle,
         ]
 
-        if totalLength > 0 {
-            let fullRange = NSRange(location: 0, length: totalLength)
+        let styleKey = "\(editorFontFamily)|\(baseFontSize)|\(lineSpacing)|\(palette.foreground)"
+        let region = highlightDirtyRange(
+            textView: textView,
+            spans: result.spans,
+            styleKey: styleKey,
+            totalLength: totalLength
+        )
+        editedSinceHighlight = nil
+        appliedHighlight = AppliedHighlight(
+            textView: ObjectIdentifier(textView),
+            length: totalLength,
+            spans: result.spans,
+            styleKey: styleKey
+        )
+
+        if region.length > 0 {
+            let regionEnd = NSMaxRange(region)
             let codeBoxBounds = Set(result.codeBoxes.map { RangeKey(start: $0.start, end: $0.end) })
 
             textStorage.beginEditing()
-            textStorage.setAttributes(baseAttributes, range: fullRange)
+            textStorage.setAttributes(baseAttributes, range: region)
 
             for span in result.spans {
-                let start = Int(span.start)
-                let end = min(Int(span.end), totalLength)
-                guard start >= 0, end > start else { continue }
+                let start = max(Int(span.start), region.location)
+                let end = min(Int(span.end), regionEnd)
+                guard end > start else { continue }
                 let range = NSRange(location: start, length: end - start)
 
                 var attrs: [NSAttributedString.Key: Any] = [:]
@@ -905,8 +1151,88 @@ final class EditorController: ObservableObject {
             textStorage.endEditing()
         }
 
+        textView.defaultParagraphStyle = baseParagraphStyle
         textView.typingAttributes = baseAttributes
         textView.updateCodeBoxes(result.codeBoxes, isUpToDate: true)
+    }
+
+    /// 把一次文字改動併入「上次上色後被改動的範圍」
+    private func recordStorageEdit(_ edited: NSRange, delta: Int) {
+        guard let previous = editedSinceHighlight else {
+            editedSinceHighlight = (edited, delta)
+            return
+        }
+        let editedEnd = NSMaxRange(edited)
+        let preEditEnd = editedEnd - delta
+        func map(_ position: Int) -> Int {
+            if position <= edited.location { return position }
+            return position >= preEditEnd ? position + delta : editedEnd
+        }
+        let low = min(map(previous.range.location), edited.location)
+        let high = max(map(NSMaxRange(previous.range)), editedEnd)
+        editedSinceHighlight = (NSRange(location: low, length: high - low), previous.delta + delta)
+    }
+
+    /// 回傳需要重設屬性的範圍：被改動的文字，加上上色結果有變的區段；沒有可比對的狀態時回傳整篇
+    private func highlightDirtyRange(
+        textView: NSTextView,
+        spans: [StyledSpan],
+        styleKey: String,
+        totalLength: Int
+    ) -> NSRange {
+        let full = NSRange(location: 0, length: totalLength)
+        guard let old = appliedHighlight,
+              old.textView == ObjectIdentifier(textView),
+              old.styleKey == styleKey
+        else {
+            return full
+        }
+
+        var low = Int.max
+        var high = Int.min
+        func include(_ start: Int, _ end: Int) {
+            low = min(low, start)
+            high = max(high, end)
+        }
+
+        // 沒有改動時視為在開頭有一段空的改動，舊區段座標不變
+        let edit = editedSinceHighlight ?? (NSRange(location: 0, length: 0), 0)
+        guard totalLength - old.length == edit.delta else { return full }
+        let prefix = edit.range.location
+        let newEditEnd = NSMaxRange(edit.range)
+        let oldEditEnd = newEditEnd - edit.delta
+        if editedSinceHighlight != nil {
+            include(prefix, newEditEnd)
+        }
+
+        // 舊區段換算成新座標；跨越改動範圍的區段一律重設
+        var mappedOld = Set<StyledSpan>()
+        for span in old.spans {
+            let start = Int(span.start)
+            let end = Int(span.end)
+            if end <= prefix {
+                mappedOld.insert(span)
+            } else if start >= oldEditEnd {
+                var shifted = span
+                shifted.start = UInt32(start + edit.delta)
+                shifted.end = UInt32(end + edit.delta)
+                mappedOld.insert(shifted)
+            } else {
+                include(min(start, prefix), end >= oldEditEnd ? end + edit.delta : newEditEnd)
+            }
+        }
+        let newSpans = Set(spans)
+        for span in spans where !mappedOld.contains(span) {
+            include(Int(span.start), Int(span.end))
+        }
+        for span in mappedOld where !newSpans.contains(span) {
+            include(Int(span.start), Int(span.end))
+        }
+
+        guard high > low else { return NSRange(location: 0, length: 0) }
+        low = max(0, low)
+        high = min(totalLength, high)
+        return NSRange(location: low, length: max(0, high - low))
     }
 
     private struct RangeKey: Hashable {
@@ -1001,6 +1327,7 @@ final class EditorController: ObservableObject {
     private func makeBaseParagraphStyle() -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 3
+        style.lineHeightMultiple = lineSpacing
         return style
     }
 
@@ -1016,7 +1343,24 @@ final class EditorController: ObservableObject {
         if resetUndo {
             textView.undoManager?.removeAllActions()
         }
+        appliedHighlight = nil
+        editedSinceHighlight = nil
         applyTypingAttributes()
+        if let cached = lastHighlight, cached.text == text, cached.themeID == themeID {
+            applyHighlightResult(cached.result, expectedText: text)
+        } else {
+            applyParagraphStyleToExistingText()
+        }
+    }
+
+    /// 目前文字解析成的看板；同一份文字只解析一次（SwiftUI 每次重繪都會讀取）
+    var kanbanBoard: KanbanBoard? {
+        if let cachedBoard, cachedBoard.text == text {
+            return cachedBoard.board
+        }
+        let board = kanbanParse(text: text)
+        cachedBoard = (text, board)
+        return board
     }
 
     private func applyPaletteToViews() {
@@ -1028,6 +1372,8 @@ final class EditorController: ObservableObject {
         scrollView?.backgroundColor = background
 
         if let textView {
+            // 設定 textColor 會覆寫整篇的前景色，下次上色必須整篇重設
+            appliedHighlight = nil
             textView.editorBackgroundColor = background
             textView.badgeForegroundColor = foreground
             textView.textColor = foreground
@@ -1041,17 +1387,45 @@ final class EditorController: ObservableObject {
         guard let textView else { return }
         let baseFont = resolvedFont(size: baseFontSize, monospace: false, bold: false, italic: false)
         let foreground = NSColor(hex: palette.foreground) ?? .textColor
+        let paragraphStyle = makeBaseParagraphStyle()
+        textView.defaultParagraphStyle = paragraphStyle
         textView.typingAttributes = [
             .font: baseFont,
             .foregroundColor: foreground,
-            .paragraphStyle: makeBaseParagraphStyle(),
+            .paragraphStyle: paragraphStyle,
         ]
+    }
+
+    private func applyParagraphStyleToExistingText() {
+        guard let textView, let textStorage = textView.textStorage else { return }
+        let style = makeBaseParagraphStyle()
+        textView.defaultParagraphStyle = style
+        if !textView.hasMarkedText(), textStorage.length > 0 {
+            let fullRange = NSRange(location: 0, length: textStorage.length)
+            textStorage.beginEditing()
+            textStorage.addAttribute(.paragraphStyle, value: style, range: fullRange)
+            textStorage.endEditing()
+        }
+        if !codeBoxes.isEmpty {
+            textView.updateCodeBoxes(codeBoxes, isUpToDate: textView.isCodeBoxesUpToDate)
+        }
     }
 
     private func applyLineWidthConfigurationToTextView() {
         guard let textView else { return }
         let baseFont = resolvedFont(size: baseFontSize, monospace: false, bold: false, italic: false)
-        textView.updateLineWidthConfiguration(limitLineWidth: limitLineWidth, referenceFont: baseFont)
+        textView.updateLineWidthConfiguration(
+            limitLineWidth: limitLineWidth,
+            maxLineWidthChars: maxLineWidth,
+            referenceFont: baseFont
+        )
+    }
+
+    private func applyTextInputOptionsToTextView() {
+        guard let textView else { return }
+        textView.isAutomaticQuoteSubstitutionEnabled = smartQuotes
+        textView.isAutomaticDashSubstitutionEnabled = smartDashes
+        textView.isContinuousSpellCheckingEnabled = spellCheck
     }
 
     private func syncSelectionFromTextView(_ rawRange: NSRange) {

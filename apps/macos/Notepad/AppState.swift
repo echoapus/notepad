@@ -5,12 +5,20 @@ import SwiftUI
 enum TabMode: String, Codable, Equatable, Sendable {
     case edit
     case preview
+    case board
 }
 
-/// 拖曳傳遞的純文字負載格式，避免筆記與分頁拖曳互相干擾
+/// 拖曳傳遞的純文字負載格式，避免筆記、分頁與看板卡片拖曳互相干擾
 enum DragPayload {
+    struct CardLocation: Equatable, Sendable {
+        let noteID: String
+        let column: Int
+        let index: Int
+    }
+
     private static let notePrefix = "notepad-note:"
     private static let tabPrefix = "notepad-tab:"
+    private static let cardPrefix = "notepad-card:"
 
     static func note(_ id: String) -> String {
         "\(notePrefix)\(id)"
@@ -18,6 +26,10 @@ enum DragPayload {
 
     static func tab(_ id: String) -> String {
         "\(tabPrefix)\(id)"
+    }
+
+    static func card(noteID: String, column: Int, index: Int) -> String {
+        "\(cardPrefix)\(noteID):\(column):\(index)"
     }
 
     static func parseNoteID(from payload: String) -> String? {
@@ -30,6 +42,22 @@ enum DragPayload {
         guard payload.hasPrefix(tabPrefix) else { return nil }
         let id = String(payload.dropFirst(tabPrefix.count))
         return id.isEmpty ? nil : id
+    }
+
+    static func parseCardLocation(from payload: String) -> CardLocation? {
+        guard payload.hasPrefix(cardPrefix) else { return nil }
+        let body = payload.dropFirst(cardPrefix.count)
+        let parts = body.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 3,
+              !parts[0].isEmpty,
+              let column = Int(parts[1]),
+              let index = Int(parts[2]),
+              column >= 0,
+              index >= 0
+        else {
+            return nil
+        }
+        return CardLocation(noteID: String(parts[0]), column: column, index: index)
     }
 }
 
@@ -95,6 +123,12 @@ final class AppState: ObservableObject {
     static let defaultEditorFontSize: Double = 14
     static let minEditorFontSize: Double = 10
     static let maxEditorFontSize: Double = 32
+    static let defaultEditorLineSpacing: Double = 1.0
+    static let editorLineSpacingChoices: [Double] = [1.0, 1.3, 1.6]
+    static let defaultEditorMaxLineWidth: Int = 80
+    static let minEditorMaxLineWidth: Int = 60
+    static let maxEditorMaxLineWidth: Int = 140
+    static let editorMaxLineWidthStep: Int = 10
 
     @Published var themeFamily: String = "default" {
         didSet {
@@ -148,6 +182,22 @@ final class AppState: ObservableObject {
             }
         }
     }
+    @Published var editorMaxLineWidth: Int = defaultEditorMaxLineWidth {
+        didSet {
+            let clamped = Self.clampedEditorMaxLineWidth(editorMaxLineWidth)
+            if editorMaxLineWidth != clamped {
+                editorMaxLineWidth = clamped
+                return
+            }
+            let stored = (UserDefaults.standard.object(forKey: DefaultsKey.editorMaxLineWidth) as? NSNumber)?.intValue
+            if stored != clamped {
+                UserDefaults.standard.set(clamped, forKey: DefaultsKey.editorMaxLineWidth)
+            }
+            for controller in editorControllers.values {
+                controller.maxLineWidth = clamped
+            }
+        }
+    }
     @Published var editorFontSize: Double = defaultEditorFontSize {
         didSet {
             let clamped = Self.clampedEditorFontSize(editorFontSize)
@@ -164,8 +214,92 @@ final class AppState: ObservableObject {
             }
         }
     }
+    @Published var editorLineSpacing: Double = defaultEditorLineSpacing {
+        didSet {
+            let normalized = Self.normalizedEditorLineSpacing(editorLineSpacing)
+            if abs(editorLineSpacing - normalized) >= 0.001 {
+                editorLineSpacing = normalized
+                return
+            }
+            let stored = (UserDefaults.standard.object(forKey: DefaultsKey.editorLineSpacing) as? NSNumber)?.doubleValue
+            if stored == nil || abs((stored ?? 0) - normalized) >= 0.001 {
+                UserDefaults.standard.set(normalized, forKey: DefaultsKey.editorLineSpacing)
+            }
+            for controller in editorControllers.values {
+                controller.lineSpacing = CGFloat(normalized)
+            }
+        }
+    }
+    @Published var defaultOpenMode: String = TabMode.edit.rawValue {
+        didSet {
+            let normalized = Self.normalizedDefaultOpenMode(defaultOpenMode)
+            if defaultOpenMode != normalized {
+                defaultOpenMode = normalized
+                return
+            }
+            if UserDefaults.standard.string(forKey: DefaultsKey.defaultOpenMode) != normalized {
+                UserDefaults.standard.set(normalized, forKey: DefaultsKey.defaultOpenMode)
+            }
+        }
+    }
+    @Published var defaultNoteFolder: String = "" {
+        didSet {
+            if (UserDefaults.standard.string(forKey: DefaultsKey.defaultNoteFolder) ?? "") != defaultNoteFolder {
+                UserDefaults.standard.set(defaultNoteFolder, forKey: DefaultsKey.defaultNoteFolder)
+            }
+        }
+    }
+    @Published var kanbanAutoDone: Bool = true {
+        didSet {
+            let stored = UserDefaults.standard.object(forKey: DefaultsKey.kanbanAutoDone) as? Bool
+            if stored != kanbanAutoDone {
+                UserDefaults.standard.set(kanbanAutoDone, forKey: DefaultsKey.kanbanAutoDone)
+            }
+        }
+    }
+    @Published var kanbanDefaultColumns: String = "" {
+        didSet {
+            if (UserDefaults.standard.string(forKey: DefaultsKey.kanbanDefaultColumns) ?? "") != kanbanDefaultColumns {
+                UserDefaults.standard.set(kanbanDefaultColumns, forKey: DefaultsKey.kanbanDefaultColumns)
+            }
+        }
+    }
+    @Published var editorSmartQuotes: Bool = false {
+        didSet {
+            let stored = UserDefaults.standard.object(forKey: DefaultsKey.editorSmartQuotes) as? Bool
+            if stored != editorSmartQuotes {
+                UserDefaults.standard.set(editorSmartQuotes, forKey: DefaultsKey.editorSmartQuotes)
+            }
+            for controller in editorControllers.values {
+                controller.smartQuotes = editorSmartQuotes
+            }
+        }
+    }
+    @Published var editorSmartDashes: Bool = false {
+        didSet {
+            let stored = UserDefaults.standard.object(forKey: DefaultsKey.editorSmartDashes) as? Bool
+            if stored != editorSmartDashes {
+                UserDefaults.standard.set(editorSmartDashes, forKey: DefaultsKey.editorSmartDashes)
+            }
+            for controller in editorControllers.values {
+                controller.smartDashes = editorSmartDashes
+            }
+        }
+    }
+    @Published var editorSpellCheck: Bool = false {
+        didSet {
+            let stored = UserDefaults.standard.object(forKey: DefaultsKey.editorSpellCheck) as? Bool
+            if stored != editorSpellCheck {
+                UserDefaults.standard.set(editorSpellCheck, forKey: DefaultsKey.editorSpellCheck)
+            }
+            for controller in editorControllers.values {
+                controller.spellCheck = editorSpellCheck
+            }
+        }
+    }
     @Published private(set) var isDarkAppearance: Bool = false
     @Published private(set) var themeID: String = "default-light"
+    @Published private var kanbanOverrides: [String: Bool] = [:]
 
     var preferredColorScheme: ColorScheme? {
         switch appearance {
@@ -188,8 +322,18 @@ final class AppState: ObservableObject {
         return editorController(for: selectedTabID)
     }
 
+    @Published private var isEditorFocused = false
+
     var canFormatActiveEditor: Bool {
-        core != nil && selectedTab?.mode == .edit
+        core != nil && selectedTab?.mode == .edit && isEditorFocused
+            && NSApp.keyWindow?.firstResponder is MarkdownNSTextView
+    }
+
+    func updateEditorFocus() {
+        let isFocused = NSApp.keyWindow?.firstResponder is MarkdownNSTextView
+        if isEditorFocused != isFocused {
+            isEditorFocused = isFocused
+        }
     }
 
     // MARK: - Persistence Keys
@@ -207,7 +351,16 @@ final class AppState: ObservableObject {
         static let appearance = "appearance"
         static let editorFontFamily = "editorFontFamily"
         static let limitLineWidth = "limitLineWidth"
+        static let editorMaxLineWidth = "editorMaxLineWidth"
         static let editorFontSize = "editorFontSize"
+        static let editorLineSpacing = "editorLineSpacing"
+        static let defaultOpenMode = "defaultOpenMode"
+        static let defaultNoteFolder = "defaultNoteFolder"
+        static let kanbanAutoDone = "kanbanAutoDone"
+        static let kanbanDefaultColumns = "kanbanDefaultColumns"
+        static let editorSmartQuotes = "editorSmartQuotes"
+        static let editorSmartDashes = "editorSmartDashes"
+        static let editorSpellCheck = "editorSpellCheck"
     }
 
     private static let maxRecentlyClosedTabs = 30
@@ -231,7 +384,7 @@ final class AppState: ObservableObject {
 
     init() {
         if let savedOrder = UserDefaults.standard.string(forKey: DefaultsKey.treeOrder) {
-            self.treeOrder = savedOrder == "created" ? .created : .title
+            self.treeOrder = Self.treeOrder(from: savedOrder)
         }
 
         let storedFamily = UserDefaults.standard.string(forKey: DefaultsKey.themeFamily) ?? "default"
@@ -259,12 +412,33 @@ final class AppState: ObservableObject {
         self.appearance = normalizedAppearance
         self.editorFontFamily = storedFontFamily
         self.limitLineWidth = (UserDefaults.standard.object(forKey: DefaultsKey.limitLineWidth) as? Bool) ?? true
+        let storedMaxLineWidth = (UserDefaults.standard.object(forKey: DefaultsKey.editorMaxLineWidth) as? NSNumber)?.intValue
+            ?? Self.defaultEditorMaxLineWidth
+        self.editorMaxLineWidth = Self.clampedEditorMaxLineWidth(storedMaxLineWidth)
         let storedFontSize = (UserDefaults.standard.object(forKey: DefaultsKey.editorFontSize) as? NSNumber)?.doubleValue
             ?? Self.defaultEditorFontSize
         self.editorFontSize = Self.clampedEditorFontSize(storedFontSize)
+        let storedLineSpacing = (UserDefaults.standard.object(forKey: DefaultsKey.editorLineSpacing) as? NSNumber)?.doubleValue
+            ?? Self.defaultEditorLineSpacing
+        self.editorLineSpacing = Self.normalizedEditorLineSpacing(storedLineSpacing)
+        let storedOpenMode = UserDefaults.standard.string(forKey: DefaultsKey.defaultOpenMode) ?? TabMode.edit.rawValue
+        self.defaultOpenMode = Self.normalizedDefaultOpenMode(storedOpenMode)
+        self.defaultNoteFolder = UserDefaults.standard.string(forKey: DefaultsKey.defaultNoteFolder) ?? ""
+        self.kanbanAutoDone = (UserDefaults.standard.object(forKey: DefaultsKey.kanbanAutoDone) as? Bool) ?? true
+        self.kanbanDefaultColumns = UserDefaults.standard.string(forKey: DefaultsKey.kanbanDefaultColumns) ?? ""
+        self.editorSmartQuotes = (UserDefaults.standard.object(forKey: DefaultsKey.editorSmartQuotes) as? Bool) ?? false
+        self.editorSmartDashes = (UserDefaults.standard.object(forKey: DefaultsKey.editorSmartDashes) as? Bool) ?? false
+        self.editorSpellCheck = (UserDefaults.standard.object(forKey: DefaultsKey.editorSpellCheck) as? Bool) ?? false
         self.systemIsDark = initialSystemDark
         self.isDarkAppearance = initialDark
         self.themeID = resolveTheme(family: normalizedFamily, dark: initialDark)
+
+        #if DEBUG
+        assert(Self.parseKanbanColumns("").isEmpty)
+        assert(Self.parseKanbanColumns(" , ， ").isEmpty)
+        assert(Self.parseKanbanColumns("待辦, 進行中，完成, ") == ["待辦", "進行中", "完成"])
+        assert(Self.parseKanbanColumns("待辦\n進行中") == ["待辦", "進行中"])
+        #endif
 
         terminateObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
@@ -392,6 +566,7 @@ final class AppState: ObservableObject {
                 self.core = openedCore
                 self.vaultPath = canonicalPath
                 self.tree = rootNode
+                self.kanbanOverrides.removeAll()
                 self.isLoadingTree = false
 
                 // 確保路徑備援與最新位置同步
@@ -416,6 +591,7 @@ final class AppState: ObservableObject {
                 self.core = nil
                 self.vaultPath = nil
                 self.tree = nil
+                self.kanbanOverrides.removeAll()
                 self.tabs = []
                 self.selectedTabID = nil
                 self.recentlyClosedTabs = []
@@ -441,6 +617,7 @@ final class AppState: ObservableObject {
 
                 guard generation == self.treeReloadGeneration, self.core === core else { return }
                 self.tree = rootNode
+                self.kanbanOverrides.removeAll()
                 self.isLoadingTree = false
                 self.syncTabs(with: rootNode)
                 self.syncController?.refreshConflicts(core: core)
@@ -455,7 +632,7 @@ final class AppState: ObservableObject {
     func setTreeOrder(_ order: TreeOrder) {
         guard treeOrder != order else { return }
         treeOrder = order
-        UserDefaults.standard.set(order == .created ? "created" : "title", forKey: DefaultsKey.treeOrder)
+        UserDefaults.standard.set(Self.storageValue(for: order), forKey: DefaultsKey.treeOrder)
         reloadTree()
     }
 
@@ -521,7 +698,12 @@ final class AppState: ObservableObject {
             themeID: themeID,
             editorFontFamily: editorFontFamily,
             baseFontSize: CGFloat(editorFontSize),
+            lineSpacing: CGFloat(editorLineSpacing),
             limitLineWidth: limitLineWidth,
+            maxLineWidth: editorMaxLineWidth,
+            smartQuotes: editorSmartQuotes,
+            smartDashes: editorSmartDashes,
+            spellCheck: editorSpellCheck,
             onError: { [weak self] error in
                 self?.presentError(error)
             },
@@ -566,17 +748,115 @@ final class AppState: ObservableObject {
             limitLineWidth = storedLimit
         }
 
+        let storedMaxLineWidth = (UserDefaults.standard.object(forKey: DefaultsKey.editorMaxLineWidth) as? NSNumber)?.intValue
+            ?? Self.defaultEditorMaxLineWidth
+        let clampedMaxLineWidth = Self.clampedEditorMaxLineWidth(storedMaxLineWidth)
+        if editorMaxLineWidth != clampedMaxLineWidth {
+            editorMaxLineWidth = clampedMaxLineWidth
+        }
+
         let storedSize = (UserDefaults.standard.object(forKey: DefaultsKey.editorFontSize) as? NSNumber)?.doubleValue
             ?? Self.defaultEditorFontSize
         let clampedSize = Self.clampedEditorFontSize(storedSize)
         if abs(editorFontSize - clampedSize) >= 0.001 {
             editorFontSize = clampedSize
         }
+
+        let storedLineSpacing = (UserDefaults.standard.object(forKey: DefaultsKey.editorLineSpacing) as? NSNumber)?.doubleValue
+            ?? Self.defaultEditorLineSpacing
+        let normalizedLineSpacing = Self.normalizedEditorLineSpacing(storedLineSpacing)
+        if abs(editorLineSpacing - normalizedLineSpacing) >= 0.001 {
+            editorLineSpacing = normalizedLineSpacing
+        }
+
+        let storedOpenMode = UserDefaults.standard.string(forKey: DefaultsKey.defaultOpenMode) ?? TabMode.edit.rawValue
+        let normalizedOpenMode = Self.normalizedDefaultOpenMode(storedOpenMode)
+        if defaultOpenMode != normalizedOpenMode {
+            defaultOpenMode = normalizedOpenMode
+        }
+
+        let storedDefaultFolder = UserDefaults.standard.string(forKey: DefaultsKey.defaultNoteFolder) ?? ""
+        if defaultNoteFolder != storedDefaultFolder {
+            defaultNoteFolder = storedDefaultFolder
+        }
+
+        let storedKanbanAutoDone = (UserDefaults.standard.object(forKey: DefaultsKey.kanbanAutoDone) as? Bool) ?? true
+        if kanbanAutoDone != storedKanbanAutoDone {
+            kanbanAutoDone = storedKanbanAutoDone
+        }
+
+        let storedKanbanColumns = UserDefaults.standard.string(forKey: DefaultsKey.kanbanDefaultColumns) ?? ""
+        if kanbanDefaultColumns != storedKanbanColumns {
+            kanbanDefaultColumns = storedKanbanColumns
+        }
+
+        let storedSmartQuotes = (UserDefaults.standard.object(forKey: DefaultsKey.editorSmartQuotes) as? Bool) ?? false
+        if editorSmartQuotes != storedSmartQuotes {
+            editorSmartQuotes = storedSmartQuotes
+        }
+
+        let storedSmartDashes = (UserDefaults.standard.object(forKey: DefaultsKey.editorSmartDashes) as? Bool) ?? false
+        if editorSmartDashes != storedSmartDashes {
+            editorSmartDashes = storedSmartDashes
+        }
+
+        let storedSpellCheck = (UserDefaults.standard.object(forKey: DefaultsKey.editorSpellCheck) as? Bool) ?? false
+        if editorSpellCheck != storedSpellCheck {
+            editorSpellCheck = storedSpellCheck
+        }
+    }
+
+    static func parseKanbanColumns(_ raw: String) -> [String] {
+        raw
+            .split(whereSeparator: { $0 == "," || $0 == "，" || $0.isNewline })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
     private static func clampedEditorFontSize(_ raw: Double) -> Double {
         let finite = raw.isFinite ? raw : defaultEditorFontSize
         return min(max(finite, minEditorFontSize), maxEditorFontSize)
+    }
+
+    private static func normalizedEditorLineSpacing(_ raw: Double) -> Double {
+        guard raw.isFinite, raw > 0 else { return defaultEditorLineSpacing }
+        for choice in editorLineSpacingChoices where abs(raw - choice) < 0.05 {
+            return choice
+        }
+        return defaultEditorLineSpacing
+    }
+
+    private static func clampedEditorMaxLineWidth(_ raw: Int) -> Int {
+        let clamped = min(max(raw, minEditorMaxLineWidth), maxEditorMaxLineWidth)
+        let offset = clamped - minEditorMaxLineWidth
+        let stepped = ((offset + editorMaxLineWidthStep / 2) / editorMaxLineWidthStep) * editorMaxLineWidthStep
+        return min(max(minEditorMaxLineWidth + stepped, minEditorMaxLineWidth), maxEditorMaxLineWidth)
+    }
+
+    private static func normalizedDefaultOpenMode(_ raw: String) -> String {
+        raw == TabMode.preview.rawValue ? TabMode.preview.rawValue : TabMode.edit.rawValue
+    }
+
+    private static func treeOrder(from raw: String) -> TreeOrder {
+        switch raw {
+        case "created":
+            return .created
+        case "modified":
+            return .modified
+        default:
+            return .title
+        }
+    }
+
+    private static func storageValue(for order: TreeOrder) -> String {
+        switch order {
+        case .title:
+            return "title"
+        case .created:
+            return "created"
+        case .modified:
+            return "modified"
+        }
     }
 
     private static func normalizedThemeFamily(_ raw: String) -> String {
@@ -595,11 +875,26 @@ final class AppState: ObservableObject {
 
     private func handleNoteSaved(_ summary: NoteSummary) {
         let latestTitle = summary.title.isEmpty ? "未命名筆記" : summary.title
-        if let index = tabs.firstIndex(where: { $0.id == summary.id }),
-           tabs[index].title != latestTitle
-        {
-            tabs[index].title = latestTitle
+        let previousKanban = findNote(id: summary.id)?.isKanban
+        kanbanOverrides[summary.id] = summary.isKanban
+
+        var tabsChanged = false
+        if let index = tabs.firstIndex(where: { $0.id == summary.id }) {
+            if tabs[index].title != latestTitle {
+                tabs[index].title = latestTitle
+                tabsChanged = true
+            }
+            if !summary.isKanban && tabs[index].mode == .board {
+                tabs[index].mode = .edit
+                tabsChanged = true
+            }
+        }
+        if tabsChanged {
             persistTabs()
+        }
+        // 依修改時間排序時，剛儲存的筆記要移到最前面
+        if treeOrder == .modified || (previousKanban != nil && previousKanban != summary.isKanban) {
+            reloadTree()
         }
         syncController?.noteEdited()
     }
@@ -611,12 +906,26 @@ final class AppState: ObservableObject {
 
     // MARK: - Tabs
 
-    func openNote(id: String, title: String? = nil) {
+    func isKanbanNote(id: String) -> Bool {
+        if let override = kanbanOverrides[id] {
+            return override
+        }
+        if let summary = findNote(id: id) {
+            return summary.isKanban
+        }
+        return tabs.first(where: { $0.id == id })?.mode == .board
+    }
+
+    func openNote(id: String, title: String? = nil, isKanban: Bool? = nil, initialMode requestedMode: TabMode? = nil) {
         if let currentID = selectedTabID, currentID != id {
             flushEditor(for: currentID)
             if pendingPrintTabID == currentID {
                 pendingPrintTabID = nil
             }
+        }
+
+        if let isKanban {
+            kanbanOverrides[id] = isKanban
         }
 
         if tabs.contains(where: { $0.id == id }) {
@@ -625,23 +934,29 @@ final class AppState: ObservableObject {
             return
         }
 
+        let existingSummary = findNote(id: id)
         let resolvedTitle: String
         if let title, !title.isEmpty {
             resolvedTitle = title
-        } else if let summary = findNote(id: id) {
-            resolvedTitle = summary.title.isEmpty ? "未命名筆記" : summary.title
+        } else if let existingSummary {
+            resolvedTitle = existingSummary.title.isEmpty ? "未命名筆記" : existingSummary.title
         } else {
             resolvedTitle = "未命名筆記"
         }
 
-        let tab = NoteTab(noteID: id, title: resolvedTitle, mode: .edit, scrollPosition: 0)
+        let openAsBoard = isKanban ?? kanbanOverrides[id] ?? existingSummary?.isKanban ?? false
+        let initialMode: TabMode = openAsBoard
+            ? .board
+            : requestedMode ?? (defaultOpenMode == TabMode.preview.rawValue ? .preview : .edit)
+
+        let tab = NoteTab(noteID: id, title: resolvedTitle, mode: initialMode, scrollPosition: 0)
         tabs.append(tab)
         selectedTabID = id
         persistTabs()
     }
 
-    func openNote(_ note: NoteSummary) {
-        openNote(id: note.id, title: note.title)
+    func openNote(_ note: NoteSummary, initialMode: TabMode? = nil) {
+        openNote(id: note.id, title: note.title, isKanban: note.isKanban, initialMode: initialMode)
     }
 
     func selectTab(id: String) {
@@ -654,6 +969,12 @@ final class AppState: ObservableObject {
             selectedTabID = id
             persistTabs()
         }
+    }
+
+    func selectAdjacentTab(forward: Bool) {
+        guard let index = tabs.firstIndex(where: { $0.id == selectedTabID }) else { return }
+        let target = (index + (forward ? 1 : -1) + tabs.count) % tabs.count
+        selectTab(id: tabs[target].id)
     }
 
     func closeTab(id: String) {
@@ -700,6 +1021,9 @@ final class AppState: ObservableObject {
             if let existingSummary = findNote(id: candidate.noteID) {
                 var restored = candidate
                 restored.title = existingSummary.title.isEmpty ? "未命名筆記" : existingSummary.title
+                if !existingSummary.isKanban && restored.mode == .board {
+                    restored.mode = .edit
+                }
                 if let currentID = selectedTabID, currentID != restored.id {
                     flushEditor(for: currentID)
                 }
@@ -738,18 +1062,35 @@ final class AppState: ObservableObject {
 
     func updateTabMode(id: String, mode: TabMode) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        if tabs[index].mode == .edit && mode == .preview {
-            flushEditor(for: id)
-        } else if mode == .edit && pendingPrintTabID == id {
-            pendingPrintTabID = nil
+        let targetMode = (mode == .board && !isKanbanNote(id: id)) ? .edit : mode
+        if tabs[index].mode != targetMode {
+            if tabs[index].mode == .edit || tabs[index].mode == .board {
+                flushEditor(for: id)
+            }
+            if targetMode != .preview && pendingPrintTabID == id {
+                pendingPrintTabID = nil
+            }
+            tabs[index].mode = targetMode
+            persistTabs()
         }
-        tabs[index].mode = mode
-        persistTabs()
     }
 
     func toggleSelectedTabMode() {
         guard let tab = selectedTab else { return }
-        let nextMode: TabMode = tab.mode == .edit ? .preview : .edit
+        let isKanban = isKanbanNote(id: tab.id)
+        let nextMode: TabMode
+        if isKanban {
+            switch tab.mode {
+            case .board:
+                nextMode = .edit
+            case .edit:
+                nextMode = .preview
+            case .preview:
+                nextMode = .board
+            }
+        } else {
+            nextMode = tab.mode == .edit ? .preview : .edit
+        }
         updateTabMode(id: tab.id, mode: nextMode)
     }
 
@@ -759,7 +1100,7 @@ final class AppState: ObservableObject {
         guard let tab = selectedTab else { return }
         pendingPrintTabID = tab.id
 
-        if tab.mode == .edit {
+        if tab.mode != .preview {
             updateTabMode(id: tab.id, mode: .preview)
             return
         }
@@ -801,7 +1142,7 @@ final class AppState: ObservableObject {
     }
 
     func applyFormatToActiveEditor(_ command: FormatCommand) {
-        guard selectedTab?.mode == .edit,
+        guard canFormatActiveEditor,
               let controller = activeEditorController
         else {
             return
@@ -823,19 +1164,87 @@ final class AppState: ObservableObject {
 
     // MARK: - Note & Folder Operations
 
-    func createNote(in folder: String = "", title: String = "未命名筆記") {
+    var availableFolderPaths: [String] {
+        guard let tree else { return [] }
+        var paths: [String] = []
+        Self.collectFolderPaths(from: tree, into: &paths)
+        return paths
+    }
+
+    func createNote(in folder: String? = nil, title: String = "未命名筆記") {
         guard let core else { return }
+        let targetFolder = folder ?? resolvedDefaultNoteFolder()
         Task {
             do {
                 let summary = try await Task.detached(priority: .userInitiated) {
-                    try core.createNote(title: title, folder: folder)
+                    try core.createNote(title: title, folder: targetFolder)
                 }.value
+                // 新筆記是空白的，一律用編輯模式開啟
+                self.openNote(summary, initialMode: .edit)
+                self.reloadTree()
+                self.syncController?.noteEdited()
+            } catch {
+                self.presentError(error)
+            }
+        }
+    }
+
+    func createBoard(in folder: String? = nil, title: String = "未命名看板") {
+        guard let core else { return }
+        let targetFolder = folder ?? resolvedDefaultNoteFolder()
+        let columns = Self.parseKanbanColumns(kanbanDefaultColumns)
+        Task {
+            do {
+                let summary = try await Task.detached(priority: .userInitiated) {
+                    try core.createBoard(title: title, folder: targetFolder, columns: columns)
+                }.value
+                self.kanbanOverrides[summary.id] = summary.isKanban
                 self.openNote(summary)
                 self.reloadTree()
                 self.syncController?.noteEdited()
             } catch {
                 self.presentError(error)
             }
+        }
+    }
+
+    func createLinkedNote(title: String, in folder: String) async throws -> String {
+        guard let core else {
+            throw CoreError.InvalidInput(message: "尚未開啟筆記資料夾")
+        }
+        let link = try await Task.detached(priority: .userInitiated) {
+            let summary = try core.createNote(title: title, folder: folder)
+            return try core.noteLink(noteId: summary.id)
+        }.value
+        self.reloadTree()
+        self.syncController?.noteEdited()
+        return link
+    }
+
+    func openNoteLink(href: String, allowExternalHTTP: Bool = true) {
+        guard let core else { return }
+        let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        Task {
+            let resolved = await Task.detached(priority: .userInitiated) {
+                core.resolveNoteLink(href: trimmed)
+            }.value
+
+            guard self.core === core else { return }
+            if let summary = resolved {
+                self.openNote(summary)
+                return
+            }
+
+            if let url = URL(string: trimmed),
+               let scheme = url.scheme?.lowercased(),
+               scheme == "http" || scheme == "https"
+            {
+                if allowExternalHTTP { NSWorkspace.shared.open(url) }
+                return
+            }
+
+            self.presentError(message: "找不到連結的筆記，可能已移動或刪除。")
         }
     }
 
@@ -996,7 +1405,11 @@ final class AppState: ObservableObject {
     // MARK: - Error Presentation
 
     func presentError(_ error: Error) {
-        errorMessage = formatError(error)
+        presentError(message: formatError(error))
+    }
+
+    private func presentError(message: String) {
+        errorMessage = message
         isShowingError = true
     }
 
@@ -1013,6 +1426,8 @@ final class AppState: ObservableObject {
                 return "同步失敗：\(message)"
             case .Auth(let message):
                 return "驗證失敗：\(message)"
+            case .MassDeletion(let message, _, _, _, _, _):
+                return "同步已暫停：\(message)"
             case .Unsupported(let message):
                 return "目前平台不支援：\(message)"
             }
@@ -1168,6 +1583,9 @@ final class AppState: ObservableObject {
             guard !seen.contains(tab.noteID), let summary = notesByID[tab.noteID] else { continue }
             seen.insert(tab.noteID)
             tab.title = summary.title.isEmpty ? "未命名筆記" : summary.title
+            if !summary.isKanban && tab.mode == .board {
+                tab.mode = .edit
+            }
             restored.append(tab)
         }
 
@@ -1191,6 +1609,10 @@ final class AppState: ObservableObject {
                 let latestTitle = summary.title.isEmpty ? "未命名筆記" : summary.title
                 if tab.title != latestTitle {
                     tab.title = latestTitle
+                    changed = true
+                }
+                if !summary.isKanban && tab.mode == .board {
+                    tab.mode = .edit
                     changed = true
                 }
                 updatedTabs.append(tab)
@@ -1235,6 +1657,37 @@ final class AppState: ObservableObject {
             }
         }
         persistTabs()
+    }
+
+    private func resolvedDefaultNoteFolder() -> String {
+        guard !defaultNoteFolder.isEmpty else { return "" }
+        return folderExists(path: defaultNoteFolder) ? defaultNoteFolder : ""
+    }
+
+    private func folderExists(path: String) -> Bool {
+        guard let tree else { return false }
+        return folderExists(path: path, in: tree)
+    }
+
+    private func folderExists(path: String, in folder: FolderNode) -> Bool {
+        if folder.path == path {
+            return true
+        }
+        for child in folder.folders {
+            if folderExists(path: path, in: child) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func collectFolderPaths(from folder: FolderNode, into paths: inout [String]) {
+        if !folder.path.isEmpty {
+            paths.append(folder.path)
+        }
+        for child in folder.folders {
+            collectFolderPaths(from: child, into: &paths)
+        }
     }
 
     func findNote(id: String) -> NoteSummary? {

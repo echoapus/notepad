@@ -9,7 +9,7 @@ use tempfile::{tempdir, TempDir};
 
 use crate::journal::{ConflictCopy, Pending, Resolution};
 use crate::remote::etag;
-use crate::{sync, Error, LocalDirRemote, RemoteStorage};
+use crate::{sync, sync_with, DeletionLimit, Deletions, Error, LocalDirRemote, RemoteStorage};
 
 struct Fixture {
     a: Vault,
@@ -56,6 +56,202 @@ fn propagates_new_note_and_checkpoints_index_and_base() {
     let entry = Index::open(&pair.b).unwrap().get(id).unwrap().unwrap();
     assert_eq!(entry.path, note.path);
     assert_eq!(entry.sync_state, SyncState::Synced);
+}
+
+#[test]
+fn switching_remotes_syncs_both_sides_without_deletions() {
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    let note = pair.a.read_note(id).unwrap();
+    let path = format!("{id}.md");
+    let remote_b = LocalDirRemote::open(pair.temp.path().join("remote-b")).unwrap();
+    remote_b.create("new.txt", b"from B\n").unwrap();
+
+    let report = sync(&pair.a, &remote_b).unwrap();
+    assert_eq!(report.uploaded, 1);
+    assert_eq!(report.downloaded, 1);
+    assert_eq!(report.deleted_local, 0);
+    assert_eq!(report.deleted_remote, 0);
+    assert_eq!(pair.a.read_note(id).unwrap().text, note.text);
+    assert_eq!(pair.remote_bytes(&path), note.text.as_bytes());
+    assert_eq!(
+        remote_b.get(&path).unwrap().unwrap().bytes,
+        note.text.as_bytes()
+    );
+    assert_eq!(
+        fs::read(pair.a.root().join("new.txt")).unwrap(),
+        b"from B\n"
+    );
+    assert_eq!(remote_b.get("new.txt").unwrap().unwrap().bytes, b"from B\n");
+}
+
+#[test]
+fn mass_deletion_asks_first_and_can_restore() {
+    let pair = Fixture::new();
+    let limit = DeletionLimit::default();
+    let ids: Vec<_> = (0..4)
+        .map(|i| {
+            pair.a
+                .create_note_with_text("Example", "", &format!("{i}\n"))
+                .unwrap()
+        })
+        .collect();
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    let path = |id: NoteId| format!("{id}.md");
+
+    // 1 of 4 (25%) stays under the threshold.
+    pair.remote.delete(&path(ids[0]), None).unwrap();
+    sync_with(&pair.b, &pair.remote, Deletions::Ask, limit).unwrap();
+    assert!(!pair.b.root().join(path(ids[0])).exists());
+
+    // 1 of 3 (33%) asks and changes nothing.
+    pair.remote.delete(&path(ids[1]), None).unwrap();
+    let Err(Error::MassDeletion {
+        deleted: 1,
+        total: 3,
+        local_missing: 0,
+        remote_missing: 1,
+        fingerprint,
+    }) = sync_with(&pair.b, &pair.remote, Deletions::Ask, limit)
+    else {
+        panic!("expected a mass deletion on the remote");
+    };
+    assert!(pair.b.root().join(path(ids[1])).exists());
+
+    let report = sync_with(
+        &pair.b,
+        &pair.remote,
+        Deletions::Confirmed {
+            fingerprint,
+            restore: true,
+        },
+        limit,
+    )
+    .unwrap();
+    assert_eq!(report.uploaded, 1);
+    assert_eq!(report.deleted_local, 0);
+    assert_eq!(
+        pair.remote_bytes(&path(ids[1])),
+        pair.b.read_note(ids[1]).unwrap().text.as_bytes()
+    );
+}
+
+#[test]
+fn mass_deletion_requires_both_configured_thresholds() {
+    for (percent, min_files, should_ask) in [(50, 1, true), (51, 1, false), (50, 2, false)] {
+        let pair = Fixture::new();
+        let id = pair.a.create_note("Example", "").unwrap();
+        pair.a.create_note("Another", "").unwrap();
+        sync(&pair.a, &pair.remote).unwrap();
+        sync(&pair.b, &pair.remote).unwrap();
+        let path = format!("{id}.md");
+        pair.remote.delete(&path, None).unwrap();
+
+        let limit = DeletionLimit { percent, min_files };
+        let result = sync_with(&pair.b, &pair.remote, Deletions::Ask, limit);
+        if should_ask {
+            assert!(matches!(
+                result,
+                Err(Error::MassDeletion {
+                    deleted: 1,
+                    total: 2,
+                    ..
+                })
+            ));
+        } else {
+            assert_eq!(result.unwrap().deleted_local, 1);
+        }
+        assert_eq!(pair.b.root().join(path).exists(), should_ask);
+    }
+}
+
+#[test]
+fn stale_restore_asks_again_instead_of_deleting() {
+    let pair = Fixture::new();
+    let limit = DeletionLimit {
+        percent: 30,
+        min_files: 2,
+    };
+    let first = format!("{}.md", pair.a.create_note("First", "").unwrap());
+    let second = format!("{}.md", pair.a.create_note("Second", "").unwrap());
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    let original = pair.remote_bytes(&first);
+    pair.remote.delete(&first, None).unwrap();
+    pair.remote.delete(&second, None).unwrap();
+    let Err(Error::MassDeletion { fingerprint, .. }) =
+        sync_with(&pair.b, &pair.remote, Deletions::Ask, limit)
+    else {
+        panic!("expected a mass deletion on the remote");
+    };
+
+    // Another device puts one note back before the user picks restore.
+    pair.remote.create(&first, &original).unwrap();
+    let stale = Deletions::Confirmed {
+        fingerprint,
+        restore: true,
+    };
+    let Err(Error::MassDeletion {
+        deleted: 1,
+        fingerprint: updated,
+        ..
+    }) = sync_with(&pair.b, &pair.remote, stale, limit)
+    else {
+        panic!("expected a new question for the stale restore");
+    };
+    assert!(pair.b.root().join(&second).exists());
+
+    let restore = Deletions::Confirmed {
+        fingerprint: updated,
+        restore: true,
+    };
+    sync_with(&pair.b, &pair.remote, restore, limit).unwrap();
+    assert!(pair.b.root().join(&second).exists());
+    assert!(pair.remote.get(&second).unwrap().is_some());
+}
+
+#[test]
+fn confirmation_expires_when_the_missing_side_changes() {
+    let pair = Fixture::new();
+    let limit = DeletionLimit::default();
+    let id = pair.seed("original\n");
+    let path = format!("{id}.md");
+    let original = pair.remote_bytes(&path);
+    pair.remote.delete(&path, None).unwrap();
+    let Err(Error::MassDeletion { fingerprint, .. }) =
+        sync_with(&pair.b, &pair.remote, Deletions::Ask, limit)
+    else {
+        panic!("expected a mass deletion on the remote");
+    };
+
+    pair.remote.create(&path, &original).unwrap();
+    fs::remove_file(pair.b.root().join(&path)).unwrap();
+    let confirmation = Deletions::Confirmed {
+        fingerprint,
+        restore: true,
+    };
+    let Err(Error::MassDeletion {
+        deleted: 1,
+        total: 1,
+        local_missing: 1,
+        remote_missing: 0,
+        fingerprint: updated,
+    }) = sync_with(&pair.b, &pair.remote, confirmation, limit)
+    else {
+        panic!("expected a new mass deletion on the local side");
+    };
+    assert_ne!(fingerprint, updated);
+    assert!(!pair.b.root().join(&path).exists());
+    assert_eq!(pair.remote_bytes(&path), original);
+
+    let limit = DeletionLimit {
+        min_files: 2,
+        ..limit
+    };
+    let report = sync_with(&pair.b, &pair.remote, confirmation, limit).unwrap();
+    assert_eq!(report.deleted_remote, 1);
+    assert!(!pair.b.root().join(&path).exists());
 }
 
 #[test]
@@ -145,15 +341,16 @@ fn independent_new_notes_at_the_same_path_conflict() {
 }
 
 #[test]
-fn independent_creations_conflict_even_with_identical_contents() {
+fn independent_creations_with_identical_contents_are_checkpointed() {
     let pair = Fixture::new();
     fs::write(pair.a.root().join("shared.txt"), b"same\n").unwrap();
     pair.remote.create("shared.txt", b"same\n").unwrap();
     let report = sync(&pair.a, &pair.remote).unwrap();
-    let [copy] = report.conflicts.as_slice() else {
-        panic!("expected one conflict: {report:?}");
-    };
-    assert_eq!(fs::read(pair.a.root().join(copy)).unwrap(), b"same\n");
+    assert_eq!(report, crate::SyncReport::default());
+    assert_eq!(
+        fs::read(pair.a.root().join(".notepad/base/shared.txt")).unwrap(),
+        b"same\n"
+    );
 }
 
 #[test]
@@ -323,6 +520,7 @@ fn resumes_a_conflict_after_publishing_the_copy_to_the_remote() {
 #[test]
 fn resumes_initial_upload_without_an_independent_creation_conflict() {
     let pair = Fixture::new();
+    sync(&pair.a, &pair.remote).unwrap();
     let path = "new.txt";
     let bytes = b"contents\n";
     fs::write(pair.a.root().join(path), bytes).unwrap();

@@ -4,6 +4,8 @@ struct TabbedEditorArea: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var trackedControllers: [String: EditorController] = [:]
+
     var body: some View {
         VStack(spacing: 0) {
             if !appState.tabs.isEmpty {
@@ -37,6 +39,21 @@ struct TabbedEditorArea: View {
                         ProgressView("載入中…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                case .board:
+                    if let controller = appState.editorController(for: selectedTab.noteID) {
+                        BoardTabContentView(
+                            tab: selectedTab,
+                            controller: controller,
+                            onTrackController: { id, ctrl in
+                                trackedControllers[id] = ctrl
+                            }
+                        )
+                        .id(selectedTab.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ProgressView("載入中…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             } else {
                 ContentUnavailableView {
@@ -44,10 +61,16 @@ struct TabbedEditorArea: View {
                 } description: {
                     Text("從左側列表選擇筆記，或按下 ⌘N 建立新筆記。")
                 } actions: {
-                    Button("新增筆記") {
-                        appState.createNote()
+                    HStack(spacing: 10) {
+                        Button("新增筆記") {
+                            appState.createNote()
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button("新增看板") {
+                            appState.createBoard()
+                        }
                     }
-                    .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -75,6 +98,26 @@ struct TabbedEditorArea: View {
         .onChange(of: colorScheme, initial: true) { _, newScheme in
             appState.updateAppearance(isDark: newScheme == .dark)
         }
+        .onChange(of: appState.tabs.map(\.id)) { _, openTabIDs in
+            let openSet = Set(openTabIDs)
+            for (id, controller) in trackedControllers where !openSet.contains(id) {
+                controller.clearBoardUndoActions()
+                trackedControllers.removeValue(forKey: id)
+            }
+        }
+        .onChange(of: appState.vaultPath) { _, _ in
+            clearAllTrackedBoardUndoActions()
+        }
+        .onDisappear {
+            clearAllTrackedBoardUndoActions()
+        }
+    }
+
+    private func clearAllTrackedBoardUndoActions() {
+        for controller in trackedControllers.values {
+            controller.clearBoardUndoActions()
+        }
+        trackedControllers.removeAll()
     }
 }
 
@@ -86,31 +129,40 @@ private struct EditorTabContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            FormatToolbar(controller: controller) {
-                appState.updateTabMode(id: tab.id, mode: .preview)
+            FormatToolbar(
+                controller: controller,
+                isKanban: appState.isKanbanNote(id: tab.noteID)
+            ) { mode in
+                appState.updateTabMode(id: tab.id, mode: mode)
             }
             Divider()
 
             ZStack {
-                MarkdownEditorView(
-                    controller: controller,
-                    initialScrollPosition: tab.scrollPosition,
-                    onScrollPositionChange: { scrollY in
-                        Task { @MainActor in
-                            appState.updateTabScrollPosition(id: tab.id, scrollPosition: scrollY)
-                        }
-                    },
-                    onAppearanceChange: { isDark in
-                        Task { @MainActor in
-                            appState.updateAppearance(isDark: isDark)
-                        }
+                if let loadError = controller.loadError, !controller.isLoaded {
+                    NoteLoadErrorView(message: loadError) {
+                        controller.loadIfNeeded()
                     }
-                )
+                } else {
+                    MarkdownEditorView(
+                        controller: controller,
+                        initialScrollPosition: tab.scrollPosition,
+                        onScrollPositionChange: { scrollY in
+                            Task { @MainActor in
+                                appState.updateTabScrollPosition(id: tab.id, scrollPosition: scrollY)
+                            }
+                        },
+                        onAppearanceChange: { isDark in
+                            Task { @MainActor in
+                                appState.updateAppearance(isDark: isDark)
+                            }
+                        }
+                    )
 
-                if controller.isLoading && !controller.isLoaded {
-                    ProgressView("載入中…")
-                        .padding(16)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    if controller.isLoading && !controller.isLoaded {
+                        ProgressView("載入中…")
+                            .padding(16)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -127,8 +179,8 @@ private struct PreviewTabContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PreviewToolbar {
-                appState.updateTabMode(id: tab.id, mode: .edit)
+            PreviewToolbar(isKanban: appState.isKanbanNote(id: tab.noteID)) { mode in
+                appState.updateTabMode(id: tab.id, mode: mode)
             }
             Divider()
 
@@ -151,8 +203,15 @@ private struct PreviewTabContentView: View {
                             Task { @MainActor in
                                 appState.updateAppearance(isDark: isDark)
                             }
+                        },
+                        onOpenNoteLink: { href in
+                            appState.openNoteLink(href: href, allowExternalHTTP: false)
                         }
                     )
+                } else if let loadError = controller.loadError {
+                    NoteLoadErrorView(message: loadError) {
+                        controller.loadIfNeeded()
+                    }
                 } else {
                     ProgressView("載入中…")
                         .padding(16)
@@ -162,10 +221,69 @@ private struct PreviewTabContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
-            if !controller.isLoaded {
+            if !controller.isLoaded && controller.loadError == nil {
                 controller.loadIfNeeded()
             }
         }
+    }
+}
+
+private struct BoardTabContentView: View {
+    @EnvironmentObject private var appState: AppState
+
+    let tab: NoteTab
+    @ObservedObject var controller: EditorController
+    let onTrackController: (String, EditorController) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            BoardToolbar { mode in
+                appState.updateTabMode(id: tab.id, mode: mode)
+            }
+            Divider()
+
+            ZStack {
+                if controller.isLoaded {
+                    KanbanBoardView(
+                        tabID: tab.id,
+                        noteID: tab.noteID,
+                        controller: controller
+                    )
+                } else if let loadError = controller.loadError {
+                    NoteLoadErrorView(message: loadError) {
+                        controller.loadIfNeeded()
+                    }
+                } else {
+                    ProgressView("載入中…")
+                        .padding(16)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onAppear {
+            onTrackController(tab.id, controller)
+            if !controller.isLoaded && controller.loadError == nil {
+                controller.loadIfNeeded()
+            }
+        }
+    }
+}
+
+private struct NoteLoadErrorView: View {
+    let message: String
+    let onRetry: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("無法開啟筆記", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(message)
+        } actions: {
+            Button("重試", action: onRetry)
+                .buttonStyle(.borderedProminent)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

@@ -1405,12 +1405,14 @@ dependencies = [
  "notepad-format",
  "notepad-highlight",
  "notepad-index",
+ "notepad-kanban",
  "notepad-markdown",
  "notepad-merge",
  "notepad-stats",
  "notepad-sync",
  "notepad-theme",
  "notepad-vault",
+ "percent-encoding",
  "thiserror",
  "uniffi",
 ]
@@ -1435,11 +1437,20 @@ dependencies = [
 name = "notepad-index"
 version = "0.1.0"
 dependencies = [
+ "notepad-kanban",
  "notepad-vault",
  "rusqlite",
  "tempfile",
  "thiserror",
  "time",
+]
+
+[[package]]
+name = "notepad-kanban"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+ "thiserror",
 ]
 
 [[package]]

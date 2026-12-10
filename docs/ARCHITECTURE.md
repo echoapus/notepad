@@ -47,6 +47,7 @@
 | 項目 | 決定 | 理由 |
 |---|---|---|
 | 編輯模式 | 原始 Markdown＋語法上色＋類似 Word 的格式工具列 | 好讀、好操作，不用記 Markdown 語法 |
+| 看板 | 一般 Markdown 筆記以 front matter 的 `kanban: true` 標記。欄是 `##` 標題，卡片是欄內的頂層待辦項目。新看板的初始欄名可自訂，預設為待辦、進行中、完成 | 沿用筆記的編輯、儲存與同步流程 |
 | 預覽模式 | 按按鈕切換；Rust 把 Markdown 轉成 HTML，放進 webview 顯示 | App 與 CLI 共用 HTML／CSS |
 | 流程圖／Mermaid | 用 Mermaid（RFP 第 4、5 點合併），在預覽用的 webview 裡直接渲染 | 一個功能滿足兩點；不需要額外的渲染流程 |
 | Code box | 程式碼區塊以方框顯示、依程式語言上色、語言標籤、複製按鈕 | 寫技術筆記時容易閱讀 |
@@ -75,9 +76,10 @@
 | 項目 | 決定 | 理由 |
 |---|---|---|
 | 同步方式 | WebDAV | M5 雲端服務整合已取消 |
-| 衝突處理 | 自動三方合併；同一段衝突時另存衝突副本 | 不遺失資料，也少手動處理 |
+| 衝突處理 | 自動三方合併，同一段衝突時另存衝突副本。缺少共同基準時，內容相同則記為已同步，內容不同則另存衝突副本 | 保留兩端的不同內容，避免切換遠端後為相同檔案建立副本 |
 | 衝突提示 | 狀態列提示＋手動合併，不做左右比對畫面 | 最簡單；個人使用很少衝突 |
-| 同步頻率 | 停止輸入 5 秒後；每 5 分鐘檢查遠端；另可手動 | 及時又不浪費流量 |
+| 同步頻率 | 停止輸入 5 秒後；定期檢查遠端（預設 5 分鐘，可在設定改為 1–60 分鐘）；另可手動 | 及時又不浪費流量 |
+| 大量刪除告警 | 刪除的檔案數與其占已同步檔案的比例都達到門檻時先暫停，分別顯示本機與遠端缺少的檔案數，讓使用者選擇還原、繼續刪除或暫停本次同步。兩項門檻皆可設定，預設為 1 個檔案與 30%。已同步檔案數排除 `.trash/`，移動不計入刪除。確認綁定缺少檔案的路徑與所在端，範圍變動且仍達兩項門檻時重新詢問；選擇還原時只要範圍變動就重新詢問 | 防止遠端或本機被清空時把刪除擴散到另一端，也避免舊確認套用到新的刪除範圍 |
 | 帳密存放 | macOS 鑰匙圈，用 `keyring` 套件（僅 macOS 引入） | 安全儲存帳密 |
 
 ### 2.5 開發與範圍
@@ -276,9 +278,10 @@ fn main() {
 | 模組 | 負責 | 主要套件 | 測試 |
 |---|---|---|---|
 | `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter（手寫解析 `title`、`created`）；UTF-8＋LF 正規化與原子寫入；資料夾名稱合法化；垃圾桶（移入、救回、30 天清空）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` | 8 |
-| `index` | SQLite：筆記清單、標題、建立時間、修改時間、雜湊值、同步狀態；可刪除重建 | `rusqlite`（`bundled`）、`time` | 4 |
+| `index` | SQLite：筆記清單、標題、建立時間、修改時間、雜湊值、同步狀態、看板標記；可刪除重建 | `rusqlite`（`bundled`）、`time` | 5 |
+| `kanban` | 辨識看板筆記、解析與編輯欄及卡片、擷取卡片連結；保留原始 Markdown | `pulldown-cmark` | 9 |
 | `merge` | 三方合併文字；衝突副本標題 `原標題 (衝突 YYYY-MM-DD)` | `diffy` | 6 |
-| `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；排程（5 秒延遲、5 分鐘週期）；`Credentials` 帳密存取 | `reqwest`、`rustls`（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（僅 macOS） | 23 |
+| `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；排程（5 秒延遲、可設定的週期）；`Credentials` 帳密存取 | `reqwest`、`rustls`（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（僅 macOS） | 23 |
 | `markdown` | Markdown 轉 HTML（略過 front matter）；` ```mermaid ` → `<pre class="mermaid">`；code box（語言標籤＋複製按鈕，交給 `codehl` 上色）；相對路徑改成 `vault://`；原始 HTML 一律跳脫、`javascript:` 連結失效 | `pulldown-cmark` | 10 |
 | `highlight` | 編輯模式上色區段與 code box 範圍，位置用 **UTF-16**；code box 內容交給 `codehl` | `pulldown-cmark`（`into_offset_iter`） | 12 |
 | `codehl` | 依程式語言上色：上色區段（編輯）或 HTML（預覽）；語言清單 | `syntect`（`default-fancy`，純 Rust） | 6 |
@@ -442,7 +445,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 3. 更新 base/ 與 index
 ```
 
-- 時機：App 開啟、切回前景、停止輸入 5 秒後、每 5 分鐘、手動點狀態列
+- 時機：App 開啟、切回前景、停止輸入 5 秒後、定期（預設每 5 分鐘，可設定）、手動點狀態列
 - 同一時間只跑一個同步；同步中又有新修改時，結束後再跑一次
 - 比對與合併前一律先轉成 UTF-8＋LF，避免換行差異造成假衝突
 - 因為檔名永不改變，改標題在同步上只是一般的內容修改；刪除則是「移到 `.trash/`」，同步上就是檔案搬移

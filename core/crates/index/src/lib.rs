@@ -1,15 +1,17 @@
 //! Disposable SQLite index for the local vault.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use notepad_vault::{canonical_id, portable_path, Note, NoteId, Vault};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 const INDEX_PATH: &str = ".notepad/index.sqlite";
-const SCHEMA_VERSION: i32 = 1;
-const ENTRY_COLUMNS: &str = "id, path, title, created, modified, content_hash, sync_state";
+const SCHEMA_VERSION: i32 = 2;
+const ENTRY_COLUMNS: &str =
+    "id, path, title, created, modified, content_hash, sync_state, is_kanban";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -24,6 +26,12 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+fn modified_millis(time: SystemTime) -> i64 {
+    OffsetDateTime::from(time)
+        .unix_timestamp_nanos()
+        .div_euclid(1_000_000) as i64
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyncState {
@@ -52,6 +60,7 @@ pub struct Entry {
     pub modified: i64,
     pub content_hash: String,
     pub sync_state: SyncState,
+    pub is_kanban: bool,
 }
 
 impl Entry {
@@ -60,15 +69,15 @@ impl Entry {
         let hash = note.text.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
         });
-        let modified = OffsetDateTime::from(note.modified);
         Self {
             id: note.id,
             path: note.path.clone(),
             title: note.title.clone(),
             created: note.created.clone(),
-            modified: modified.unix_timestamp_nanos().div_euclid(1_000_000) as i64,
+            modified: modified_millis(note.modified),
             content_hash: format!("{hash:016x}"),
             sync_state,
+            is_kanban: notepad_kanban::is_board(&note.text),
         }
     }
 
@@ -88,6 +97,7 @@ impl Entry {
                 "modified" => SyncState::Modified,
                 _ => SyncState::Unknown,
             },
+            is_kanban: row.get(7)?,
         })
     }
 }
@@ -102,6 +112,7 @@ pub struct Tree {
 pub enum TreeOrder {
     Title,
     Created,
+    Modified,
 }
 
 pub struct Index(Connection);
@@ -115,8 +126,8 @@ impl Index {
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match version {
             SCHEMA_VERSION => {}
-            0 => {
-                // The unversioned cache stored modification timestamps as text.
+            0 | 1 => {
+                // Older caches are reconstructed from the vault.
                 transaction.execute_batch(
                     "DROP TABLE IF EXISTS notes;
                      CREATE TABLE notes (
@@ -126,7 +137,8 @@ impl Index {
                          created TEXT NOT NULL,
                          modified INTEGER NOT NULL,
                          content_hash TEXT NOT NULL,
-                         sync_state TEXT NOT NULL
+                         sync_state TEXT NOT NULL,
+                         is_kanban INTEGER NOT NULL
                      );",
                 )?;
                 transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -147,8 +159,66 @@ impl Index {
     }
 
     pub fn refresh(&mut self, vault: &Vault, state: impl Fn(&Note) -> SyncState) -> Result<()> {
-        let notes = vault.list_notes()?;
-        self.replace_notes(&notes, state)
+        let transaction = self.0.transaction()?;
+        transaction.execute("DELETE FROM notes", [])?;
+        let mut ids = BTreeSet::new();
+        for (path, _) in vault.note_files()? {
+            let note = vault.read_path(&path)?;
+            if !ids.insert(note.id) {
+                return Err(notepad_vault::Error::Exists(path).into());
+            }
+            Self::write(&transaction, &Entry::from_note(&note, state(&note)))?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Update the cache while reusing entries whose path and modification time match.
+    /// For files read, `state` receives the new entry and any previous entry at that path.
+    pub fn sync_with_vault(
+        &mut self,
+        vault: &Vault,
+        state: impl Fn(&Entry, Option<&Entry>) -> SyncState,
+    ) -> Result<()> {
+        let transaction = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut remaining: BTreeMap<_, _> = Self::read_entries(&transaction)?
+            .into_iter()
+            .map(|entry| (entry.path.clone(), entry))
+            .collect();
+        let mut ids = BTreeSet::new();
+        for (path, modified) in vault.note_files()? {
+            let previous = remaining.remove(&path);
+            // shortcut: same-mtime edits go unseen until mtime changes, track file change times if needed.
+            if let Some(entry) = previous
+                .as_ref()
+                .filter(|entry| entry.modified == modified_millis(modified))
+            {
+                if !ids.insert(entry.id) {
+                    return Err(notepad_vault::Error::Exists(path).into());
+                }
+                continue;
+            }
+            let note = vault.read_path(&path)?;
+            if !ids.insert(note.id) {
+                return Err(notepad_vault::Error::Exists(path).into());
+            }
+            let mut entry = Entry::from_note(&note, SyncState::Unknown);
+            entry.sync_state = state(&entry, previous.as_ref());
+            // Another note's stale row may still hold this path (paths are unique).
+            transaction.execute(
+                "DELETE FROM notes WHERE path=?1 AND id<>?2",
+                [portable_path(&path), note.id.to_string()],
+            )?;
+            Self::write(&transaction, &entry)?;
+        }
+        // A moved note may still have the same ID after its path has been updated.
+        for path in remaining.keys() {
+            transaction.execute("DELETE FROM notes WHERE path=?1", [portable_path(path)])?;
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn replace_notes(
@@ -171,10 +241,11 @@ impl Index {
 
     fn write(connection: &Connection, entry: &Entry) -> rusqlite::Result<()> {
         connection.execute(
-            "INSERT INTO notes (id,path,title,created,modified,content_hash,sync_state)
-            VALUES (?1,?2,?3,?4,?5,?6,?7)
+            "INSERT INTO notes (id,path,title,created,modified,content_hash,sync_state,is_kanban)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
             ON CONFLICT(id) DO UPDATE SET path=excluded.path,title=excluded.title,created=excluded.created,
-            modified=excluded.modified,content_hash=excluded.content_hash,sync_state=excluded.sync_state",
+            modified=excluded.modified,content_hash=excluded.content_hash,
+            sync_state=excluded.sync_state,is_kanban=excluded.is_kanban",
             params![
                 entry.id.to_string(),
                 portable_path(&entry.path),
@@ -183,6 +254,7 @@ impl Index {
                 entry.modified,
                 entry.content_hash,
                 entry.sync_state.as_str(),
+                entry.is_kanban,
             ],
         )?;
         Ok(())
@@ -212,8 +284,12 @@ impl Index {
     }
 
     pub fn entries(&self) -> Result<Vec<Entry>> {
+        Self::read_entries(&self.0)
+    }
+
+    fn read_entries(connection: &Connection) -> Result<Vec<Entry>> {
         let sql = format!("SELECT {ENTRY_COLUMNS} FROM notes ORDER BY path");
-        let mut statement = self.0.prepare(&sql)?;
+        let mut statement = connection.prepare(&sql)?;
         let rows = statement.query_map([], Entry::from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -222,7 +298,8 @@ impl Index {
         self.list_tree(TreeOrder::Title)
     }
 
-    /// List notes within each folder in ascending order, breaking ties by path.
+    /// List notes within each folder. Modification times sort newest first, then by title.
+    /// Other orders are ascending. Remaining ties are broken by path.
     /// Invalid creation timestamps sort before valid ones.
     pub fn list_tree(&self, order: TreeOrder) -> Result<Tree> {
         let mut entries = self.entries()?;
@@ -233,6 +310,12 @@ impl Index {
                     OffsetDateTime::parse(&entry.created, &Rfc3339).ok()
                 });
             }
+            TreeOrder::Modified => entries.sort_by(|left, right| {
+                right
+                    .modified
+                    .cmp(&left.modified)
+                    .then_with(|| left.title.cmp(&right.title))
+            }),
         }
         let mut root = Tree::default();
         for entry in entries {
@@ -256,6 +339,27 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn incremental_refresh_rejects_duplicate_ids_and_rolls_back() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::open(directory.path())?;
+        let duplicate_folder = vault.create_folder("", "a")?;
+        let original_folder = vault.create_folder("", "z")?;
+        let id = vault.create_note("初稿", original_folder)?;
+        let mut index = Index::open(&vault)?;
+        index.rebuild_from_vault(&vault)?;
+        let initial = index.get(id)?.expect("rebuilt note");
+
+        let duplicate = duplicate_folder.join(format!("{id}.md"));
+        fs::write(vault.root().join(duplicate), "# 修訂\n")?;
+        assert!(matches!(
+            index.sync_with_vault(&vault, |_, _| SyncState::Modified),
+            Err(Error::Vault(notepad_vault::Error::Exists(path))) if path == initial.path
+        ));
+        assert_eq!(index.entries()?, vec![initial]);
+        Ok(())
+    }
 
     #[test]
     fn rebuild_and_update() -> Result<()> {
@@ -317,6 +421,36 @@ mod tests {
     }
 
     #[test]
+    fn tree_sorts_by_newest_modification_then_title() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::open(directory.path())?;
+        let folder = vault.create_folder("", "專案")?;
+        for (name, title, seconds) in [
+            ("first.md", "Zeta", 200),
+            ("second.md", "Alpha", 100),
+            ("third.md", "Beta", 200),
+        ] {
+            let path = vault.root().join(&folder).join(name);
+            fs::write(&path, format!("---\ntitle: {title}\n---\n"))?;
+            fs::File::options()
+                .write(true)
+                .open(path)?
+                .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))?;
+        }
+        let mut index = Index::open(&vault)?;
+        index.rebuild_from_vault(&vault)?;
+
+        let tree = index.list_tree(TreeOrder::Modified)?;
+        let titles: Vec<_> = tree.folders["專案"]
+            .notes
+            .iter()
+            .map(|note| note.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Beta", "Zeta", "Alpha"]);
+        Ok(())
+    }
+
+    #[test]
     fn deleted_database_can_be_rebuilt_from_active_notes() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let vault = Vault::open(directory.path())?;
@@ -366,6 +500,28 @@ mod tests {
             Index::open(&vault),
             Err(Error::UnsupportedSchema(version)) if version == newer
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn replaces_version_one_schema_and_rebuilds_board_marker() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::open(directory.path())?;
+        let connection = Connection::open(vault.root().join(INDEX_PATH))?;
+        connection.execute_batch(
+            "CREATE TABLE notes (
+                id TEXT NOT NULL PRIMARY KEY, path TEXT UNIQUE NOT NULL, title TEXT NOT NULL,
+                created TEXT NOT NULL, modified INTEGER NOT NULL, content_hash TEXT NOT NULL,
+                sync_state TEXT NOT NULL
+            );
+            PRAGMA user_version = 1;",
+        )?;
+        drop(connection);
+
+        let id = vault.create_note_with_text("看板", "", notepad_kanban::TEMPLATE)?;
+        let mut index = Index::open(&vault)?;
+        index.rebuild_from_vault(&vault)?;
+        assert!(index.get(id)?.expect("rebuilt board").is_kanban);
         Ok(())
     }
 }

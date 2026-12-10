@@ -6,9 +6,9 @@
 
 | 路徑 | 用途 |
 |---|---|
-| `preview.html` | 獨立預覽頁 HTML 範本。包含嚴格 CSP、`<style id="theme-vars">/*THEME_VARS*/</style>` 與 `<main id="content"><!--BODY--></main>` 佔位符、`<html>` 上的 `data-theme` 屬性（`light`／`dark`），以及內嵌腳本（程式碼複製按鈕、Mermaid 初始化與逐區塊錯誤處理、外部連結補上 `rel="noopener"`）。 |
+| `preview.html` | 獨立預覽頁 HTML 範本。包含嚴格 CSP、`<style id="theme-vars">/*THEME_VARS*/</style>` 與 `<main id="content"><!--BODY--></main>` 佔位符、`<html>` 上的 `data-theme` 屬性（`light`／`dark`），以及內嵌腳本（程式碼複製按鈕、Mermaid 按需動態載入／初始化與逐區塊錯誤處理、外部連結補上 `rel="noopener"`）。 |
 | `style.css` | 預覽頁樣式表。使用 `notepad-theme` 產生的全部 22 個 CSS 變數（附預設淺／深色 fallback），含中文友善字型堆疊、約 40 個中文字（`80ch`）置中內文寬度、codebox 標題列與水平捲動、Mermaid 置中，以及 `@media print` 白底黑字列印規則。 |
-| `mermaid.min.js` | Mermaid **11.17.2** 官方 UMD 打包檔（MIT 授權），會定義 `window.mermaid`；`preview.html` 以 `startOnLoad:false`、`securityLevel:"strict"`、`flowchart.htmlLabels:false` 初始化後呼叫 `mermaid.run()`。 |
+| `mermaid.min.js` | Mermaid **11.17.2** 官方 UMD 打包檔（MIT 授權），會定義 `window.mermaid`；`preview.html` 僅在頁面含有 `pre.mermaid` 區塊時動態載入此檔，並以 `startOnLoad:false`、`securityLevel:"strict"`、`flowchart.htmlLabels:false` 初始化後呼叫 `mermaid.run()`。 |
 | `themes/*.toml` | 內建淺色／深色配色主題定義（Default、Solarized、Nord），由 `notepad-theme` 讀取並轉為 CSS 變數。 |
 
 ## 範本替換約定（CLI 與桌面 App）

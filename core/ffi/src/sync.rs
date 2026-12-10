@@ -1,8 +1,9 @@
 use std::sync::PoisonError;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use notepad_sync::{
-    CredentialError, Credentials, LocalDirRemote, RemoteStorage, Schedule, Scheduler, WebDavRemote,
+    CredentialError, Credentials, Deletions, LocalDirRemote, RemoteStorage, Schedule, Scheduler,
+    WebDavRemote,
 };
 use notepad_vault::Vault;
 
@@ -14,6 +15,23 @@ pub enum SyncTarget {
     None,
     LocalDir { path: String },
     WebDav { url: String, username: String },
+}
+
+/// 達到大量刪除門檻時的處理方式。
+#[derive(uniffi::Enum)]
+pub enum DeletionPolicy {
+    /// 先停下並回傳 `CoreError::MassDeletion`。
+    Ask,
+    /// 刪除範圍與指紋相符才繼續刪除。
+    Allow { fingerprint: u64 },
+    /// 刪除範圍與指紋相符才從另一端還原檔案。
+    Restore { fingerprint: u64 },
+}
+
+#[derive(Clone, Copy, uniffi::Record)]
+pub struct DeletionLimit {
+    pub percent: u32,
+    pub min_files: u32,
 }
 
 #[derive(uniffi::Record)]
@@ -35,14 +53,32 @@ pub trait SyncListener: Send + Sync {
 
 #[uniffi::export]
 impl NotepadCore {
-    pub fn sync_now(&self, target: SyncTarget) -> Result<SyncReport, CoreError> {
+    pub fn sync_now(
+        &self,
+        target: SyncTarget,
+        deletions: DeletionPolicy,
+        limit: DeletionLimit,
+    ) -> Result<SyncReport, CoreError> {
         let remote = target.open_remote()?;
-        run_sync(&self.vault()?, remote.as_deref())
+        let deletions = match deletions {
+            DeletionPolicy::Ask => Deletions::Ask,
+            DeletionPolicy::Allow { fingerprint } => Deletions::Confirmed {
+                fingerprint,
+                restore: false,
+            },
+            DeletionPolicy::Restore { fingerprint } => Deletions::Confirmed {
+                fingerprint,
+                restore: true,
+            },
+        };
+        run_sync(&self.vault()?, remote.as_deref(), deletions, limit)
     }
 
     pub fn start_auto_sync(
         &self,
         target: SyncTarget,
+        interval_minutes: u32,
+        limit: DeletionLimit,
         listener: Box<dyn SyncListener>,
     ) -> Result<(), CoreError> {
         let Some(remote) = target.open_remote()? else {
@@ -50,9 +86,13 @@ impl NotepadCore {
             return Ok(());
         };
         let vault = self.vault()?;
-        let scheduler = Scheduler::start(Schedule::default(), move || {
+        let schedule = Schedule {
+            periodic: Duration::from_secs(u64::from(interval_minutes.clamp(1, 24 * 60)) * 60),
+            ..Schedule::default()
+        };
+        let scheduler = Scheduler::start(schedule, move || {
             listener.on_sync_started();
-            match run_sync(&vault, Some(remote.as_ref())) {
+            match run_sync(&vault, Some(remote.as_ref()), Deletions::Ask, limit) {
                 Ok(report) => listener.on_sync_finished(report),
                 Err(error) => listener.on_sync_failed(error),
             }
@@ -143,9 +183,18 @@ fn webdav_account(url: &str, username: &str) -> String {
     format!("webdav:{username}@{url}")
 }
 
-fn run_sync(vault: &Vault, remote: Option<&dyn RemoteStorage>) -> Result<SyncReport, CoreError> {
+fn run_sync(
+    vault: &Vault,
+    remote: Option<&dyn RemoteStorage>,
+    deletions: Deletions,
+    limit: DeletionLimit,
+) -> Result<SyncReport, CoreError> {
+    let limit = notepad_sync::DeletionLimit {
+        percent: limit.percent,
+        min_files: limit.min_files as usize,
+    };
     let report = match remote {
-        Some(remote) => notepad_sync::sync(vault, remote)?,
+        Some(remote) => notepad_sync::sync_with(vault, remote, deletions, limit)?,
         None => notepad_sync::SyncReport::default(),
     };
     Ok(SyncReport {
@@ -161,6 +210,23 @@ fn run_sync(vault: &Vault, remote: Option<&dyn RemoteStorage>) -> Result<SyncRep
 impl From<notepad_sync::Error> for CoreError {
     fn from(error: notepad_sync::Error) -> Self {
         let message = error.to_string();
+        if let notepad_sync::Error::MassDeletion {
+            deleted,
+            total,
+            local_missing,
+            remote_missing,
+            fingerprint,
+        } = error
+        {
+            return Self::MassDeletion {
+                message,
+                deleted: count_u32(deleted),
+                total: count_u32(total),
+                local_missing: count_u32(local_missing),
+                remote_missing: count_u32(remote_missing),
+                fingerprint,
+            };
+        }
         if error.is_auth_failure() {
             Self::Auth { message }
         } else {

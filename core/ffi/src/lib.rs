@@ -1,6 +1,7 @@
 uniffi::setup_scaffolding!();
 
 mod editor;
+mod kanban;
 mod notes;
 mod preview;
 mod sync;
@@ -9,6 +10,7 @@ mod tests;
 mod watch;
 
 pub use editor::*;
+pub use kanban::*;
 pub use notes::*;
 pub use preview::*;
 pub use sync::*;
@@ -26,6 +28,16 @@ pub enum CoreError {
     Sync { message: String },
     #[error("{message}")]
     Auth { message: String },
+    /// 未確認的刪除範圍同時達到比例與檔案數門檻。
+    #[error("{message}")]
+    MassDeletion {
+        message: String,
+        deleted: u32,
+        total: u32,
+        local_missing: u32,
+        remote_missing: u32,
+        fingerprint: u64,
+    },
     #[error("{message}")]
     Unsupported { message: String },
 }

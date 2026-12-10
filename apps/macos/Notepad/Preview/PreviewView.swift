@@ -50,7 +50,16 @@ private enum PreviewHTMLBuilder {
         return BundleTemplate(html: html, baseURL: folderURL)
     }()
 
-    static func buildPage(content: PreviewContent) -> (html: String, baseURL: URL?) {
+    /// 預覽沿用編輯器字型與字級：預設 14 點對應預覽原本的 16px
+    static func fontCSS(family: String, size: Double) -> String {
+        let pixels = (16 * size / AppState.defaultEditorFontSize * 10).rounded() / 10
+        let name = family.filter { !"\"\\<>;{}".contains($0) }
+        let stack = name.isEmpty ? "" : "font-family: \"\(name)\", var(--font-sans);"
+        // 字級只套用在螢幕上，列印沿用 style.css 的列印字級
+        return "\nbody { \(stack) }\n@media screen { body { font-size: \(pixels)px; } }"
+    }
+
+    static func buildPage(content: PreviewContent, fontCSS: String) -> (html: String, baseURL: URL?) {
         let safeDataTheme = content.dataTheme == "dark" ? "dark" : "light"
 
         guard let template = cachedTemplate else {
@@ -68,7 +77,7 @@ private enum PreviewHTMLBuilder {
 
         // 2. 替換主題 CSS 變數佔位符
         if let range = page.range(of: "/*THEME_VARS*/") {
-            page.replaceSubrange(range, with: content.themeCss)
+            page.replaceSubrange(range, with: content.themeCss + fontCSS)
         }
 
         // 3. 最後替換正文 HTML，確保筆記原文含上述佔位字樣時不會干擾前面替換
@@ -113,6 +122,9 @@ private enum PreviewHTMLBuilder {
 
 /// 將 `WKWebView` 包裝為 SwiftUI 預覽檢視，支援非同步渲染、主題切換、捲動位置保留、外部連結攔截與列印
 struct PreviewView: NSViewRepresentable {
+    /// 所有預覽共用同一個暫存資料區，避免每次切換預覽都新建一個
+    @MainActor private static let dataStore = WKWebsiteDataStore.nonPersistent()
+
     let tabID: String
     let noteTitle: String
     let markdown: String
@@ -122,6 +134,11 @@ struct PreviewView: NSViewRepresentable {
     let appState: AppState
     var onScrollPositionChange: (@MainActor (Double) -> Void)?
     var onAppearanceChange: (@MainActor (Bool) -> Void)?
+    var onOpenNoteLink: (@MainActor (String) -> Void)?
+
+    @MainActor private var fontCSS: String {
+        PreviewHTMLBuilder.fontCSS(family: appState.editorFontFamily, size: appState.editorFontSize)
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -133,7 +150,7 @@ struct PreviewView: NSViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(schemeHandler, forURLScheme: VaultSchemeHandler.scheme)
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = Self.dataStore
 
         let webView = PreviewWKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
@@ -153,12 +170,14 @@ struct PreviewView: NSViewRepresentable {
             noteTitle: noteTitle,
             initialScrollPosition: initialScrollPosition,
             appState: appState,
-            onScrollPositionChange: onScrollPositionChange
+            onScrollPositionChange: onScrollPositionChange,
+            onOpenNoteLink: onOpenNoteLink
         )
         context.coordinator.renderIfNeeded(
             markdown: markdown,
             themeID: themeID,
-            vaultPath: vaultPath
+            vaultPath: vaultPath,
+            fontCSS: fontCSS
         )
 
         return webView
@@ -170,6 +189,7 @@ struct PreviewView: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.noteTitle = noteTitle
         coordinator.onScrollPositionChange = onScrollPositionChange
+        coordinator.onOpenNoteLink = onOpenNoteLink
 
         if coordinator.tabID != tabID {
             coordinator.switchTab(
@@ -183,7 +203,8 @@ struct PreviewView: NSViewRepresentable {
         coordinator.renderIfNeeded(
             markdown: markdown,
             themeID: themeID,
-            vaultPath: vaultPath
+            vaultPath: vaultPath,
+            fontCSS: fontCSS
         )
     }
 
@@ -203,10 +224,12 @@ struct PreviewView: NSViewRepresentable {
         private(set) var tabID: String = ""
         var noteTitle: String = ""
         var onScrollPositionChange: (@MainActor (Double) -> Void)?
+        var onOpenNoteLink: (@MainActor (String) -> Void)?
 
         private var lastRenderedMarkdown: String?
         private var lastRenderedThemeID: String?
         private var lastRenderedVaultPath: String?
+        private var lastRenderedFontCSS: String?
         private var previewBaseURL: URL?
 
         private var renderTask: Task<Void, Never>?
@@ -227,7 +250,8 @@ struct PreviewView: NSViewRepresentable {
             noteTitle: String,
             initialScrollPosition: Double,
             appState: AppState,
-            onScrollPositionChange: (@MainActor (Double) -> Void)?
+            onScrollPositionChange: (@MainActor (Double) -> Void)?,
+            onOpenNoteLink: (@MainActor (String) -> Void)?
         ) {
             self.webView = webView
             self.schemeHandler = schemeHandler
@@ -235,6 +259,7 @@ struct PreviewView: NSViewRepresentable {
             self.noteTitle = noteTitle
             self.appState = appState
             self.onScrollPositionChange = onScrollPositionChange
+            self.onOpenNoteLink = onOpenNoteLink
 
             let initialY = initialScrollPosition.isFinite ? max(0, initialScrollPosition) : 0
             self.pendingScrollToRestore = initialY
@@ -310,9 +335,10 @@ struct PreviewView: NSViewRepresentable {
             schemeHandler = nil
             appState = nil
             onScrollPositionChange = nil
+            onOpenNoteLink = nil
         }
 
-        func renderIfNeeded(markdown: String, themeID: String, vaultPath: String) {
+        func renderIfNeeded(markdown: String, themeID: String, vaultPath: String, fontCSS: String) {
             if lastRenderedVaultPath != vaultPath {
                 schemeHandler?.updateVaultPath(vaultPath)
             }
@@ -320,6 +346,7 @@ struct PreviewView: NSViewRepresentable {
             guard lastRenderedMarkdown != markdown
                 || lastRenderedThemeID != themeID
                 || lastRenderedVaultPath != vaultPath
+                || lastRenderedFontCSS != fontCSS
             else {
                 return
             }
@@ -328,6 +355,7 @@ struct PreviewView: NSViewRepresentable {
             lastRenderedMarkdown = markdown
             lastRenderedThemeID = themeID
             lastRenderedVaultPath = vaultPath
+            lastRenderedFontCSS = fontCSS
 
             renderTask?.cancel()
             delayedPrintTask?.cancel()
@@ -364,7 +392,7 @@ struct PreviewView: NSViewRepresentable {
 
                 webView.underPageBackgroundColor = NSColor(hex: backgroundHex) ?? .textBackgroundColor
 
-                let built = PreviewHTMLBuilder.buildPage(content: content)
+                let built = PreviewHTMLBuilder.buildPage(content: content, fontCSS: fontCSS)
                 self.previewBaseURL = built.baseURL
                 webView.loadHTMLString(built.html, baseURL: built.baseURL)
             }
@@ -513,6 +541,11 @@ struct PreviewView: NSViewRepresentable {
                     decisionHandler(.cancel)
                     return
                 }
+                if isVaultMarkdownLink(requestURL) {
+                    handleVaultMarkdownLink(requestURL)
+                    decisionHandler(.cancel)
+                    return
+                }
                 if isSameDocumentAnchor(requestURL, currentURL: webView.url) {
                     decisionHandler(.allow)
                     scheduleScrollCapture()
@@ -538,16 +571,49 @@ struct PreviewView: NSViewRepresentable {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
-            if let url = navigationAction.request.url,
-               let scheme = url.scheme?.lowercased(),
-               scheme == "http" || scheme == "https" || scheme == "mailto"
-            {
-                NSWorkspace.shared.open(url)
+            if let url = navigationAction.request.url {
+                if let scheme = url.scheme?.lowercased(),
+                   scheme == "http" || scheme == "https" || scheme == "mailto"
+                {
+                    NSWorkspace.shared.open(url)
+                } else if isVaultMarkdownLink(url) {
+                    handleVaultMarkdownLink(url)
+                }
             }
             return nil
         }
 
         // MARK: - URL Policy Helpers
+
+        private func isVaultMarkdownLink(_ url: URL) -> Bool {
+            guard url.scheme?.lowercased() == VaultSchemeHandler.scheme else {
+                return false
+            }
+            let absolute = url.absoluteString
+            let schemeColon = "\(VaultSchemeHandler.scheme):"
+            guard absolute.count > schemeColon.count,
+                  absolute.prefix(schemeColon.count).caseInsensitiveCompare(schemeColon) == .orderedSame
+            else {
+                return false
+            }
+            var rawPath = String(absolute.dropFirst(schemeColon.count))
+            if rawPath.hasPrefix("//") {
+                rawPath = String(rawPath.dropFirst(2))
+            }
+            if let cutIndex = rawPath.firstIndex(where: { $0 == "#" || $0 == "?" }) {
+                rawPath = String(rawPath[..<cutIndex])
+            }
+            let decoded = rawPath.removingPercentEncoding ?? rawPath
+            return decoded.lowercased().hasSuffix(".md")
+        }
+
+        private func handleVaultMarkdownLink(_ url: URL) {
+            if let onOpenNoteLink {
+                onOpenNoteLink(url.absoluteString)
+            } else {
+                appState?.openNoteLink(href: url.absoluteString, allowExternalHTTP: false)
+            }
+        }
 
         private func isAllowedInitialLoad(_ url: URL) -> Bool {
             if url.absoluteString == "about:blank" {

@@ -5,25 +5,33 @@ struct TabBarView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 0) {
-                    ForEach(appState.tabs) { tab in
-                        TabItemView(
-                            tab: tab,
-                            isSelected: appState.selectedTabID == tab.id,
-                            onSelect: {
-                                appState.selectTab(id: tab.id)
-                            },
-                            onClose: {
-                                appState.closeTab(id: tab.id)
-                            },
-                            onDropPayload: { payloads in
-                                handleDrop(payloads: payloads, ontoTabID: tab.id)
-                            }
-                        )
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(appState.tabs) { tab in
+                            TabItemView(
+                                tab: tab,
+                                isSelected: appState.selectedTabID == tab.id,
+                                onSelect: {
+                                    appState.selectTab(id: tab.id)
+                                },
+                                onClose: {
+                                    appState.closeTab(id: tab.id)
+                                },
+                                onDropPayload: { payloads in
+                                    handleDrop(payloads: payloads, ontoTabID: tab.id)
+                                }
+                            )
+                            .id(tab.id)
 
-                        Divider()
-                            .frame(height: 18)
+                            Divider()
+                                .frame(height: 18)
+                        }
+                    }
+                }
+                .onChange(of: appState.selectedTabID, initial: true) { _, selectedID in
+                    if let selectedID {
+                        proxy.scrollTo(selectedID)
                     }
                 }
             }
@@ -42,6 +50,20 @@ struct TabBarView: View {
             .buttonStyle(.plain)
             .foregroundStyle(Color.secondary)
             .help("新增筆記 (⌘N)")
+            .accessibilityLabel("新增筆記")
+
+            Button {
+                appState.createBoard()
+            } label: {
+                Image(systemName: "rectangle.split.3x1")
+                    .font(.callout)
+                    .frame(width: 30, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.secondary)
+            .help("新增看板 (⌘⇧N)")
+            .accessibilityLabel("新增看板")
         }
         .frame(height: 34)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -78,17 +100,31 @@ private struct TabItemView: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if tab.mode == .preview {
-                Image(systemName: "eye")
-                    .font(.caption2)
-                    .foregroundStyle(Color.secondary)
-            }
+            Button(action: onSelect) {
+                HStack(spacing: 6) {
+                    if tab.mode == .preview {
+                        Image(systemName: "eye")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                    } else if tab.mode == .board {
+                        Image(systemName: "rectangle.split.3x1")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                    }
 
-            Text(displayTitle)
-                .font(.callout)
-                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                    Text(displayTitle)
+                        .font(.callout)
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.leading, 12)
+                .frame(minWidth: 62, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(displayTitle)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             Button {
                 onClose()
@@ -96,7 +132,8 @@ private struct TabItemView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(Color.secondary)
-                    .frame(width: 16, height: 16)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
                     .background(
                         Circle()
                             .fill(isHovered ? Color.primary.opacity(0.08) : Color.clear)
@@ -105,8 +142,8 @@ private struct TabItemView: View {
             .buttonStyle(.plain)
             .opacity(isSelected || isHovered ? 1 : 0.45)
             .help("關閉分頁 (⌘W)")
+            .accessibilityLabel("關閉「\(displayTitle)」分頁")
         }
-        .padding(.leading, 12)
         .padding(.trailing, 8)
         .frame(minWidth: 96, maxWidth: 200, minHeight: 34, maxHeight: 34)
         .contentShape(Rectangle())
@@ -121,9 +158,7 @@ private struct TabItemView: View {
                 .fill(isDropTargeted ? Color.accentColor : Color.clear)
                 .frame(width: 2)
         }
-        .onTapGesture {
-            onSelect()
-        }
+        .help(displayTitle)
         .onHover { hovering in
             isHovered = hovering
         }

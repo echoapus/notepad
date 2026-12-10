@@ -28,6 +28,25 @@ struct ContentView: View {
         } message: {
             Text(appState.errorMessage ?? "")
         }
+        .alert(
+            "同步會刪除大量檔案",
+            isPresented: Binding(
+                get: { syncController.deletionAlert != nil },
+                set: { if !$0 { syncController.dismissDeletion() } }
+            ),
+            presenting: syncController.deletionAlert
+        ) { pending in
+            Button("這次先不同步", role: .cancel) { syncController.dismissDeletion() }
+                .keyboardShortcut(.defaultAction)
+            Button("從另一端還原") {
+                syncController.resolveDeletion(.restore(fingerprint: pending.fingerprint))
+            }
+            Button("把刪除同步到另一端", role: .destructive) {
+                syncController.resolveDeletion(.allow(fingerprint: pending.fingerprint))
+            }
+        } message: { pending in
+            Text("本機少了 \(pending.localMissing) 個、遠端少了 \(pending.remoteMissing) 個（共 \(pending.total) 個已同步檔案）。")
+        }
         .sheet(isPresented: $appState.isShowingTrash) {
             TrashView {
                 appState.handleTrashChanged()

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use quick_xml::escape::resolve_xml_entity;
@@ -402,7 +403,12 @@ fn status_error(method: &str, path: &str, status: StatusCode) -> Error {
         _ if status.is_server_error() => "server error",
         _ => "unexpected response",
     };
-    Error::WebDav(format!("{method} {path}: {detail} ({status})"))
+    let message = format!("{method} {path}: {detail} ({status})");
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        Error::Auth(message)
+    } else {
+        Error::WebDav(message)
+    }
 }
 
 fn mutation_status(method: &str, path: &str, status: StatusCode, conditional: bool) -> Result<()> {
@@ -418,17 +424,31 @@ fn mutation_status(method: &str, path: &str, status: StatusCode, conditional: bo
     }
 }
 
+fn is_loopback_host(url: &Url) -> bool {
+    if let Some(domain) = url.domain() {
+        return domain.eq_ignore_ascii_case("localhost");
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if let Some(ipv6) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return ipv6.parse::<Ipv6Addr>().is_ok_and(|ip| ip.is_loopback());
+    }
+    host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 fn collection_url(input: &str) -> Result<Url> {
     let mut url = Url::parse(input).map_err(remote_error)?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.has_host()
+        || (url.scheme() == "http" && !is_loopback_host(&url))
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
     {
         return Err(Error::Invalid(
-            "expected an HTTP(S) WebDAV collection URL without credentials, query, or fragment"
+            "expected an HTTP(S) WebDAV collection URL (HTTP only on loopback) without credentials, query, or fragment"
                 .into(),
         ));
     }
@@ -967,5 +987,24 @@ mod tests {
             mutation_status("PUT", "note.md", StatusCode::PRECONDITION_FAILED, true),
             Err(Error::Changed(path)) if path == "note.md"
         ));
+    }
+
+    #[test]
+    fn rejects_plain_http_for_non_loopback_hosts() {
+        assert!(matches!(
+            collection_url("http://example.com/dav/"),
+            Err(Error::Invalid(_))
+        ));
+        assert!(collection_url("https://example.com/dav/").is_ok());
+        assert!(collection_url("http://localhost:8080/dav/").is_ok());
+        assert!(collection_url("http://127.0.0.1:8080/dav/").is_ok());
+        assert!(collection_url("http://[::1]:8080/dav/").is_ok());
+    }
+
+    #[test]
+    fn status_error_marks_auth_failures() {
+        assert!(status_error("PROPFIND", "/dav/", StatusCode::UNAUTHORIZED).is_auth_failure());
+        assert!(status_error("PROPFIND", "/dav/", StatusCode::FORBIDDEN).is_auth_failure());
+        assert!(!status_error("PROPFIND", "/dav/", StatusCode::NOT_FOUND).is_auth_failure());
     }
 }

@@ -4,6 +4,7 @@ private enum SidebarPrompt: Identifiable {
     case newFolder(parentPath: String)
     case renameNote(NoteSummary)
     case renameFolder(FolderNode)
+    case moveNote(NoteSummary)
 
     var id: String {
         switch self {
@@ -13,48 +14,23 @@ private enum SidebarPrompt: Identifiable {
             return "renameNote:\(note.id)"
         case .renameFolder(let folder):
             return "renameFolder:\(folder.path)"
+        case .moveNote(let note):
+            return "moveNote:\(note.id)"
         }
     }
 
-    var title: String {
-        switch self {
-        case .newFolder:
-            return "新增資料夾"
-        case .renameNote:
-            return "重新命名筆記"
-        case .renameFolder:
-            return "重新命名資料夾"
-        }
-    }
+    typealias TextFields = (title: String, placeholder: String, initialValue: String, confirm: String)
 
-    var placeholder: String {
+    var textFields: TextFields? {
         switch self {
         case .newFolder:
-            return "輸入資料夾名稱"
-        case .renameNote:
-            return "輸入新標題"
-        case .renameFolder:
-            return "輸入新資料夾名稱"
-        }
-    }
-
-    var initialValue: String {
-        switch self {
-        case .newFolder:
-            return ""
+            return ("新增資料夾", "輸入資料夾名稱", "", "建立")
         case .renameNote(let note):
-            return note.title
+            return ("重新命名筆記", "輸入新標題", note.title, "重新命名")
         case .renameFolder(let folder):
-            return folder.name
-        }
-    }
-
-    var confirmButtonTitle: String {
-        switch self {
-        case .newFolder:
-            return "建立"
-        case .renameNote, .renameFolder:
-            return "重新命名"
+            return ("重新命名資料夾", "輸入新資料夾名稱", folder.name, "重新命名")
+        case .moveNote:
+            return nil
         }
     }
 }
@@ -65,6 +41,8 @@ struct SidebarView: View {
     @State private var filterText: String = ""
     @State private var activePrompt: SidebarPrompt?
     @State private var isRootDropTargeted: Bool = false
+    @State private var collapsedFolders: Set<String> = []
+    @FocusState private var isTreeFocused: Bool
 
     private var trimmedFilter: String {
         filterText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,8 +65,14 @@ struct SidebarView: View {
             footerBar
         }
         .sheet(item: $activePrompt) { prompt in
-            SidebarTextPromptSheet(prompt: prompt) { submittedValue in
-                handlePromptSubmit(prompt: prompt, value: submittedValue)
+            if case .moveNote(let note) = prompt {
+                FolderPickerSheet(note: note, root: appState.tree) { folder in
+                    handlePromptSubmit(prompt: prompt, value: folder)
+                }
+            } else if let fields = prompt.textFields {
+                SidebarTextPromptSheet(fields: fields) { submittedValue in
+                    handlePromptSubmit(prompt: prompt, value: submittedValue)
+                }
             }
         }
     }
@@ -116,6 +100,7 @@ struct SidebarView: View {
                     }
                     .buttonStyle(.plain)
                     .help("清除篩選")
+                    .accessibilityLabel("清除篩選")
                 }
             }
             .padding(.horizontal, 7)
@@ -149,6 +134,16 @@ struct SidebarView: View {
                         Text("依建立時間排序")
                     }
                 }
+
+                Button {
+                    appState.setTreeOrder(.modified)
+                } label: {
+                    if appState.treeOrder == .modified {
+                        Label("依修改時間排序", systemImage: "checkmark")
+                    } else {
+                        Text("依修改時間排序")
+                    }
+                }
             } label: {
                 Image(systemName: "arrow.up.arrow.down")
                     .font(.callout)
@@ -156,15 +151,37 @@ struct SidebarView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .help("排序方式")
+            .accessibilityLabel("排序方式")
 
             Button {
-                appState.createNote(in: "")
+                activePrompt = .newFolder(parentPath: "")
+            } label: {
+                Image(systemName: "folder.badge.plus")
+                    .font(.callout)
+            }
+            .buttonStyle(.borderless)
+            .help("新增資料夾")
+            .accessibilityLabel("新增資料夾")
+
+            Button {
+                appState.createNote()
             } label: {
                 Image(systemName: "square.and.pencil")
                     .font(.callout)
             }
             .buttonStyle(.borderless)
             .help("新增筆記 (⌘N)")
+            .accessibilityLabel("新增筆記")
+
+            Button {
+                appState.createBoard()
+            } label: {
+                Image(systemName: "rectangle.split.3x1")
+                    .font(.callout)
+            }
+            .buttonStyle(.borderless)
+            .help("新增看板 (⌘⇧N)")
+            .accessibilityLabel("新增看板")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -173,36 +190,50 @@ struct SidebarView: View {
     // MARK: - Tree Content
 
     private var treeContent: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
-                if let root = displayedTree {
-                    if root.folders.isEmpty && root.notes.isEmpty {
-                        emptyTreePlaceholder
-                    } else {
-                        ForEach(root.folders, id: \.path) { folder in
-                            FolderBranchView(
-                                folder: folder,
-                                forceExpanded: !trimmedFilter.isEmpty,
-                                onPrompt: { activePrompt = $0 }
-                            )
-                        }
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if let root = displayedTree {
+                        if root.folders.isEmpty && root.notes.isEmpty {
+                            emptyTreePlaceholder
+                        } else {
+                            ForEach(root.folders, id: \.path) { folder in
+                                FolderBranchView(
+                                    folder: folder,
+                                    forceExpanded: !trimmedFilter.isEmpty,
+                                    collapsedFolders: $collapsedFolders,
+                                    onPrompt: { activePrompt = $0 },
+                                    onOpenNote: selectNote
+                                )
+                            }
 
-                        ForEach(root.notes, id: \.id) { note in
-                            NoteRowView(
-                                note: note,
-                                onPrompt: { activePrompt = $0 }
-                            )
+                            ForEach(root.notes, id: \.id) { note in
+                                NoteRowView(
+                                    note: note,
+                                    onPrompt: { activePrompt = $0 },
+                                    onOpenNote: selectNote
+                                )
+                                .id(note.id)
+                            }
                         }
+                    } else if appState.isLoadingTree {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 28)
                     }
-                } else if appState.isLoadingTree {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 28)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .focusable()
+            .focused($isTreeFocused)
+            .onMoveCommand { direction in
+                if let note = adjacentVisibleNote(direction) {
+                    selectNote(note)
+                    proxy.scrollTo(note.id)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
@@ -226,6 +257,9 @@ struct SidebarView: View {
             Button("新增筆記") {
                 appState.createNote(in: "")
             }
+            Button("新增看板") {
+                appState.createBoard(in: "")
+            }
             Button("新增資料夾") {
                 activePrompt = .newFolder(parentPath: "")
             }
@@ -243,7 +277,13 @@ struct SidebarView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Button("新增第一則筆記") {
-                    appState.createNote(in: "")
+                    appState.createNote()
+                }
+                .buttonStyle(.link)
+                .font(.callout)
+
+                Button("新增看板") {
+                    appState.createBoard()
                 }
                 .buttonStyle(.link)
                 .font(.callout)
@@ -280,6 +320,26 @@ struct SidebarView: View {
 
     // MARK: - Helpers
 
+    private func selectNote(_ note: NoteSummary) {
+        isTreeFocused = true
+        appState.openNote(note)
+    }
+
+    private func adjacentVisibleNote(_ direction: MoveCommandDirection) -> NoteSummary? {
+        guard let root = displayedTree, direction == .up || direction == .down else { return nil }
+        let notes = visibleNotes(in: root)
+        guard let index = notes.firstIndex(where: { $0.id == appState.selectedTabID }) else {
+            return direction == .up ? notes.last : notes.first
+        }
+        let target = index + (direction == .up ? -1 : 1)
+        return notes.indices.contains(target) ? notes[target] : nil
+    }
+
+    private func visibleNotes(in folder: FolderNode) -> [NoteSummary] {
+        let children = folder.folders.filter { !trimmedFilter.isEmpty || !collapsedFolders.contains($0.path) }
+        return children.flatMap { visibleNotes(in: $0) } + folder.notes
+    }
+
     private func filterFolder(_ folder: FolderNode, query: String) -> FolderNode? {
         let matchedNotes = folder.notes.filter { note in
             let title = note.title.isEmpty ? "未命名筆記" : note.title
@@ -308,6 +368,8 @@ struct SidebarView: View {
             appState.renameNote(id: note.id, newTitle: value)
         case .renameFolder(let folder):
             appState.renameFolder(path: folder.path, newName: value)
+        case .moveNote(let note):
+            appState.moveNote(id: note.id, toFolder: value)
         }
     }
 }
@@ -319,20 +381,33 @@ private struct FolderBranchView: View {
 
     let folder: FolderNode
     let forceExpanded: Bool
+    @Binding var collapsedFolders: Set<String>
     let onPrompt: (SidebarPrompt) -> Void
+    let onOpenNote: (NoteSummary) -> Void
 
-    @State private var isExpanded: Bool = true
     @State private var isDropTargeted: Bool = false
 
     private var expandedBinding: Binding<Bool> {
         Binding(
-            get: { forceExpanded ? true : isExpanded },
-            set: { newValue in
-                if !forceExpanded {
-                    isExpanded = newValue
+            get: { forceExpanded || !collapsedFolders.contains(folder.path) },
+            set: { isExpanded in
+                guard !forceExpanded else { return }
+                if isExpanded {
+                    collapsedFolders.remove(folder.path)
+                } else {
+                    collapsedFolders.insert(folder.path)
                 }
             }
         )
+    }
+
+    private var isEmptyOnDisk: Bool {
+        guard folder.folders.isEmpty, folder.notes.isEmpty, let vaultPath = appState.vaultPath else {
+            return false
+        }
+        let url = URL(fileURLWithPath: vaultPath, isDirectory: true)
+            .appendingPathComponent(folder.path, isDirectory: true)
+        return (try? FileManager.default.contentsOfDirectory(atPath: url.path))?.isEmpty == true
     }
 
     var body: some View {
@@ -342,15 +417,19 @@ private struct FolderBranchView: View {
                     FolderBranchView(
                         folder: childFolder,
                         forceExpanded: forceExpanded,
-                        onPrompt: onPrompt
+                        collapsedFolders: $collapsedFolders,
+                        onPrompt: onPrompt,
+                        onOpenNote: onOpenNote
                     )
                 }
 
                 ForEach(folder.notes, id: \.id) { note in
                     NoteRowView(
                         note: note,
-                        onPrompt: onPrompt
+                        onPrompt: onPrompt,
+                        onOpenNote: onOpenNote
                     )
+                    .id(note.id)
                 }
             }
             .padding(.leading, 6)
@@ -397,6 +476,9 @@ private struct FolderBranchView: View {
                 Button("新增筆記") {
                     appState.createNote(in: folder.path)
                 }
+                Button("新增看板") {
+                    appState.createBoard(in: folder.path)
+                }
                 Button("新增資料夾") {
                     onPrompt(.newFolder(parentPath: folder.path))
                 }
@@ -411,6 +493,7 @@ private struct FolderBranchView: View {
                 Button("刪除資料夾", role: .destructive) {
                     appState.deleteFolder(path: folder.path)
                 }
+                .disabled(!isEmptyOnDisk)
             }
         }
     }
@@ -423,6 +506,7 @@ private struct NoteRowView: View {
 
     let note: NoteSummary
     let onPrompt: (SidebarPrompt) -> Void
+    let onOpenNote: (NoteSummary) -> Void
 
     private var displayTitle: String {
         note.title.isEmpty ? "未命名筆記" : note.title
@@ -436,12 +520,19 @@ private struct NoteRowView: View {
         note.title.contains("(衝突 ")
     }
 
+    private var iconName: String {
+        if isConflictCopy {
+            return "exclamationmark.triangle.fill"
+        }
+        return note.isKanban ? "rectangle.split.3x1" : "doc.text"
+    }
+
     var body: some View {
         Button {
-            appState.openNote(note)
+            onOpenNote(note)
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: isConflictCopy ? "exclamationmark.triangle.fill" : "doc.text")
+                Image(systemName: iconName)
                     .font(.callout)
                     .foregroundStyle(
                         isConflictCopy
@@ -467,9 +558,10 @@ private struct NoteRowView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .help(isConflictCopy ? "同步衝突副本：\(displayTitle)" : displayTitle)
         .draggable(DragPayload.note(note.id)) {
-            Label(displayTitle, systemImage: "doc.text")
+            Label(displayTitle, systemImage: note.isKanban ? "rectangle.split.3x1" : "doc.text")
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -478,11 +570,17 @@ private struct NoteRowView: View {
             Button("新增筆記") {
                 appState.createNote(in: note.folder)
             }
+            Button("新增看板") {
+                appState.createBoard(in: note.folder)
+            }
             Button("新增資料夾") {
                 onPrompt(.newFolder(parentPath: note.folder))
             }
             Button("重新命名") {
                 onPrompt(.renameNote(note))
+            }
+            Button("移至資料夾…") {
+                onPrompt(.moveNote(note))
             }
             Divider()
             Button("在 Finder 中顯示") {
@@ -496,20 +594,56 @@ private struct NoteRowView: View {
     }
 }
 
+private struct FolderPickerSheet: View {
+    let note: NoteSummary
+    let root: FolderNode?
+    let onMove: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("移至資料夾")
+                .font(.headline)
+            List(root.map { folders(in: $0) } ?? [], id: \.path) { folder in
+                Button(folder.path.isEmpty ? "筆記資料夾" : folder.path) {
+                    onMove(folder.path)
+                    dismiss()
+                }
+                .disabled(folder.path == note.folder)
+            }
+
+            HStack {
+                Spacer()
+                Button("取消", role: .cancel) {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 340, height: 280)
+    }
+
+    private func folders(in folder: FolderNode) -> [FolderNode] {
+        [folder] + folder.folders.flatMap { folders(in: $0) }
+    }
+}
+
 // MARK: - Text Prompt Sheet
 
 private struct SidebarTextPromptSheet: View {
-    let prompt: SidebarPrompt
+    let fields: SidebarPrompt.TextFields
     let onSubmit: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
     @FocusState private var isFocused: Bool
 
-    init(prompt: SidebarPrompt, onSubmit: @escaping (String) -> Void) {
-        self.prompt = prompt
+    init(fields: SidebarPrompt.TextFields, onSubmit: @escaping (String) -> Void) {
+        self.fields = fields
         self.onSubmit = onSubmit
-        self._text = State(initialValue: prompt.initialValue)
+        self._text = State(initialValue: fields.initialValue)
     }
 
     private var canSubmit: Bool {
@@ -518,10 +652,10 @@ private struct SidebarTextPromptSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(prompt.title)
+            Text(fields.title)
                 .font(.headline)
 
-            TextField(prompt.placeholder, text: $text)
+            TextField(fields.placeholder, text: $text)
                 .textFieldStyle(.roundedBorder)
                 .focused($isFocused)
                 .onSubmit {
@@ -535,7 +669,7 @@ private struct SidebarTextPromptSheet: View {
                 }
                 .keyboardShortcut(.cancelAction)
 
-                Button(prompt.confirmButtonTitle) {
+                Button(fields.confirm) {
                     submitIfValid()
                 }
                 .buttonStyle(.borderedProminent)

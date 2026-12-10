@@ -7,7 +7,7 @@ final class MarkdownNSTextView: NSTextView {
     static let defaultHorizontalInset: CGFloat = 24
     static let defaultVerticalInset: CGFloat = 20
     static let minimumReadableLineWidth: CGFloat = 480
-    static let targetCJKCharactersPerLine: CGFloat = 40
+    static let defaultMaxLineWidthChars: Int = 80
 
     var codeBoxes: [CodeBoxRange] = []
     var isCodeBoxesUpToDate: Bool = false
@@ -20,6 +20,7 @@ final class MarkdownNSTextView: NSTextView {
     var onImportImageData: ((Data, Int?) -> Void)?
 
     private(set) var limitLineWidth: Bool = true
+    private(set) var maxLineWidthChars: Int = defaultMaxLineWidthChars
     private(set) var lineWidthReferenceFont: NSFont = NSFont.systemFont(ofSize: 14)
 
     private var cachedCodeBoxLayouts: [CodeBoxVisualLayout] = []
@@ -78,25 +79,34 @@ final class MarkdownNSTextView: NSTextView {
         return true
     }
 
-    /// 依目前可用寬度、行寬限制開關與基準字型計算水平 `textContainerInset`
+    /// 依目前可用寬度、行寬限制開關、最大行寬字元數與基準字型計算水平 `textContainerInset`
     static func horizontalTextContainerInset(
         availableWidth: CGFloat,
         limitLineWidth: Bool,
+        maxLineWidthChars: Int = defaultMaxLineWidthChars,
         font: NSFont,
         lineFragmentPadding: CGFloat
     ) -> CGFloat {
         guard limitLineWidth, availableWidth > defaultHorizontalInset * 2 else {
             return defaultHorizontalInset
         }
+        let clampedChars = max(1, maxLineWidthChars)
         let cjkCharWidth = ("中" as NSString).size(withAttributes: [.font: font]).width
-        let readableWidth = max(minimumReadableLineWidth, ceil(cjkCharWidth * targetCJKCharactersPerLine))
+        let targetCJKChars = CGFloat(clampedChars) / 2.0
+        let minWidth = minimumReadableLineWidth * min(1, CGFloat(clampedChars) / CGFloat(defaultMaxLineWidthChars))
+        let readableWidth = max(minWidth, ceil(cjkCharWidth * targetCJKChars))
         let targetContainerWidth = readableWidth + lineFragmentPadding * 2
         let centeredInset = floor((availableWidth - targetContainerWidth) / 2)
         return max(defaultHorizontalInset, centeredInset)
     }
 
-    func updateLineWidthConfiguration(limitLineWidth: Bool, referenceFont: NSFont) {
+    func updateLineWidthConfiguration(
+        limitLineWidth: Bool,
+        maxLineWidthChars: Int = defaultMaxLineWidthChars,
+        referenceFont: NSFont
+    ) {
         self.limitLineWidth = limitLineWidth
+        self.maxLineWidthChars = maxLineWidthChars
         self.lineWidthReferenceFont = referenceFont
         updateLineWidthInsetIfNeeded(availableWidth: currentAvailableWidthForInset)
     }
@@ -110,6 +120,7 @@ final class MarkdownNSTextView: NSTextView {
         let targetHorizontalInset = Self.horizontalTextContainerInset(
             availableWidth: availableWidth,
             limitLineWidth: limitLineWidth,
+            maxLineWidthChars: maxLineWidthChars,
             font: lineWidthReferenceFont,
             lineFragmentPadding: linePadding
         )
@@ -655,20 +666,21 @@ struct MarkdownEditorView: NSViewRepresentable {
         coordinator.detach()
     }
 
+    @MainActor
     private func configurePlainTextEditor(_ textView: MarkdownNSTextView) {
         textView.drawsBackground = false
 
-        // 純文字編輯器設定：停用富文本與自動取代
+        // 純文字編輯器設定：停用富文本，自動替換與拼字檢查依使用者偏好套用
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsImageEditing = false
         textView.usesFontPanel = false
         textView.usesRuler = false
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticQuoteSubstitutionEnabled = controller.smartQuotes
+        textView.isAutomaticDashSubstitutionEnabled = controller.smartDashes
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.isContinuousSpellCheckingEnabled = false
+        textView.isContinuousSpellCheckingEnabled = controller.spellCheck
         textView.isGrammarCheckingEnabled = false
         textView.isAutomaticDataDetectionEnabled = false
         textView.isAutomaticLinkDetectionEnabled = false
