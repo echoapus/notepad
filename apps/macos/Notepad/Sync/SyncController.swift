@@ -210,6 +210,12 @@ final class SyncController: ObservableObject {
         conflicts = []
     }
 
+    /// 停止排程但保留同步狀態（iOS 進入背景時用）；回傳的工作在同步執行緒結束後完成
+    func pause() -> Task<Void, Never>? {
+        stopScheduler()
+        return lifecycleTask
+    }
+
     func syncNow() {
         if status == .pausedForDeletion {
             showDeletionAlert()

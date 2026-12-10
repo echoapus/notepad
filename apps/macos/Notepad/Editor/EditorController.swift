@@ -30,6 +30,9 @@ private func queryFormatState(text: String, cursor: UInt32) -> FormatStateInfo {
 /// 單一開啟分頁的編輯器控制器：負責載入／自動儲存、非同步語法上色、主題配色與字數統計
 @MainActor
 final class EditorController: ObservableObject {
+    /// 同步進行中暫停所有編輯，避免和同步寫入的內容衝突（由 ContentView 依同步狀態設定）
+    static var isSyncLocked = false
+
     // MARK: - Published State
 
     @Published private(set) var text: String = ""
@@ -548,7 +551,7 @@ final class EditorController: ObservableObject {
 
     /// 套用來自核心 `applyFormat` 或看板操作等工具的文字修改（保留復原堆疊、排程字數統計與自動儲存）
     func apply(_ edit: TextEdit, undoManager: UndoManager? = nil, actionName: String? = nil) {
-        guard isLoaded else { return }
+        guard isLoaded, !Self.isSyncLocked else { return }
 
         if let textView {
             let currentLength = (textView.string as NSString).length

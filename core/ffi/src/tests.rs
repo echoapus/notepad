@@ -512,7 +512,7 @@ fn triggering_auto_sync_calls_started_and_finished_on_the_worker() {
     core.stop_auto_sync();
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 #[test]
 fn webdav_credentials_are_unsupported_without_a_platform_store() {
     let url = "https://example.invalid/dav/".to_owned();

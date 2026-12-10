@@ -6,11 +6,17 @@ private final class SaveState: @unchecked Sendable {
     let queue = DispatchQueue(label: "notepad.ios.editor.save", qos: .utility)
     var diskText = ""
     var lastWrittenVersion: UInt64 = 0
+    var lastWrittenSummary: NoteSummary?
+    /// 發生衝突時磁碟上的版本；「保留我的版本」只在磁碟仍是這個版本時覆寫
+    var conflictDiskText: String?
 }
 
 /// 單一筆記的 iOS 編輯器控制器：負責背景載入、防抖自動儲存、衝突解決、非同步語法上色與格式套用
 @MainActor
 final class NoteEditorController: ObservableObject {
+    /// 同步進行中暫停所有編輯，避免和同步寫入的內容衝突（由 AppModel 依同步狀態設定）
+    static var isSyncLocked = false
+
     // MARK: - Published State
 
     @Published private(set) var text: String = ""
@@ -52,6 +58,7 @@ final class NoteEditorController: ObservableObject {
     private var saveDebounceTask: Task<Void, Never>?
 
     private var highlightGeneration: UInt64 = 0
+    private var reloadGeneration: UInt64 = 0
     private var editVersion: UInt64 = 0
     private var lastSavedVersion: UInt64 = 0
     private var inFlightSaveVersion: UInt64?
@@ -187,6 +194,9 @@ final class NoteEditorController: ObservableObject {
         guard isLoaded, !isDirty, !isSaving, !hasSaveConflict, loadTask == nil, let core else { return }
         let id = noteID
         let coreRef = core
+        reloadGeneration &+= 1
+        let generation = reloadGeneration
+        let startVersion = editVersion
 
         Task { [weak self] in
             guard let doc = try? await Task.detached(priority: .utility, operation: {
@@ -194,7 +204,10 @@ final class NoteEditorController: ObservableObject {
             }).value else {
                 return
             }
+            // 較舊的讀取或讀取期間有新編輯時不套用，避免舊內容蓋掉新內容
             guard let self,
+                  generation == self.reloadGeneration,
+                  startVersion == self.editVersion,
                   self.isLoaded,
                   !self.isDirty,
                   !self.isSaving,
@@ -219,6 +232,8 @@ final class NoteEditorController: ObservableObject {
         saveState.queue.sync {
             saveState.diskText = doc.text
             saveState.lastWrittenVersion = 0
+            saveState.lastWrittenSummary = nil
+            saveState.conflictDiskText = nil
         }
         loadError = nil
         isLoaded = true
@@ -231,6 +246,7 @@ final class NoteEditorController: ObservableObject {
         isResolvingConflict = false
         pendingHighlightResult = nil
         lastHighlight = nil
+        reloadGeneration &+= 1
 
         if resetSelection {
             selection = NSRange(location: 0, length: 0)
@@ -252,6 +268,8 @@ final class NoteEditorController: ObservableObject {
         }
 
         isResolvingConflict = true
+        // 讀取期間不可編輯，避免新輸入被載入的版本蓋掉
+        textView?.isEditable = false
         let id = noteID
         let coreRef = core
         Task { [weak self] in
@@ -268,6 +286,7 @@ final class NoteEditorController: ObservableObject {
                 guard let self else { return }
                 self.isResolvingConflict = false
                 self.hasSaveConflict = false
+                self.textView?.isEditable = true
                 self.onError?(error)
             }
         }
@@ -292,12 +311,14 @@ final class NoteEditorController: ObservableObject {
         hasSaveConflict = false
 
         state.queue.async { [weak self] in
-            let result = Result { () -> (NoteSummary, String) in
-                let savedSummary = try coreRef.saveNote(id: id, text: snapshot)
-                let reloaded = try coreRef.readNote(id: id)
-                state.diskText = reloaded.text
+            let result = Result { () -> NoteDocument in
+                let expected = try state.conflictDiskText ?? coreRef.readNote(id: id).text
+                let document = try coreRef.saveNoteIfUnchanged(id: id, text: snapshot, expected: expected)
+                state.diskText = document.text
                 state.lastWrittenVersion = version
-                return (savedSummary, reloaded.text)
+                state.lastWrittenSummary = document.summary
+                state.conflictDiskText = nil
+                return document
             }
 
             Task { @MainActor [weak self] in
@@ -305,16 +326,17 @@ final class NoteEditorController: ObservableObject {
                 self.inFlightSaveVersion = nil
                 self.isSaving = false
                 switch result {
-                case .success(let (savedSummary, _)):
-                    self.summary = savedSummary
+                case .success(let document):
+                    self.summary = document.summary
                     self.lastSavedVersion = version
                     self.isDirty = self.editVersion != version
-                    self.onSaved?(savedSummary)
+                    self.onSaved?(document.summary)
                     if self.isDirty {
                         self.flushSave()
                     }
                 case .failure(let error):
-                    self.onError?(error)
+                    // 提示期間檔案又被改過時重新詢問
+                    self.handleSaveError(error)
                 }
             }
         }
@@ -323,7 +345,7 @@ final class NoteEditorController: ObservableObject {
     // MARK: - Formatting & UITextViewDelegate Hooks
 
     func applyFormatCommand(_ command: FormatCommand) {
-        guard isLoaded else { return }
+        guard isLoaded, !Self.isSyncLocked else { return }
         if let textView, textView.markedTextRange != nil {
             textView.unmarkText()
         }
@@ -342,7 +364,7 @@ final class NoteEditorController: ObservableObject {
     }
 
     func apply(_ edit: TextEdit) {
-        guard isLoaded else { return }
+        guard isLoaded, !Self.isSyncLocked else { return }
 
         if let textView {
             let currentText = textView.text ?? ""
@@ -403,6 +425,8 @@ final class NoteEditorController: ObservableObject {
 
     func handleTextDidChange() {
         guard !isApplyingProgrammaticText, isLoaded, let textView else { return }
+        // 輸入法組字中的文字尚未確定，不記錄也不存檔；確定後會再觸發一次
+        guard textView.markedTextRange == nil else { return }
         let updatedText = textView.text ?? ""
         selection = clampedRange(textView.selectedRange, in: updatedText)
         recordEditedText(updatedText)
@@ -480,6 +504,7 @@ final class NoteEditorController: ObservableObject {
                 )
                 state.diskText = document.text
                 state.lastWrittenVersion = version
+                state.lastWrittenSummary = document.summary
                 return document
             }
 
@@ -510,14 +535,9 @@ final class NoteEditorController: ObservableObject {
     func flushSaveSync() -> Bool {
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
-        guard isLoaded,
-              !hasSaveConflict,
-              !isResolvingConflict,
-              editVersion != lastSavedVersion,
-              let core
-        else {
-            return true
-        }
+        guard isLoaded, editVersion != lastSavedVersion, let core else { return true }
+        // 有未解決的衝突時沒有存檔，回報失敗讓呼叫端保留草稿
+        guard !hasSaveConflict, !isResolvingConflict else { return false }
 
         let snapshotVersion = editVersion
         let snapshotText = text
@@ -525,9 +545,10 @@ final class NoteEditorController: ObservableObject {
         let id = noteID
 
         do {
-            let document: NoteDocument? = try state.queue.sync {
+            let savedSummary: NoteSummary? = try state.queue.sync {
                 if state.lastWrittenVersion == snapshotVersion {
-                    return nil
+                    // 背景存檔已寫入，但它的完成回呼會因下面清掉 inFlightSaveVersion 而略過
+                    return state.lastWrittenSummary
                 }
                 let saved = try core.saveNoteIfUnchanged(
                     id: id,
@@ -536,15 +557,16 @@ final class NoteEditorController: ObservableObject {
                 )
                 state.diskText = saved.text
                 state.lastWrittenVersion = snapshotVersion
-                return saved
+                state.lastWrittenSummary = saved.summary
+                return saved.summary
             }
             lastSavedVersion = snapshotVersion
             inFlightSaveVersion = nil
             isSaving = false
             isDirty = false
-            if let document {
-                summary = document.summary
-                onSaved?(document.summary)
+            if let savedSummary {
+                summary = savedSummary
+                onSaved?(savedSummary)
             }
             return true
         } catch {
@@ -558,7 +580,36 @@ final class NoteEditorController: ObservableObject {
     private func handleSaveError(_ error: Error) {
         if Self.isExternalModificationError(error) {
             hasSaveConflict = true
+            // 記下提示當下磁碟上的版本（同一個佇列，所以「保留我的版本」一定讀得到）
+            if let core {
+                let id = noteID
+                let state = saveState
+                state.queue.async {
+                    state.conflictDiskText = try? core.readNote(id: id).text
+                }
+            }
         } else {
+            onError?(error)
+        }
+    }
+
+    /// 離開筆記或進入背景時無法存檔（衝突、筆記已不存在）：把草稿另存成新筆記，避免遺失
+    func preserveUnsavedDraft() {
+        guard isLoaded, editVersion != lastSavedVersion, let core else { return }
+        let draft = text
+        let title = summary?.title ?? "筆記"
+        let folder = summary?.folder ?? ""
+        do {
+            let copyTitle = "\(title)（未儲存的編輯）"
+            let copy = try core.createNote(title: copyTitle, folder: folder)
+            _ = try core.saveNote(id: copy.id, text: draft)
+            // 草稿的 front matter 帶著原標題，改回副本標題
+            let renamed = try core.renameNote(id: copy.id, title: copyTitle)
+            lastSavedVersion = editVersion
+            isDirty = false
+            hasSaveConflict = false
+            onSaved?(renamed)
+        } catch {
             onError?(error)
         }
     }

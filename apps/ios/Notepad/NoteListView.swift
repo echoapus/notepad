@@ -45,10 +45,6 @@ struct NoteListView: View {
             Button("取消", role: .cancel) {}
             Button("儲存") {
                 let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty else {
-                    model.report(CoreError.InvalidInput(message: "請輸入名稱。"))
-                    return
-                }
                 switch request {
                 case .newNote(let folder): model.createNote(in: folder, title: name)
                 case .newFolder(let parent): model.createFolder(in: parent, name: name)
@@ -56,6 +52,8 @@ struct NoteListView: View {
                 case .renameFolder(let folder): model.renameFolder(folder.path, name: name)
                 }
             }
+            // 在提示框裡再跳錯誤提示會被系統略過，所以空白名稱直接不能按
+            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .alert("確認刪除", isPresented: $isConfirmingDeletion, presenting: deletion) { item in
             Button("取消", role: .cancel) {}

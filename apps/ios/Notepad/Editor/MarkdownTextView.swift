@@ -76,6 +76,15 @@ struct MarkdownTextView: UIViewRepresentable {
             self.controller = nil
         }
 
+        /// 打字、貼上、聽寫都會先問這裡；同步中一律拒絕
+        func textView(
+            _ textView: UITextView,
+            shouldChangeTextIn range: NSRange,
+            replacementText text: String
+        ) -> Bool {
+            !NoteEditorController.isSyncLocked
+        }
+
         func textViewDidChange(_ textView: UITextView) {
             controller?.handleTextDidChange()
         }

@@ -254,43 +254,28 @@ struct PreviewView: UIViewRepresentable {
 
         // MARK: - WKNavigationDelegate
 
+        // 用 async 版本：iOS 18 SDK 的 decisionHandler 版本簽名不同，舊寫法可能不會被呼叫
         func webView(
             _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction,
-            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
-        ) {
-            guard let requestURL = navigationAction.request.url else {
-                decisionHandler(.cancel)
-                return
-            }
+            decidePolicyFor navigationAction: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
+            guard let requestURL = navigationAction.request.url else { return .cancel }
 
             let scheme = requestURL.scheme?.lowercased()
 
             if navigationAction.navigationType == .linkActivated || navigationAction.targetFrame == nil {
                 if scheme == "http" || scheme == "https" || scheme == "mailto" {
-                    UIApplication.shared.open(requestURL)
-                    decisionHandler(.cancel)
-                    return
+                    _ = await UIApplication.shared.open(requestURL)
+                    return .cancel
                 }
                 if isVaultMarkdownLink(requestURL) {
                     onOpenNoteLink?(requestURL.absoluteString)
-                    decisionHandler(.cancel)
-                    return
+                    return .cancel
                 }
-                if isSameDocumentAnchor(requestURL, currentURL: webView.url) {
-                    decisionHandler(.allow)
-                    return
-                }
-                decisionHandler(.cancel)
-                return
+                return isSameDocumentAnchor(requestURL, currentURL: webView.url) ? .allow : .cancel
             }
 
-            if isAllowedInitialLoad(requestURL) {
-                decisionHandler(.allow)
-                return
-            }
-
-            decisionHandler(.cancel)
+            return isAllowedInitialLoad(requestURL) ? .allow : .cancel
         }
 
         // MARK: - WKUIDelegate

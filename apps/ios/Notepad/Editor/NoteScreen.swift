@@ -11,7 +11,7 @@ struct NoteScreen: View {
 
     @StateObject private var controller: NoteEditorController
     @State private var isPreview: Bool = false
-    @State private var hasUserToggledMode: Bool = false
+    @State private var hasAppliedInitialMode: Bool = false
 
     init(noteID: String) {
         self.noteID = noteID
@@ -53,7 +53,7 @@ struct NoteScreen: View {
                 PreviewView(
                     markdown: controller.text,
                     themeID: resolvedThemeID,
-                    vaultPath: model.core?.vaultPath() ?? "",
+                    vaultPath: model.vaultPath,
                     editorFontSize: model.editorFontSize,
                     onOpenNoteLink: { href in
                         model.openNoteLink(href)
@@ -64,6 +64,18 @@ struct NoteScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // iOS 沒有狀態列，同步鎖定編輯時在上方提示
+        .overlay(alignment: .top) {
+            if model.sync.status == .syncing, !isPreview, controller.isLoaded {
+                Label("同步中，暫時無法編輯", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.footnote)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 8)
+                    .allowsHitTesting(false)
+            }
+        }
         .navigationTitle(noteTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -98,10 +110,11 @@ struct NoteScreen: View {
         .onChange(of: coreIdentity, initial: true) { _, _ in
             configureControllerIfReady()
         }
-        .onChange(of: isKanbanNote, initial: true) { _, isKanban in
-            if isKanban && !hasUserToggledMode {
-                isPreview = true
-            }
+        // 只在剛載入時決定預設模式；編輯中加上 kanban: true 不會把人踢到預覽
+        .onChange(of: controller.isLoaded, initial: true) { _, isLoaded in
+            guard isLoaded, !hasAppliedInitialMode else { return }
+            hasAppliedInitialMode = true
+            if isKanbanNote { isPreview = true }
         }
         .onChange(of: resolvedThemeID) { _, newThemeID in
             controller.updateTheme(themeID: newThemeID)
@@ -113,12 +126,26 @@ struct NoteScreen: View {
             controller.reloadFromDiskIfClean()
         }
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .inactive || newPhase == .background {
+            if newPhase == .inactive {
                 controller.flushSaveSync()
+            } else if newPhase == .background {
+                saveOrPreserveDraft()
+            }
+        }
+        .onAppear {
+            model.flushOpenNote = { [controller] id in
+                id != controller.noteID || controller.flushSaveSync()
             }
         }
         .onDisappear {
-            controller.flushSaveSync()
+            saveOrPreserveDraft()
+        }
+    }
+
+    /// 畫面即將消失時存不了檔（衝突、筆記已刪除），草稿另存成新筆記
+    private func saveOrPreserveDraft() {
+        if !controller.flushSaveSync() {
+            controller.preserveUnsavedDraft()
         }
     }
 
@@ -138,7 +165,6 @@ struct NoteScreen: View {
     }
 
     private func toggleMode() {
-        hasUserToggledMode = true
         if !isPreview {
             controller.dismissKeyboard()
             controller.flushSave()
