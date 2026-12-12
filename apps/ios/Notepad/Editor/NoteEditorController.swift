@@ -601,7 +601,13 @@ final class NoteEditorController: ObservableObject {
         let folder = summary?.folder ?? ""
         do {
             let copyTitle = "\(title)（未儲存的編輯）"
-            let copy = try core.createNote(title: copyTitle, folder: folder)
+            let copy: NoteSummary
+            do {
+                copy = try core.createNote(title: copyTitle, folder: folder)
+            } catch {
+                guard !folder.isEmpty else { throw error }
+                copy = try core.createNote(title: copyTitle, folder: "")
+            }
             _ = try core.saveNote(id: copy.id, text: draft)
             // 草稿的 front matter 帶著原標題，改回副本標題
             let renamed = try core.renameNote(id: copy.id, title: copyTitle)

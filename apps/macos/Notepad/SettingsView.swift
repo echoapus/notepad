@@ -257,13 +257,13 @@ struct SettingsView: View {
             .disabled(isWorkingOnVault)
 
             Section {
-                Picker("新筆記預設資料夾", selection: $appState.defaultNoteFolder) {
-                    Text("根目錄").tag("")
+                Picker("新筆記預設筆記本", selection: $appState.defaultNoteFolder) {
+                    Text("未分類").tag("")
                     ForEach(availableFolderPaths, id: \.self) { path in
                         Text(path).tag(path)
                     }
                     if !appState.defaultNoteFolder.isEmpty && !availableFolderPaths.contains(appState.defaultNoteFolder) {
-                        Text("\(appState.defaultNoteFolder)（不存在，將改存於根目錄）").tag(appState.defaultNoteFolder)
+                        Text("\(appState.defaultNoteFolder)（不存在，將改存於未分類）").tag(appState.defaultNoteFolder)
                     }
                 }
                 .disabled(appState.core == nil)

@@ -110,13 +110,7 @@ impl RemoteStorage for LocalDirRemote {
                 Ok(RemoteEntry {
                     path: portable_path(&relative),
                     is_dir,
-                    etag: if is_dir {
-                        None
-                    } else {
-                        let bytes = read_file(&path)?
-                            .ok_or_else(|| Error::Changed(portable_path(&relative)))?;
-                        Some(etag(&bytes))
-                    },
+                    etag: None,
                     modified: metadata.modified().ok(),
                     size: if is_dir { 0 } else { metadata.len() },
                 })

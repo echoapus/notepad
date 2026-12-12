@@ -25,6 +25,7 @@ targets:
       - path: Notepad
         excludes:
           - Info.plist
+      - path: ../../resources/AppIcons.xcassets
       - path: ../../resources/preview.html
         group: Preview
         buildPhase:
@@ -71,6 +72,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.notepad
         PRODUCT_NAME: Notepad
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/../Frameworks"

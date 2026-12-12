@@ -24,11 +24,11 @@ private enum SidebarPrompt: Identifiable {
     var textFields: TextFields? {
         switch self {
         case .newFolder:
-            return ("新增資料夾", "輸入資料夾名稱", "", "建立")
+            return ("新增筆記本", "輸入筆記本名稱", "", "建立")
         case .renameNote(let note):
             return ("重新命名筆記", "輸入新標題", note.title, "重新命名")
         case .renameFolder(let folder):
-            return ("重新命名資料夾", "輸入新資料夾名稱", folder.name, "重新命名")
+            return ("重新命名筆記本", "輸入新筆記本名稱", folder.name, "重新命名")
         case .moveNote:
             return nil
         }
@@ -156,12 +156,12 @@ struct SidebarView: View {
             Button {
                 activePrompt = .newFolder(parentPath: "")
             } label: {
-                Image(systemName: "folder.badge.plus")
+                Image(systemName: "book.closed")
                     .font(.callout)
             }
             .buttonStyle(.borderless)
-            .help("新增資料夾")
-            .accessibilityLabel("新增資料夾")
+            .help("新增筆記本")
+            .accessibilityLabel("新增筆記本")
 
             Button {
                 appState.createNote()
@@ -207,13 +207,14 @@ struct SidebarView: View {
                                 )
                             }
 
-                            ForEach(root.notes, id: \.id) { note in
-                                NoteRowView(
-                                    note: note,
+                            if !root.notes.isEmpty {
+                                FolderBranchView(
+                                    folder: FolderNode(name: "未分類", path: "", folders: [], notes: root.notes),
+                                    forceExpanded: !trimmedFilter.isEmpty,
+                                    collapsedFolders: $collapsedFolders,
                                     onPrompt: { activePrompt = $0 },
                                     onOpenNote: selectNote
                                 )
-                                .id(note.id)
                             }
                         }
                     } else if appState.isLoadingTree {
@@ -260,7 +261,7 @@ struct SidebarView: View {
             Button("新增看板") {
                 appState.createBoard(in: "")
             }
-            Button("新增資料夾") {
+            Button("新增筆記本") {
                 activePrompt = .newFolder(parentPath: "")
             }
             Divider()
@@ -337,7 +338,7 @@ struct SidebarView: View {
 
     private func visibleNotes(in folder: FolderNode) -> [NoteSummary] {
         let children = folder.folders.filter { !trimmedFilter.isEmpty || !collapsedFolders.contains($0.path) }
-        return children.flatMap { visibleNotes(in: $0) } + folder.notes
+        return children.flatMap { visibleNotes(in: $0) } + ((folder.path.isEmpty && collapsedFolders.contains("") && trimmedFilter.isEmpty) ? [] : folder.notes)
     }
 
     private func filterFolder(_ folder: FolderNode, query: String) -> FolderNode? {
@@ -435,7 +436,7 @@ private struct FolderBranchView: View {
             .padding(.leading, 6)
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: expandedBinding.wrappedValue ? "folder.fill" : "folder")
+                Image(systemName: expandedBinding.wrappedValue ? "book.fill" : "book.closed")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
@@ -479,21 +480,22 @@ private struct FolderBranchView: View {
                 Button("新增看板") {
                     appState.createBoard(in: folder.path)
                 }
-                Button("新增資料夾") {
-                    onPrompt(.newFolder(parentPath: folder.path))
-                }
-                Button("重新命名") {
-                    onPrompt(.renameFolder(folder))
+                if !folder.path.isEmpty {
+                    Button("重新命名") {
+                        onPrompt(.renameFolder(folder))
+                    }
                 }
                 Divider()
                 Button("在 Finder 中顯示") {
                     appState.revealFolderInFinder(folder)
                 }
                 Divider()
-                Button("刪除資料夾", role: .destructive) {
-                    appState.deleteFolder(path: folder.path)
+                if !folder.path.isEmpty {
+                    Button("刪除筆記本", role: .destructive) {
+                        appState.deleteFolder(path: folder.path)
+                    }
+                    .disabled(!isEmptyOnDisk)
                 }
-                .disabled(!isEmptyOnDisk)
             }
         }
     }
@@ -573,13 +575,10 @@ private struct NoteRowView: View {
             Button("新增看板") {
                 appState.createBoard(in: note.folder)
             }
-            Button("新增資料夾") {
-                onPrompt(.newFolder(parentPath: note.folder))
-            }
             Button("重新命名") {
                 onPrompt(.renameNote(note))
             }
-            Button("移至資料夾…") {
+            Button("移至筆記本…") {
                 onPrompt(.moveNote(note))
             }
             Divider()
@@ -603,10 +602,10 @@ private struct FolderPickerSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("移至資料夾")
+            Text("移至筆記本")
                 .font(.headline)
             List(root.map { folders(in: $0) } ?? [], id: \.path) { folder in
-                Button(folder.path.isEmpty ? "筆記資料夾" : folder.path) {
+                Button(folder.path.isEmpty ? "未分類" : folder.path) {
                     onMove(folder.path)
                     dismiss()
                 }

@@ -249,9 +249,12 @@ fn confirmation_expires_when_the_missing_side_changes() {
         min_files: 2,
         ..limit
     };
-    let report = sync_with(&pair.b, &pair.remote, confirmation, limit).unwrap();
-    assert_eq!(report.deleted_remote, 1);
+    assert!(matches!(
+        sync_with(&pair.b, &pair.remote, confirmation, limit),
+        Err(Error::MassDeletion { fingerprint, .. }) if fingerprint == updated
+    ));
     assert!(!pair.b.root().join(&path).exists());
+    assert_eq!(pair.remote_bytes(&path), original);
 }
 
 #[test]
@@ -593,23 +596,24 @@ fn remote_lists_size_and_checks_conditional_operations() {
     assert_eq!(entry.size, 3);
     assert!(entry.modified.is_some());
     assert!(!entry.is_dir);
-    let version = entry.etag.as_deref().unwrap();
+    assert!(entry.etag.is_none());
+    let version = remote.get(&entry.path).unwrap().unwrap().etag.unwrap();
     assert!(matches!(
         remote.create(&entry.path, b"x"),
         Err(Error::Changed(_))
     ));
 
-    remote.put(&entry.path, b"updated", Some(version)).unwrap();
+    remote.put(&entry.path, b"updated", Some(&version)).unwrap();
     assert!(matches!(
-        remote.put(&entry.path, b"x", Some(version)),
+        remote.put(&entry.path, b"x", Some(&version)),
         Err(Error::Changed(_))
     ));
     assert!(matches!(
-        remote.delete(&entry.path, Some(version)),
+        remote.delete(&entry.path, Some(&version)),
         Err(Error::Changed(_))
     ));
     assert!(matches!(
-        remote.move_file(&entry.path, "moved", Some(version)),
+        remote.move_file(&entry.path, "moved", Some(&version)),
         Err(Error::Changed(_))
     ));
     let latest = remote.get(&entry.path).unwrap().unwrap();

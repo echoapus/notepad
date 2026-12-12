@@ -91,11 +91,12 @@ impl Credentials {
 
     #[cfg(target_os = "ios")]
     fn entry(account: &str) -> keyring_core::Result<keyring_core::Entry> {
-        static STORE: std::sync::LazyLock<keyring_core::Result<()>> = std::sync::LazyLock::new(|| {
-            let store = apple_native_keyring_store::protected::Store::new()?;
-            keyring_core::set_default_store(store);
-            Ok(())
-        });
+        static STORE: std::sync::LazyLock<keyring_core::Result<()>> =
+            std::sync::LazyLock::new(|| {
+                let store = apple_native_keyring_store::protected::Store::new()?;
+                keyring_core::set_default_store(store);
+                Ok(())
+            });
         if STORE.is_err() {
             return Err(KeyringError::NoDefaultStore);
         }
