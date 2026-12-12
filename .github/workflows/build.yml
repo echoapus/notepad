@@ -1,0 +1,57 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust core (test, clippy, fmt)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  apple:
+    name: macOS and iOS apps
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build Rust core, Swift bindings and XCFramework
+        run: ./apps/macos/scripts/build-core.sh
+      - name: Build macOS app
+        working-directory: apps/macos
+        run: |
+          xcodegen
+          xcodebuild -project Notepad.xcodeproj -target Notepad -configuration Release \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+      - name: Build iOS app and tests (simulator)
+        working-directory: apps/ios
+        run: |
+          xcodegen
+          for target in Notepad NotepadTests; do
+            xcodebuild -project Notepad.xcodeproj -target "$target" -sdk iphonesimulator \
+              -configuration Debug ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+          done
