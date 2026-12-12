@@ -2,14 +2,22 @@
 
 設計依據：`docs/ARCHITECTURE.md`；需求：`docs/RFP.md`。使用者已將後續開發、整合與文件更新交由 Codex 處理。
 
-## 目前狀態（2026-12-02）
+## 目前狀態（2026-12-12）
 
-- 專案目前專注於 Apple Silicon macOS；雲端服務整合 M5 已取消。
-- M1、M2 的 Rust 核心與 WebDAV 已完成；全工作區測試、Clippy 與格式檢查已通過。WebDAV 已使用本機 WsgiDAV 驗證。
-- M3 的 Apple Silicon Release 已編譯並啟動；可直接開啟 `apps/macos/Notepad.app`。完整介面操作仍待實機驗收。
-- C3 的核心、FFI 與 macOS App 已接上 code box 內文及閉合圍欄位置。highlight 13 項、FFI 16 項測試和編輯器邊界隔離測試已通過。
-- 背景儲存、外部變更保護及儲存失敗時取消結束已用隔離資料夾驗證；其他介面流程仍待驗收。
-- 初始提交為 `b65f0b5`；目前修復、測試與文件更新尚未提交。建置產物不納入 Git。
+- 專案支援 Apple Silicon macOS 與 iOS／iPadOS；雲端服務整合 M5 已取消。
+- M1、M2 的 Rust 核心與 WebDAV 已完成；WebDAV 已使用本機 WsgiDAV 驗證。
+- M3 macOS App 已編譯並啟動；完整介面操作仍待實機驗收。M6 iOS／iPadOS App 已加入（2026-12-10）。
+- M7 筆記本（`feature/notebooks` 分支）：筆記本改為 App 內分類，舊資料夾一次性移轉（ARCHITECTURE 5.3、5.4）。
+  - Rust 核心（vault、index、sync、ffi、CLI）完成；全工作區 169 個測試、Clippy 與格式檢查通過。
+  - macOS（Codex 撰寫）與 iOS（agy 撰寫）已依 `docs/FFI.md` 新契約修改，尚未編譯。
+  - 已由 Codex 與 Gemini 交叉審查，找出的問題均已修正。
+  - 待辦：在 Mac 執行 `apps/macos/scripts/build-core.sh` 重新產生綁定、編譯兩個 App，並依兩份 README 的 M7 驗收步驟實測（先用舊 Vault 的副本測移轉）。
+
+## 分工方式（M7）
+
+- 設計與文件、Rust 核心、編譯與測試：Claude。
+- macOS App：Codex（`/cc-suite:implement`）；iOS App：agy（`/cc-suite:agy`）。兩者在 Linux 開發機上不編譯，只依 `docs/FFI.md` 撰寫。
+- 程式審查交給不同的模型：作者不審自己的程式碼（Codex 審核心與 iOS，Gemini 審 macOS）。
 
 ## 開發與驗證
 

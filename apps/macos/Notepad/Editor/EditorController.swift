@@ -20,6 +20,12 @@ private final class NotificationToken {
 private final class SaveState: @unchecked Sendable {
     let queue = DispatchQueue(label: "notepad.editor.save", qos: .utility)
     var diskText = ""
+
+    func save(core: NotepadCore, id: String, text: String) throws -> NoteDocument {
+        let document = try core.saveNoteIfUnchanged(id: id, text: text, expected: diskText)
+        diskText = document.text
+        return document
+    }
 }
 
 /// 封裝全域 FFI 函式 `formatState(text:cursor:)`，避免在 `EditorController` 內被同名屬性遮蔽
@@ -201,6 +207,7 @@ final class EditorController: ObservableObject {
     private static let formatStateOffMainThresholdUTF16: Int = 4_096
 
     private var loadTask: Task<Void, Never>?
+    private var diskReloadTask: Task<Void, Never>?
     private var highlightTask: Task<Void, Never>?
     private var saveDebounceTask: Task<Void, Never>?
     private var selectionStatsTask: Task<Void, Never>?
@@ -213,6 +220,21 @@ final class EditorController: ObservableObject {
     private var lastSavedVersion: UInt64 = 0
     private let saveState = SaveState()
     private var inFlightSaveVersion: UInt64?
+    private var needsLoadAfterNotebookChange = false
+    @Published var isNotebookChangeLocked = false {
+        didSet {
+            guard oldValue != isNotebookChangeLocked else { return }
+            if isNotebookChangeLocked {
+                if textView?.hasMarkedText() == true { textView?.unmarkText() }
+                diskReloadTask?.cancel()
+            }
+            textView?.isEditable = isLoaded && !isNotebookChangeLocked
+            if !isNotebookChangeLocked, needsLoadAfterNotebookChange {
+                needsLoadAfterNotebookChange = false
+                loadIfNeeded()
+            }
+        }
+    }
 
     private var isApplyingLoadedText: Bool = false
     private var isSyncingSelectionFromTextView: Bool = false
@@ -422,6 +444,10 @@ final class EditorController: ObservableObject {
 
     func loadIfNeeded() {
         guard !isLoaded, loadTask == nil else { return }
+        guard !isNotebookChangeLocked else {
+            needsLoadAfterNotebookChange = true
+            return
+        }
         loadError = nil
         isLoading = true
         textView?.isEditable = false
@@ -465,17 +491,19 @@ final class EditorController: ObservableObject {
     }
 
     func reloadFromDiskIfClean() {
-        guard isLoaded, !isDirty, !isSaving, loadTask == nil else { return }
+        guard isLoaded, !isDirty, !isSaving, loadTask == nil, !isNotebookChangeLocked else { return }
         let id = noteID
         let coreRef = core
 
-        Task { [weak self] in
+        diskReloadTask?.cancel()
+        diskReloadTask = Task { [weak self] in
             guard let doc = try? await Task.detached(priority: .utility, operation: {
                 try coreRef.readNote(id: id)
             }).value else {
                 return
             }
             guard let self,
+                  !Task.isCancelled,
                   self.isLoaded,
                   !self.isDirty,
                   !self.isSaving,
@@ -484,22 +512,50 @@ final class EditorController: ObservableObject {
                 return
             }
 
-            let previousSelection = self.selection
-            self.text = doc.text
             self.saveState.queue.sync { self.saveState.diskText = doc.text }
-            if doc.summary.modifiedUnix > 0 {
-                self.lastSaved = Date(timeIntervalSince1970: TimeInterval(doc.summary.modifiedUnix))
-            }
-            self.clearBoardUndoActions()
-            self.applyLoadedTextToTextView(resetUndo: true)
-
-            let newLength = (doc.text as NSString).length
-            let clampedLoc = max(0, min(previousSelection.location, newLength))
-            let clampedLen = max(0, min(previousSelection.length, newLength - clampedLoc))
-            self.selection = NSRange(location: clampedLoc, length: clampedLen)
-            self.scheduleHighlight(delayNanoseconds: 0)
-            self.scheduleFormatState(delayNanoseconds: 0)
+            self.applyReloadedDocument(doc)
         }
+    }
+
+    func reloadAfterNotebookChange() async {
+        guard isLoaded else { return }
+        let state = saveState
+        let coreRef = core
+        let id = noteID
+        do {
+            let document: NoteDocument = try await withCheckedThrowingContinuation { continuation in
+                state.queue.async {
+                    continuation.resume(with: Result {
+                        let document = try coreRef.readNote(id: id)
+                        state.diskText = document.text
+                        return document
+                    })
+                }
+            }
+            guard isLoaded, document.text != text else { return }
+            applyReloadedDocument(document)
+        } catch {
+            guard isLoaded else { return }
+            isLoaded = false
+            loadError = Self.formatLoadError(error)
+        }
+    }
+
+    private func applyReloadedDocument(_ document: NoteDocument) {
+        let previousSelection = selection
+        text = document.text
+        if document.summary.modifiedUnix > 0 {
+            lastSaved = Date(timeIntervalSince1970: TimeInterval(document.summary.modifiedUnix))
+        }
+        clearBoardUndoActions()
+        applyLoadedTextToTextView(resetUndo: true)
+
+        let newLength = (document.text as NSString).length
+        let location = max(0, min(previousSelection.location, newLength))
+        let length = max(0, min(previousSelection.length, newLength - location))
+        selection = NSRange(location: location, length: length)
+        scheduleHighlight(delayNanoseconds: 0)
+        scheduleFormatState(delayNanoseconds: 0)
     }
 
     /// 清除看板等非 `NSTextView` 路徑註冊於視窗 `UndoManager` 的復原動作
@@ -551,7 +607,7 @@ final class EditorController: ObservableObject {
 
     /// 套用來自核心 `applyFormat` 或看板操作等工具的文字修改（保留復原堆疊、排程字數統計與自動儲存）
     func apply(_ edit: TextEdit, undoManager: UndoManager? = nil, actionName: String? = nil) {
-        guard isLoaded, !Self.isSyncLocked else { return }
+        guard isLoaded, !Self.isSyncLocked, !isNotebookChangeLocked else { return }
 
         if let textView {
             let currentLength = (textView.string as NSString).length
@@ -664,7 +720,7 @@ final class EditorController: ObservableObject {
 
     /// 透過核心匯入一或多個本機圖片路徑（背景執行），完成後插入對應的 Markdown 圖片語法
     func insertImages(fromPaths paths: [String], at utf16Offset: Int? = nil) {
-        guard isLoaded, !paths.isEmpty else { return }
+        guard isLoaded, !isNotebookChangeLocked, !paths.isEmpty else { return }
         let id = noteID
         let coreRef = core
 
@@ -691,7 +747,7 @@ final class EditorController: ObservableObject {
 
     /// 透過核心將剪貼簿或拖放的點陣圖 PNG 位元組寫入 Vault 的 assets 目錄，並插入 `![](path)`
     func insertImage(pngData: Data, ext: String = "png", at utf16Offset: Int? = nil) {
-        guard isLoaded, !pngData.isEmpty else { return }
+        guard isLoaded, !isNotebookChangeLocked, !pngData.isEmpty else { return }
         let id = noteID
         let coreRef = core
 
@@ -736,7 +792,7 @@ final class EditorController: ObservableObject {
 
     /// 改寫指定程式碼區塊開頭圍欄行的語言標記（只替換語言 token，經由復原安全路徑）
     func updateCodeBoxLanguage(for codeBox: CodeBoxRange, to newLanguage: String) {
-        guard isLoaded, let textView else { return }
+        guard isLoaded, !isNotebookChangeLocked, let textView else { return }
         let nsText = textView.string as NSString
         guard let edit = CodeFenceHelper.languageTokenEdit(
             for: codeBox,
@@ -839,7 +895,8 @@ final class EditorController: ObservableObject {
     func flushSave() {
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
-        guard isLoaded, editVersion != lastSavedVersion, inFlightSaveVersion == nil else { return }
+        guard isLoaded, !isNotebookChangeLocked, editVersion != lastSavedVersion,
+              inFlightSaveVersion == nil else { return }
 
         let snapshot = text
         let version = editVersion
@@ -850,9 +907,7 @@ final class EditorController: ObservableObject {
         isSaving = true
         state.queue.async { [weak self] in
             let result = Result {
-                let document = try coreRef.saveNoteIfUnchanged(id: id, text: snapshot, expected: state.diskText)
-                state.diskText = document.text
-                return document
+                try state.save(core: coreRef, id: id, text: snapshot)
             }
             Task { @MainActor [weak self] in
                 guard let self, self.inFlightSaveVersion == version else { return }
@@ -872,9 +927,45 @@ final class EditorController: ObservableObject {
         }
     }
 
-    /// 同步寫檔（僅用於 App 即將結束或切換 Vault 時確保資料不遺失）
+    func flushSaveForNotebookChange() async -> Bool {
+        assert(isNotebookChangeLocked)
+        await loadTask?.value
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+        guard isLoaded, editVersion != lastSavedVersion else { return true }
+
+        let snapshot = text
+        let version = editVersion
+        let state = saveState
+        let coreRef = core
+        let id = noteID
+        inFlightSaveVersion = nil
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let document: NoteDocument = try await withCheckedThrowingContinuation { continuation in
+                state.queue.async {
+                    continuation.resume(with: Result {
+                        try state.save(core: coreRef, id: id, text: snapshot)
+                    })
+                }
+            }
+            guard isLoaded else { return false }
+            lastSavedVersion = version
+            isDirty = false
+            lastSaved = Date()
+            onSaved?(document.summary)
+            return true
+        } catch {
+            if isLoaded { onError?(error) }
+            return false
+        }
+    }
+
+    /// 關閉分頁、結束 App 或切換 Vault 前同步寫檔。
     @discardableResult
     func flushSaveSync() -> Bool {
+        guard !isNotebookChangeLocked else { return false }
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
         guard isLoaded, editVersion != lastSavedVersion else { return true }
@@ -886,9 +977,7 @@ final class EditorController: ObservableObject {
             let coreRef = core
             let id = noteID
             let document = try state.queue.sync {
-                let saved = try coreRef.saveNoteIfUnchanged(id: id, text: snapshotText, expected: state.diskText)
-                state.diskText = saved.text
-                return saved
+                try state.save(core: coreRef, id: id, text: snapshotText)
             }
             lastSavedVersion = snapshotVersion
             inFlightSaveVersion = nil
@@ -907,6 +996,9 @@ final class EditorController: ObservableObject {
     func cancelPendingSave() {
         loadTask?.cancel()
         loadTask = nil
+        diskReloadTask?.cancel()
+        diskReloadTask = nil
+        needsLoadAfterNotebookChange = false
         highlightTask?.cancel()
         highlightTask = nil
         saveDebounceTask?.cancel()
@@ -1341,7 +1433,7 @@ final class EditorController: ObservableObject {
         isApplyingLoadedText = true
         textView.string = text
         isApplyingLoadedText = false
-        textView.isEditable = true
+        textView.isEditable = !isNotebookChangeLocked
         textView.updateCodeBoxes([], isUpToDate: false)
         if resetUndo {
             textView.undoManager?.removeAllActions()

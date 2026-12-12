@@ -80,26 +80,22 @@ fn note_lifecycle_updates_the_index_and_moves_assets_with_trash() {
     let renamed = core.rename_note(note.id.clone(), "定稿".into()).unwrap();
     assert_eq!(renamed.id, note.id);
     assert_eq!(index.get(id).unwrap().unwrap().title, "定稿");
-    let folder = core.create_folder(String::new(), "專案".into()).unwrap();
-    let moved = core.move_note(note.id.clone(), folder.clone()).unwrap();
-    assert_eq!(moved.folder, folder);
-    assert_eq!(moved.path, format!("{folder}/{id}.md"));
+    let notebook = core.create_notebook("專案".into()).unwrap();
+    let moved = core
+        .move_note(note.id.clone(), notebook.id.clone())
+        .unwrap();
+    assert_eq!(moved.notebook, notebook.id);
     let filename = format!("{id}.md");
-    assert_eq!(
-        index.get(id).unwrap().unwrap().path,
-        Path::new(&folder).join(&filename)
-    );
-    assert!(!root.join(&filename).exists());
+    assert_eq!(moved.path, filename);
+    assert_eq!(index.get(id).unwrap().unwrap().notebook, notebook.id);
     assert!(matches!(
-        core.delete_folder(folder.clone()),
+        core.delete_notebook(notebook.id.clone(), Vec::new()),
         Err(CoreError::InvalidInput { .. })
     ));
-    let folder = core.rename_folder(folder, "專案:一".into()).unwrap();
-    assert_eq!(folder, "專案_一");
-    assert_eq!(
-        index.get(id).unwrap().unwrap().path,
-        Path::new(&folder).join(filename)
-    );
+    let renamed = core
+        .rename_notebook(notebook.id.clone(), "專案一".into())
+        .unwrap();
+    assert_eq!((renamed.title.as_str(), renamed.note_count), ("專案一", 1));
 
     let asset = core
         .add_asset(note.id.clone(), vec![1, 2, 3], ".png".into())
@@ -115,80 +111,123 @@ fn note_lifecycle_updates_the_index_and_moves_assets_with_trash() {
     assert_eq!(trash.len(), 1);
     assert_eq!(trash[0].id, note.id);
     assert_eq!(trash[0].title, "定稿");
-    assert_eq!(trash[0].original_folder, folder);
+    assert_eq!(trash[0].original_notebook, notebook.id);
 
-    core.delete_folder(folder).unwrap();
+    core.delete_notebook(notebook.id, Vec::new()).unwrap();
+    assert!(core.list_trash().unwrap()[0].original_notebook.is_empty());
     let restored = core.restore_note(note.id.clone()).unwrap();
     assert_eq!(restored.id, note.id);
     assert_eq!(restored.title, "定稿");
-    assert!(restored.folder.is_empty());
+    assert!(restored.notebook.is_empty());
     assert!(index.get(id).unwrap().is_some());
     assert_eq!(fs::read(root.join(asset)).unwrap(), [1, 2, 3]);
     assert!(core.list_trash().unwrap().is_empty());
 }
 
 #[test]
-fn tree_sorts_notes_and_includes_empty_folders() {
+fn notebooks_group_notes_and_merge() {
     let scratch = Scratch::new();
     let core = scratch.open();
-    let folder = core.create_folder(String::new(), "專案".into()).unwrap();
-    core.create_folder(folder.clone(), "空".into()).unwrap();
+    let work = core.create_notebook("工作".into()).unwrap();
+    let empty = core.create_notebook("空".into()).unwrap();
+    assert!(matches!(
+        core.create_notebook("工作".into()),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        core.create_note("x".into(), "bad".into()),
+        Err(CoreError::InvalidInput { .. })
+    ));
     for (title, created) in [
         ("Alpha", "2026-12-01T18:00:00Z"),
         ("Beta", "2026-12-02T01:00:00+08:00"),
     ] {
-        let note = core.create_note(title.into(), folder.clone()).unwrap();
+        let note = core.create_note(title.into(), work.id.clone()).unwrap();
+        assert_eq!(note.notebook, work.id);
         core.save_note(
             note.id,
-            format!("---\ntitle: {title}\ncreated: {created}\n---\n"),
+            format!(
+                "---\ntitle: {title}\ncreated: {created}\nnotebook: {}\n---\n",
+                work.id
+            ),
         )
         .unwrap();
     }
+    core.create_note("Loose".into(), String::new()).unwrap();
 
-    let title_tree = core.tree(TreeOrder::Title).unwrap();
-    assert!(title_tree.path.is_empty());
-    assert_eq!(title_tree.folders.len(), 1);
-    assert_eq!(title_tree.folders[0].path, folder);
-    assert_eq!(title_tree.folders[0].folders[0].path, "專案/空");
-    assert_eq!(title_tree.folders[0].notes[0].title, "Alpha");
-    assert_eq!(title_tree.folders[0].notes[1].title, "Beta");
-
-    let created_tree = core.tree(TreeOrder::Created).unwrap();
-    assert_eq!(created_tree.folders[0].notes[0].title, "Beta");
-    assert_eq!(created_tree.folders[0].notes[1].title, "Alpha");
-}
-
-#[test]
-fn tree_sorts_by_newest_modification_then_title() {
-    let scratch = Scratch::new();
-    let core = scratch.open();
-    let root = PathBuf::from(core.vault_path());
-    let folder = core.create_folder(String::new(), "Zeta".into()).unwrap();
-    core.create_folder(String::new(), "Alpha".into()).unwrap();
-    for (name, title, seconds) in [
-        ("first.md", "Zeta", 200),
-        ("second.md", "Alpha", 100),
-        ("third.md", "Beta", 200),
-    ] {
-        let path = root.join(&folder).join(name);
-        fs::write(&path, format!("---\ntitle: {title}\n---\n")).unwrap();
-        fs::File::options()
-            .write(true)
-            .open(path)
+    let notebooks = core.list_vault(TreeOrder::Title).unwrap().notebooks;
+    let counts: Vec<_> = notebooks
+        .iter()
+        .map(|n| (n.title.as_str(), n.note_count))
+        .collect();
+    assert_eq!(counts, [("工作", 2), ("空", 0)]);
+    let titles = |order| -> Vec<(String, String)> {
+        core.list_vault(order)
             .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
-            .unwrap();
-    }
+            .notes
+            .into_iter()
+            .map(|n| (n.title, n.notebook))
+            .collect()
+    };
+    let expected = |names: [&str; 3]| -> Vec<(String, String)> {
+        names
+            .iter()
+            .map(|t| {
+                (
+                    t.to_string(),
+                    if *t == "Loose" {
+                        String::new()
+                    } else {
+                        work.id.clone()
+                    },
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        titles(TreeOrder::Title),
+        expected(["Alpha", "Beta", "Loose"])
+    );
+    assert_eq!(
+        titles(TreeOrder::Created)[..2],
+        expected(["Beta", "Alpha", "Loose"])[..2]
+    );
 
-    let tree = core.tree(TreeOrder::Modified).unwrap();
-    assert_eq!(tree.folders[0].name, "Alpha");
-    assert_eq!(tree.folders[1].name, "Zeta");
-    let titles: Vec<_> = tree.folders[1]
+    let merged = core
+        .merge_notebook(work.id.clone(), empty.id.clone())
+        .unwrap();
+    assert_eq!(
+        (merged.id.as_str(), merged.note_count),
+        (empty.id.as_str(), 2)
+    );
+    assert_eq!(
+        core.list_vault(TreeOrder::Title).unwrap().notebooks.len(),
+        1
+    );
+    assert!(core
+        .list_vault(TreeOrder::Title)
+        .unwrap()
         .notes
         .iter()
-        .map(|note| note.title.as_str())
+        .all(|n| n.title == "Loose" || n.notebook == empty.id));
+
+    let listing = core.list_vault(TreeOrder::Title).unwrap();
+    let members: Vec<_> = listing
+        .notes
+        .iter()
+        .filter(|n| n.notebook == empty.id)
+        .map(|n| n.id.clone())
         .collect();
-    assert_eq!(titles, ["Beta", "Zeta", "Alpha"]);
+    assert!(matches!(
+        core.delete_notebook(empty.id.clone(), members[..1].to_vec()),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(core.list_trash().unwrap().is_empty());
+    core.delete_notebook(empty.id.clone(), members).unwrap();
+    let listing = core.list_vault(TreeOrder::Title).unwrap();
+    assert!(listing.notebooks.is_empty());
+    assert_eq!(listing.notes.len(), 1);
+    assert_eq!(core.list_trash().unwrap().len(), 2);
 }
 
 #[test]
@@ -210,13 +249,16 @@ fn tree_refresh_updates_externally_changed_notes() {
     file.set_modified(modified).unwrap();
     drop(core);
     let core = scratch.open();
-    assert_eq!(core.tree(TreeOrder::Title).unwrap().notes[0].title, "初稿");
+    assert_eq!(
+        core.list_vault(TreeOrder::Title).unwrap().notes[0].title,
+        "初稿"
+    );
     assert_eq!(index.get(id).unwrap().unwrap(), initial);
 
     fs::write(&path, original).unwrap();
     file.set_modified(modified + Duration::from_secs(2))
         .unwrap();
-    core.tree(TreeOrder::Title).unwrap();
+    core.list_vault(TreeOrder::Title).unwrap();
     let touched = index.get(id).unwrap().unwrap();
     assert_ne!(touched.modified, initial.modified);
     assert_eq!(touched.content_hash, initial.content_hash);
@@ -226,124 +268,30 @@ fn tree_refresh_updates_externally_changed_notes() {
     file.set_modified(modified + Duration::from_secs(4))
         .unwrap();
     drop(file);
-    let tree = core.tree(TreeOrder::Title).unwrap();
-    assert_eq!(tree.notes[0].title, "修訂");
-    assert!(tree.notes[0].is_kanban);
+    let notes = core.list_vault(TreeOrder::Title).unwrap().notes;
+    assert_eq!(notes[0].title, "修訂");
+    assert!(notes[0].is_kanban);
     let edited = index.get(id).unwrap().unwrap();
     assert_ne!(edited.content_hash, initial.content_hash);
     assert_eq!(edited.sync_state, SyncState::Modified);
 
     index.mark_sync_state(id, SyncState::Synced).unwrap();
-    let folder = core.create_folder(String::new(), "專案".into()).unwrap();
-    let moved_path = Path::new(&folder).join(&note.path);
+    // A file moved by another app is still found.
+    fs::create_dir(root.join("專案")).unwrap();
+    let moved_path = Path::new("專案").join(&note.path);
     fs::rename(path, root.join(&moved_path)).unwrap();
-    let tree = core.tree(TreeOrder::Title).unwrap();
-    assert!(tree.notes.is_empty());
-    assert_eq!(tree.folders[0].notes[0].id, note.id);
+    assert_eq!(
+        core.list_vault(TreeOrder::Title).unwrap().notes[0].id,
+        note.id
+    );
     let moved = index.get(id).unwrap().unwrap();
     assert_eq!(moved.path, moved_path);
     assert_eq!(moved.content_hash, edited.content_hash);
     assert_eq!(moved.sync_state, SyncState::Modified);
 
     fs::remove_file(root.join(moved_path)).unwrap();
-    let tree = core.tree(TreeOrder::Title).unwrap();
-    assert!(tree.folders[0].notes.is_empty());
+    assert!(core.list_vault(TreeOrder::Title).unwrap().notes.is_empty());
     assert!(index.get(id).unwrap().is_none());
-}
-
-#[test]
-fn moving_imported_notes_preserves_names_and_rejects_orphaning_assets() {
-    let scratch = Scratch::new();
-    let core = scratch.open();
-    let root = PathBuf::from(core.vault_path());
-    let source = Path::new("外部.md");
-    fs::write(root.join(source), "# 匯入\n").unwrap();
-    let folder = core.create_folder(String::new(), "資料夾".into()).unwrap();
-    let source_id = notepad_vault::note_id(source).to_string();
-
-    let moved = core.move_note(source_id.clone(), folder.clone()).unwrap();
-    assert_ne!(moved.id, source_id);
-    assert_eq!(moved.path, "資料夾/外部.md");
-    assert_eq!(
-        core.read_note(moved.id.clone()).unwrap().summary.path,
-        moved.path
-    );
-    assert_eq!(
-        core.tree(TreeOrder::Title).unwrap().folders[0].notes[0].path,
-        moved.path
-    );
-    assert!(root.join(&folder).join(source).is_file());
-    assert!(matches!(
-        core.read_note(source_id),
-        Err(CoreError::NotFound { .. })
-    ));
-
-    let asset = core
-        .add_asset(moved.id.clone(), vec![7], "png".into())
-        .unwrap();
-    assert!(matches!(
-        core.move_note(moved.id, String::new()),
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        core.rename_folder(folder.clone(), "新資料夾".into()),
-        Err(CoreError::InvalidInput { .. })
-    ));
-    let parent = core.create_folder(String::new(), "目標".into()).unwrap();
-    assert!(matches!(
-        core.move_folder(folder.clone(), parent),
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(root.join(folder).join(source).is_file());
-    assert!(root.join(asset).is_file());
-}
-
-#[test]
-fn moving_a_folder_rejects_cycles_and_collisions_and_refreshes_index() {
-    let scratch = Scratch::new();
-    let core = scratch.open();
-    let root = PathBuf::from(core.vault_path());
-    let index = Index::open(&Vault::open(&root).unwrap()).unwrap();
-    let source = core.create_folder(String::new(), "Source".into()).unwrap();
-    let child = core.create_folder(source.clone(), "子".into()).unwrap();
-    let parent = core.create_folder(String::new(), "目標".into()).unwrap();
-    let note = core.create_note("筆記".into(), child.clone()).unwrap();
-    let id = canonical_id(&note.id).unwrap();
-    let imported = format!("{child}/external.md");
-    fs::write(root.join(&imported), "# 外部\n").unwrap();
-    core.tree(TreeOrder::Title).unwrap();
-
-    for new_parent in [&source, &child] {
-        assert!(matches!(
-            core.move_folder(source.clone(), new_parent.to_owned()),
-            Err(CoreError::InvalidInput { .. })
-        ));
-    }
-    let collision = core.create_folder(parent.clone(), "source".into()).unwrap();
-    assert!(matches!(
-        core.move_folder(source.clone(), parent.clone()),
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert_eq!(index.get(id).unwrap().unwrap().path, Path::new(&note.path));
-    core.delete_folder(collision).unwrap();
-
-    assert_eq!(
-        core.move_folder(source.clone(), parent).unwrap(),
-        "目標/Source"
-    );
-    assert!(!root.join(source).exists());
-    let entry = index.get(id).unwrap().unwrap();
-    assert_eq!(entry.path, Path::new("目標").join(&note.path));
-    assert_eq!(entry.sync_state, SyncState::Modified);
-    assert_eq!(
-        core.read_note(note.id).unwrap().summary.path,
-        format!("目標/{}", note.path)
-    );
-    let previous_id = notepad_vault::note_id(Path::new(&imported));
-    assert!(index.get(previous_id).unwrap().is_none());
-    let imported = Path::new("目標").join(imported);
-    let imported_id = notepad_vault::note_id(&imported);
-    assert_eq!(index.get(imported_id).unwrap().unwrap().path, imported);
 }
 
 #[test]
@@ -354,8 +302,10 @@ fn local_sync_propagates_a_note_between_cores() {
     let target = || SyncTarget::LocalDir {
         path: scratch.0.join("remote").to_str().unwrap().into(),
     };
-    let folder = source.create_folder(String::new(), "專案".into()).unwrap();
-    let note = source.create_note("同步".into(), folder).unwrap();
+    let notebook = source.create_notebook("專案".into()).unwrap();
+    let note = source
+        .create_note("同步".into(), notebook.id.clone())
+        .unwrap();
     source
         .save_note(note.id.clone(), "同步內容\n".into())
         .unwrap();
@@ -363,17 +313,22 @@ fn local_sync_propagates_a_note_between_cores() {
     let uploaded = source
         .sync_now(target(), DeletionPolicy::Ask, DEFAULT_DELETION_LIMIT)
         .unwrap();
-    assert_eq!(uploaded.uploaded, 1);
+    assert_eq!(uploaded.uploaded, 2);
     assert!(uploaded.finished_unix > 0);
     assert_eq!(
         destination
             .sync_now(target(), DeletionPolicy::Ask, DEFAULT_DELETION_LIMIT)
             .unwrap()
             .downloaded,
-        1
+        2
     );
     let document = destination.read_note(note.id).unwrap();
     assert_eq!(document.summary.path, note.path);
+    assert_eq!(document.summary.notebook, notebook.id);
+    assert_eq!(
+        destination.list_vault(TreeOrder::Title).unwrap().notebooks[0].title,
+        "專案"
+    );
     assert!(document.text.ends_with("同步內容\n"));
 }
 
@@ -563,8 +518,8 @@ impl VaultListener for VaultObserver {
 fn watching_reports_relative_paths_and_ignores_vault_state() {
     let scratch = Scratch::new();
     let core = scratch.open();
-    core.create_folder(String::new(), "Folder".into()).unwrap();
     let root = PathBuf::from(core.vault_path());
+    fs::create_dir(root.join("Folder")).unwrap();
     let (sender, changes) = mpsc::channel();
     core.start_watching(Box::new(VaultObserver(sender)))
         .unwrap();
@@ -611,7 +566,7 @@ fn image_cleanup_checks_references_and_trash_counts_expired_items() {
     assert!(core.list_trash().unwrap().is_empty());
 
     let vault = Vault::open(&root).unwrap();
-    let old_note = vault.create_note("舊筆記", "").unwrap();
+    let old_note = vault.create_note("舊筆記", None).unwrap();
     vault
         .delete_note_at(
             old_note,
@@ -627,8 +582,7 @@ fn image_cleanup_checks_references_and_trash_counts_expired_items() {
 fn conflicts_match_the_date_pattern_and_find_the_original() {
     let scratch = Scratch::new();
     let core = scratch.open();
-    let folder = core.create_folder(String::new(), "專案".into()).unwrap();
-    core.create_note("會議".into(), String::new()).unwrap();
+    let folder = String::new();
     let original = core.create_note("會議".into(), folder.clone()).unwrap();
     let copy = core
         .create_note("會議 (衝突 2026-12-02)".into(), folder.clone())
@@ -791,12 +745,18 @@ fn boards_create_resolve_note_links_and_appear_in_the_tree() {
         .collect();
     assert_eq!(columns, ["待辦", "進行中", "完成"]);
 
-    let folder = core
-        .create_folder(String::new(), "規格 (第一版)".into())
-        .unwrap();
+    // Notes created elsewhere may still sit in a folder; links keep the path.
     let note = core
-        .create_note(r"登入 [規格] \ 草案".into(), folder)
+        .create_note(r"登入 [規格] \ 草案".into(), String::new())
         .unwrap();
+    fs::create_dir(PathBuf::from(core.vault_path()).join("規格 (第一版)")).unwrap();
+    fs::rename(
+        PathBuf::from(core.vault_path()).join(&note.path),
+        PathBuf::from(core.vault_path())
+            .join("規格 (第一版)")
+            .join(&note.path),
+    )
+    .unwrap();
     let link = core.note_link(note.id.clone()).unwrap();
     assert!(link.starts_with(r"[登入 \[規格\] \\ 草案]("));
     let text = kanban_add_card(document.text, 0, link).unwrap();
@@ -825,13 +785,10 @@ fn boards_create_resolve_note_links_and_appear_in_the_tree() {
     }
 
     core.save_note(board.id.clone(), text).unwrap();
-    let tree = core.tree(TreeOrder::Title).unwrap();
-    assert_eq!(tree.notes.len(), 1);
-    assert_eq!(tree.notes[0].id, board.id);
-    assert!(tree.notes[0].is_kanban);
-    assert_eq!(tree.folders[0].notes.len(), 1);
-    assert_eq!(tree.folders[0].notes[0].id, note.id);
-    assert!(!tree.folders[0].notes[0].is_kanban);
+    let notes = core.list_vault(TreeOrder::Title).unwrap().notes;
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().any(|n| n.id == board.id && n.is_kanban));
+    assert!(notes.iter().any(|n| n.id == note.id && !n.is_kanban));
 }
 
 #[test]
@@ -859,5 +816,5 @@ fn boards_create_custom_columns_and_reject_invalid_titles() {
         .map(|column| column.title.as_str())
         .collect();
     assert_eq!(titles, ["排程", "已發佈"]);
-    assert_eq!(core.tree(TreeOrder::Title).unwrap().notes.len(), 1);
+    assert_eq!(core.list_vault(TreeOrder::Title).unwrap().notes.len(), 1);
 }

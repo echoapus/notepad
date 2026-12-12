@@ -2,7 +2,7 @@ use std::fs as disk;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::{canonical_id, fs, note_id, sanitize_folder_name, stem, Error, NoteId, Result, Vault};
+use super::{canonical_id, fs, note_id, stem, Error, NoteId, Result, Vault};
 
 struct Scratch(PathBuf);
 
@@ -25,7 +25,7 @@ fn note_title_and_creation_date_survive_edits() -> Result<()> {
     let scratch = Scratch::new()?;
     let vault = Vault::open(&scratch.0)?;
     let imported = "\u{feff}---\r\ncreated: 2000-01-01T00:00:00Z\r\ncreated: 2000-01-02T00:00:00Z\r\ntags: [工作]\r\n---\r\n初稿\r\n";
-    let id = vault.create_note_with_text("會議記錄", "", imported)?;
+    let id = vault.create_note_with_text("會議記錄", None, imported)?;
     let note = vault.read_note(id)?;
     assert_eq!(note.path, PathBuf::from(format!("{id}.md")));
     assert_eq!(canonical_id(stem(&note.path)), Some(id));
@@ -81,31 +81,229 @@ fn external_markdown_gets_metadata_on_first_save() -> Result<()> {
 }
 
 #[test]
-fn folder_names_are_portable_and_unique() -> Result<()> {
+fn notebooks_rename_move_delete_and_merge() -> Result<()> {
     let scratch = Scratch::new()?;
     let vault = Vault::open(&scratch.0)?;
-    for (raw, expected) in [
-        ("專案: \"附件\". ", "專案_ _附件_"),
-        ("cOn.txt", "_cOn.txt"),
-        ("COM¹", "_COM¹"),
-        ("LPT9.備份", "_LPT9.備份"),
-        ("...", "_"),
-    ] {
-        assert_eq!(sanitize_folder_name(raw), expected);
+    let work = vault.create_notebook(" 工作 ")?;
+    assert_eq!(work.title, "工作");
+    for bad in ["", "  ", "工\n作"] {
+        assert!(matches!(
+            vault.create_notebook(bad),
+            Err(Error::InvalidName(_))
+        ));
     }
-    let folder = vault.create_folder("", "Project")?;
+    let home = vault.create_notebook("Home")?;
     assert!(matches!(
-        vault.create_folder("", "pRoJeCt. "),
-        Err(Error::Exists(_))
+        vault.create_notebook("hOME"),
+        Err(Error::InvalidName(_))
     ));
     assert!(matches!(
-        vault.create_folder("", "ASSETS"),
-        Err(Error::InvalidPath(_))
+        vault.rename_notebook(work.id, "HOME"),
+        Err(Error::InvalidName(_))
     ));
-    let nested = vault.create_folder(&folder, "assets")?;
-    let id = vault.create_note("內部筆記", &nested)?;
+
+    let id = vault.create_note("會議", Some(work.id))?;
+    let path = vault.read_note(id)?.path;
+    assert_eq!(path, PathBuf::from(format!("{id}.md")));
+    assert_eq!(vault.read_note(id)?.notebook, work.id.to_string());
+    assert!(matches!(
+        vault.delete_notebook(work.id, &[]),
+        Err(Error::NotEmpty(_))
+    ));
+    assert!(matches!(
+        vault.create_note("x", Some(NoteId::generate())),
+        Err(Error::Missing(_))
+    ));
+
+    // Renaming touches only the notebook file.
+    let before = disk::read(vault.root().join(&path))?;
+    assert_eq!(vault.rename_notebook(work.id, "專案")?.title, "專案");
+    assert_eq!(disk::read(vault.root().join(&path))?, before);
+    let titles: Vec<_> = vault
+        .list_notebooks()?
+        .into_iter()
+        .map(|n| n.title)
+        .collect();
+    assert_eq!(titles, ["Home", "專案"]);
+
+    vault.move_note(id, Some(home.id))?;
+    assert_eq!(vault.read_note(id)?.path, path);
+    assert_eq!(vault.read_note(id)?.notebook, home.id.to_string());
+    vault.move_note(id, None)?;
+    let note = vault.read_note(id)?;
+    assert!(note.notebook.is_empty());
+    assert!(!note.text.contains("notebook:"));
+    vault.move_note(id, Some(work.id))?;
+
+    // The trash keeps the notebook in front matter; a deleted notebook means 未分類.
+    assert_eq!(vault.merge_notebook(work.id, home.id)?.id, home.id);
+    assert!(matches!(
+        vault.read_notebook(work.id),
+        Err(Error::Missing(_))
+    ));
+    assert_eq!(vault.read_note(id)?.notebook, home.id.to_string());
     vault.delete_note(id)?;
-    assert_eq!(vault.restore(id)?, nested.join(format!("{id}.md")));
+    vault.delete_notebook(home.id, &[])?;
+    vault.restore(id)?;
+    assert_eq!(vault.read_note(id)?.notebook, home.id.to_string());
+    assert!(vault.list_notebooks()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn deleting_a_notebook_trashes_only_confirmed_notes() -> Result<()> {
+    let scratch = Scratch::new()?;
+    let vault = Vault::open(&scratch.0)?;
+    let notebook = vault.create_notebook("工作")?;
+    let first = vault.create_note("一", Some(notebook.id))?;
+    let second = vault.create_note("二", Some(notebook.id))?;
+    // A note that arrived after confirmation blocks the whole deletion.
+    assert!(matches!(
+        vault.delete_notebook(notebook.id, &[first]),
+        Err(Error::NotEmpty(_))
+    ));
+    assert!(vault.list_trash()?.is_empty());
+    vault.delete_notebook(notebook.id, &[first, second, NoteId::generate()])?;
+    assert_eq!(vault.list_trash()?.len(), 2);
+    assert!(vault.list_notebooks()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn moving_a_note_only_touches_its_notebook_line() -> Result<()> {
+    let scratch = Scratch::new()?;
+    let vault = Vault::open(&scratch.0)?;
+    let notebook = vault.create_notebook("工作")?;
+    let path = Path::new("imported.md");
+    let text =
+        "---  \ntitle: \"Weekly\" # from calendar\ncreated: 2026-12-01T00:00:00Z\n...\nBody\n";
+    disk::write(vault.root().join(path), text)?;
+    let id = note_id(path);
+    vault.move_note(id, Some(notebook.id))?;
+    let moved = format!(
+        "---  \ntitle: \"Weekly\" # from calendar\ncreated: 2026-12-01T00:00:00Z\nnotebook: \"{}\"\n...\nBody\n",
+        notebook.id
+    );
+    assert_eq!(disk::read_to_string(vault.root().join(path))?, moved);
+    vault.move_note(id, None)?;
+    assert_eq!(disk::read_to_string(vault.root().join(path))?, text);
+    Ok(())
+}
+
+#[test]
+fn folders_migrate_to_notebooks_once_without_moving_files() -> Result<()> {
+    let scratch = Scratch::new()?;
+    let root = &scratch.0;
+    // Pre-M7 state: a note trashed from a folder, and migration not yet run.
+    let trashed = NoteId::generate();
+    {
+        let vault = Vault::open(root)?;
+        disk::create_dir(root.join("保留"))?;
+        disk::write(
+            root.join(format!("保留/{trashed}.md")),
+            "---\ntitle: 舊\n---\n",
+        )?;
+        vault.delete_note(trashed)?;
+        disk::remove_file(root.join(".notepad/notebooks-migrated"))?;
+    }
+    let ulid = NoteId::generate();
+    for dir in ["工作/會議", "空的", "外部 "] {
+        disk::create_dir_all(root.join(dir))?;
+    }
+    let meeting = format!("工作/會議/{ulid}.md");
+    disk::write(root.join(&meeting), "---\ntitle: 週會\n---\n內容\n")?;
+    disk::write(root.join("外部 /舊筆記.md"), "舊正文\n")?;
+    let preset = NoteId::generate();
+    disk::write(
+        root.join(format!("保留/{preset}.md")),
+        "---\ntitle: 已分類\nnotebook: X\n---\n",
+    )?;
+    let other = Scratch::new()?;
+    copy_tree(root, &other.0)?;
+
+    let vault = Vault::open(root)?;
+    let titles: Vec<_> = vault
+        .list_notebooks()?
+        .into_iter()
+        .map(|n| n.title)
+        .collect();
+    assert_eq!(titles, ["外部", "工作/會議", "空的"]);
+    let id_of = |title: &str| -> Result<String> {
+        let notebooks = vault.list_notebooks()?;
+        Ok(notebooks
+            .into_iter()
+            .find(|n| n.title == title)
+            .unwrap()
+            .id
+            .to_string())
+    };
+    let note = vault.read_note(ulid)?;
+    assert_eq!(note.path, PathBuf::from(&meeting));
+    assert_eq!(note.notebook, id_of("工作/會議")?);
+    assert!(note.text.ends_with("---\n內容\n"));
+    let external = vault.read_note(note_id(Path::new("外部 /舊筆記.md")))?;
+    assert_eq!(external.notebook, id_of("外部")?);
+    assert_eq!(vault.read_note(preset)?.notebook, "X");
+    assert!(!root.join("空的").exists());
+    assert!(root.join("工作/會議").is_dir());
+
+    // Restoring a note trashed from a folder before migration assigns its notebook.
+    let restored = vault.restore(trashed)?;
+    let notebook = vault.read_note(trashed)?.notebook;
+    assert_eq!(restored, PathBuf::from(format!("保留/{trashed}.md")));
+    assert_eq!(
+        vault.read_notebook(notebook.parse().unwrap())?.title,
+        "保留"
+    );
+
+    // Another device migrating on its own creates identical notebook files.
+    let copy = Vault::open(&other.0)?;
+    for notebook in copy.list_notebooks()? {
+        let name = format!(".notebooks/{}.md", notebook.id);
+        assert_eq!(
+            disk::read(root.join(&name))?,
+            disk::read(other.0.join(&name))?
+        );
+    }
+
+    // Migration runs once: a note set to 未分類 stays there after reopening.
+    vault.move_note(ulid, None)?;
+    drop(vault);
+    let vault = Vault::open(root)?;
+    assert!(vault.read_note(ulid)?.notebook.is_empty());
+    Ok(())
+}
+
+#[test]
+fn legacy_notebooks_folder_notes_move_to_the_root() -> Result<()> {
+    let scratch = Scratch::new()?;
+    let root = &scratch.0;
+    let id = NoteId::generate();
+    disk::create_dir(root.join(".notebooks"))?;
+    disk::write(
+        root.join(format!(".notebooks/{id}.md")),
+        "---\ntitle: 筆記\n---\n內容\n",
+    )?;
+    let vault = Vault::open(root)?;
+    let note = vault.read_note(id)?;
+    assert_eq!(note.path, PathBuf::from(format!("{id}.md")));
+    let notebook = vault.read_notebook(note.notebook.parse().unwrap())?;
+    assert_eq!(notebook.title, ".notebooks");
+    assert_eq!(vault.list_notebooks()?.len(), 1);
+    Ok(())
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    for entry in disk::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            disk::create_dir_all(&target)?;
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            disk::copy(entry.path(), target)?;
+        }
+    }
     Ok(())
 }
 
@@ -126,8 +324,7 @@ fn trash_persists_deletion_time_restores_and_purges_on_open() -> Result<()> {
     let deleted_at = UNIX_EPOCH - Duration::from_millis(500);
     let boundary = deleted_at + Duration::from_secs(30 * 24 * 60 * 60);
     let vault = Vault::open_at(&scratch.0, deleted_at)?;
-    let folder = vault.create_folder("", "專案")?;
-    let id = vault.create_note("會議", &folder)?;
+    let id = vault.create_note("會議", None)?;
     let asset = vault.add_asset(id, b"image", ".png")?;
     let original = vault.read_note(id)?.path;
     vault.delete_note_at(id, deleted_at)?;
@@ -141,7 +338,6 @@ fn trash_persists_deletion_time_restores_and_purges_on_open() -> Result<()> {
     assert_eq!(items[0].original_path, original);
     assert_eq!(items[0].deleted_at, deleted_at);
     assert_eq!(vault.purge_trash(deleted_at - Duration::from_secs(1))?, 0);
-    disk::remove_dir(vault.root().join(folder))?;
     assert_eq!(vault.restore(id)?, PathBuf::from(format!("{id}.md")));
     assert_eq!(disk::read(vault.root().join(&asset))?.as_slice(), b"image");
     vault.delete_note_at(id, deleted_at)?;
@@ -157,7 +353,8 @@ fn trash_persists_deletion_time_restores_and_purges_on_open() -> Result<()> {
 fn imported_note_with_assets_keeps_its_id_when_restored_to_root() -> Result<()> {
     let scratch = Scratch::new()?;
     let vault = Vault::open(&scratch.0)?;
-    let folder = vault.create_folder("", "外部")?;
+    let folder = PathBuf::from("外部");
+    disk::create_dir(vault.root().join(&folder))?;
     let original = folder.join("舊筆記.md");
     disk::write(vault.root().join(&original), "舊正文\n")?;
     let id = note_id(&original);
@@ -174,7 +371,7 @@ fn imported_note_with_assets_keeps_its_id_when_restored_to_root() -> Result<()> 
 fn reopening_finishes_an_interrupted_trash_move() -> Result<()> {
     let scratch = Scratch::new()?;
     let vault = Vault::open_at(&scratch.0, UNIX_EPOCH)?;
-    let id = vault.create_note("草稿", "")?;
+    let id = vault.create_note("草稿", None)?;
     let original = format!("{id}.md");
     let payload = format!(".trash/{original}");
     let journal = vault.root().join(".notepad/trash-operation");
@@ -196,8 +393,8 @@ fn reopening_finishes_an_interrupted_trash_move() -> Result<()> {
 fn image_cleanup_respects_references_and_images_can_be_restored_first() -> Result<()> {
     let scratch = Scratch::new()?;
     let vault = Vault::open(&scratch.0)?;
-    let owner = vault.create_note("圖片", "")?;
-    let other = vault.create_note("引用", "")?;
+    let owner = vault.create_note("圖片", None)?;
+    let other = vault.create_note("引用", None)?;
     let markdown = vault.add_asset(owner, b"markdown", "png")?;
     let html = vault.add_asset(owner, b"html", "jpg")?;
     let attachment = vault.add_asset(owner, b"attachment", "pdf")?;

@@ -3,6 +3,8 @@ import SwiftUI
 /// 同步衝突清單彈出視窗：列出衝突副本與對應原筆記，供使用者開啟比對與手動合併（ARCHITECTURE 3.7）
 @MainActor
 struct ConflictPopover: View {
+    @EnvironmentObject private var appState: AppState
+
     let conflicts: [ConflictInfo]
     let openNote: (String) -> Void
 
@@ -52,7 +54,11 @@ struct ConflictPopover: View {
     private var conflictList: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(conflicts.enumerated()), id: \.element.copy.id) { index, conflict in
-                ConflictRow(conflict: conflict, openNote: openNote)
+                ConflictRow(
+                    conflict: conflict,
+                    notebookTitle: appState.notebookTitle(for: conflict.copy.notebook),
+                    openNote: openNote
+                )
                 if index < conflicts.count - 1 {
                     Divider()
                 }
@@ -63,6 +69,7 @@ struct ConflictPopover: View {
 
 private struct ConflictRow: View {
     let conflict: ConflictInfo
+    let notebookTitle: String?
     let openNote: (String) -> Void
 
     private var copyTitle: String {
@@ -83,8 +90,8 @@ private struct ConflictRow: View {
                         .truncationMode(.tail)
                         .help(copyTitle)
 
-                    if !conflict.copy.folder.isEmpty {
-                        Text(conflict.copy.folder)
+                    if let notebookTitle {
+                        Text(notebookTitle)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

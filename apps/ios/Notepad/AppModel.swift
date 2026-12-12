@@ -8,9 +8,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var core: NotepadCore?
     /// 開啟時算好；在 body 裡呼叫 core.vaultPath() 會等核心的鎖
     private(set) var vaultPath = ""
-    /// 目前開著的筆記畫面提供：存檔成功（或不是這篇）回傳 true
-    var flushOpenNote: ((String) -> Bool)?
-    @Published private(set) var tree: FolderNode?
+    /// 目前開著的筆記編輯器，用來協調非同步存檔與磁碟變更
+    weak var activeEditor: NoteEditorController?
+    @Published private(set) var notebooks: [NotebookInfo] = []
+    @Published private(set) var notes: [NoteSummary] = []
     @Published var selectedNoteID: String? = UserDefaults.standard.string(forKey: "selectedNoteID") {
         didSet { UserDefaults.standard.set(selectedNoteID, forKey: "selectedNoteID") }
     }
@@ -30,7 +31,7 @@ final class AppModel: ObservableObject {
     private var syncStatusChanges: AnyCancellable?
     private var lastSyncStatus: SyncController.Status = .idle
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
-    private var treeRefresh: Task<Void, Never>?
+    private var listRefresh: Task<Void, Never>?
     private var isInForeground = false
 
     init() {
@@ -42,7 +43,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             NoteEditorController.isSyncLocked = status == .syncing
             if self.lastSyncStatus == .syncing, status != .syncing {
-                self.refreshTree(incrementRevision: true)
+                self.refreshList(incrementRevision: true)
             }
             self.lastSyncStatus = status
         }
@@ -54,13 +55,14 @@ final class AppModel: ObservableObject {
         defer { isOpeningVault = false }
 
         do {
-            let (openedCore, initialTree, path) = try await Task.detached(priority: .userInitiated) {
+            let (openedCore, listing, path) = try await Task.detached(priority: .userInitiated) {
                 let directory = URL.documentsDirectory.appendingPathComponent("Notes", isDirectory: true)
                 let core = try NotepadCore.open(vaultPath: directory.path)
                 _ = try core.purgeTrash()
-                return (core, try core.tree(order: .title), core.vaultPath())
+                return (core, try core.listVault(order: .title), core.vaultPath())
             }.value
-            tree = initialTree
+            notebooks = listing.notebooks
+            notes = listing.notes
             vaultPath = path
             if let selectedNoteID, summary(id: selectedNoteID) == nil {
                 self.selectedNoteID = nil
@@ -78,7 +80,7 @@ final class AppModel: ObservableObject {
             guard !isInForeground else { return }
             isInForeground = true
             endBackgroundTask()
-            refreshTree(incrementRevision: true)
+            refreshList(incrementRevision: true)
             restartSync()
         case .background:
             isInForeground = false
@@ -120,7 +122,7 @@ final class AppModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
         }
-        await refreshTree(incrementRevision: true)?.value
+        await refreshList(incrementRevision: true)?.value
     }
 
     func themeID(dark: Bool) -> String {
@@ -128,16 +130,7 @@ final class AppModel: ObservableObject {
     }
 
     func summary(id: String) -> NoteSummary? {
-        func find(in folder: FolderNode) -> NoteSummary? {
-            if let note = folder.notes.first(where: { $0.id == id }) {
-                return note
-            }
-            for child in folder.folders {
-                if let note = find(in: child) { return note }
-            }
-            return nil
-        }
-        return tree.flatMap { find(in: $0) }
+        notes.first { $0.id == id }
     }
 
     func openNoteLink(_ href: String) {
@@ -153,54 +146,67 @@ final class AppModel: ObservableObject {
     }
 
     func noteSaved(_ summary: NoteSummary) {
-        refreshTree()
+        refreshList()
         sync.noteEdited()
     }
 
-    func createNote(in folder: String, title: String) {
+    func createNote(in notebook: String, title: String) {
         changeVault { core in
-            try core.createNote(title: title, folder: folder).id
+            try core.createNote(title: title, notebook: notebook).id
         } onSuccess: { id in
             self.selectedNoteID = id
         }
     }
 
-    func createFolder(in parent: String, name: String) {
+    func createNotebook(title: String) {
         changeVault { core in
-            _ = try core.createFolder(parent: parent, name: name)
+            _ = try core.createNotebook(title: title)
         }
     }
 
     func renameNote(_ id: String, title: String) {
-        guard saveOpenNote(id) else { return }
-        changeVault(incrementRevision: true) { core in
+        mutateNote(id) { core in
             _ = try core.renameNote(id: id, title: title)
         }
     }
 
+    func moveNote(_ id: String, to notebook: String) {
+        mutateNote(id) { core in
+            _ = try core.moveNote(id: id, notebook: notebook)
+        }
+    }
+
     func deleteNote(_ id: String) {
-        // 先存下編輯中的內容，垃圾桶裡才是最新版本
-        guard saveOpenNote(id) else { return }
-        changeVault { core in
-            try core.deleteNote(id: id)
-        } onSuccess: { _ in
-            if self.selectedNoteID == id {
-                self.selectedNoteID = nil
+        Task {
+            // 先非同步存下編輯中的內容，垃圾桶裡才是最新版本，也不阻塞主執行緒
+            guard await flushOpenNoteIfNeeded(matching: [id]) else { return }
+            await runVaultChange { core in
+                try core.deleteNote(id: id)
+            } onSuccess: { _ in
+                if self.selectedNoteID == id {
+                    self.selectedNoteID = nil
+                }
             }
         }
     }
 
-    func renameFolder(_ path: String, name: String) {
-        // 資料夾改名會改變外部 .md 筆記的 id，先存下開著的筆記
-        if let selectedNoteID, !saveOpenNote(selectedNoteID) { return }
-        changeVault(incrementRevision: true) { core in
-            _ = try core.renameFolder(path: path, newName: name)
+    func renameNotebook(_ id: String, title: String) {
+        changeVault { core in
+            _ = try core.renameNotebook(id: id, title: title)
         }
     }
 
-    func deleteFolder(_ path: String) {
-        changeVault { core in
-            try core.deleteFolder(path: path)
+    func deleteNotebook(_ id: String, noteIDs: [String]) {
+        let confirmed = Set(noteIDs)
+        Task {
+            guard await flushOpenNoteIfNeeded(matching: confirmed) else { return }
+            await runVaultChange(refreshOnError: true) { core in
+                try core.deleteNotebook(id: id, notes: noteIDs)
+            } onSuccess: { _ in
+                if let selected = self.selectedNoteID, confirmed.contains(selected) {
+                    self.selectedNoteID = nil
+                }
+            }
         }
     }
 
@@ -221,43 +227,88 @@ final class AppModel: ObservableObject {
     }
 
     /// 存不了檔時不繼續操作，衝突提示會留在畫面上
-    private func saveOpenNote(_ id: String) -> Bool {
-        flushOpenNote?(id) ?? true
+    private func flushOpenNoteIfNeeded(matching ids: Set<String>) async -> Bool {
+        guard let editor = activeEditor, ids.contains(editor.noteID) else { return true }
+        return await editor.flushSaveAsync()
+    }
+
+    private func mutateNote(
+        _ id: String,
+        _ change: @escaping @Sendable (NotepadCore) throws -> Void
+    ) {
+        guard let core else { return }
+        if let editor = activeEditor, editor.noteID == id {
+            Task {
+                do {
+                    guard try await editor.performCoordinatedMutation(core: core, change) else {
+                        return
+                    }
+                    refreshList()
+                    sync.noteEdited()
+                } catch {
+                    refreshList(incrementRevision: true)
+                    report(error)
+                }
+            }
+            return
+        }
+        changeVault(incrementRevision: true) { core in
+            try change(core)
+        }
     }
 
     private func changeVault<Value: Sendable>(
         incrementRevision: Bool = false,
+        refreshOnError: Bool = false,
         _ change: @escaping @Sendable (NotepadCore) throws -> Value,
         onSuccess: @escaping (Value) -> Void = { _ in }
     ) {
-        guard let core else { return }
         Task {
-            do {
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try change(core)
-                }.value
-                onSuccess(result)
-                refreshTree(incrementRevision: incrementRevision)
-                sync.noteEdited()
-            } catch {
-                report(error)
+            await runVaultChange(
+                incrementRevision: incrementRevision,
+                refreshOnError: refreshOnError,
+                change,
+                onSuccess: onSuccess
+            )
+        }
+    }
+
+    private func runVaultChange<Value: Sendable>(
+        incrementRevision: Bool = false,
+        refreshOnError: Bool = false,
+        _ change: @escaping @Sendable (NotepadCore) throws -> Value,
+        onSuccess: @escaping (Value) -> Void = { _ in }
+    ) async {
+        guard let core else { return }
+        do {
+            let result = try await Task.detached(priority: .userInitiated) {
+                try change(core)
+            }.value
+            onSuccess(result)
+            refreshList(incrementRevision: incrementRevision)
+            sync.noteEdited()
+        } catch {
+            if refreshOnError {
+                refreshList(incrementRevision: incrementRevision)
             }
+            report(error)
         }
     }
 
     @discardableResult
-    private func refreshTree(incrementRevision: Bool = false) -> Task<Void, Never>? {
+    private func refreshList(incrementRevision: Bool = false) -> Task<Void, Never>? {
         guard let core else { return nil }
-        let previous = treeRefresh
+        let previous = listRefresh
         let refresh = Task { [weak self] in
             await previous?.value
             do {
-                let latest = try await Task.detached(priority: .userInitiated) {
-                    try core.tree(order: .title)
+                let listing = try await Task.detached(priority: .userInitiated) {
+                    try core.listVault(order: .title)
                 }.value
                 guard let self else { return }
-                self.tree = latest
-                // 開著的筆記被同步刪除或搬走時關閉；畫面消失時會保留未存的草稿
+                self.notebooks = listing.notebooks
+                self.notes = listing.notes
+                // 開著的筆記被同步刪除時關閉；畫面消失時會保留未存的草稿
                 if let selected = self.selectedNoteID, self.summary(id: selected) == nil {
                     self.selectedNoteID = nil
                 }
@@ -266,7 +317,7 @@ final class AppModel: ObservableObject {
             }
             if incrementRevision { self?.vaultRevision += 1 }
         }
-        treeRefresh = refresh
+        listRefresh = refresh
         return refresh
     }
 }

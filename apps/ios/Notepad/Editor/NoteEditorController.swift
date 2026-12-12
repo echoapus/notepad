@@ -56,12 +56,15 @@ final class NoteEditorController: ObservableObject {
     private var loadTask: Task<Void, Never>?
     private var highlightTask: Task<Void, Never>?
     private var saveDebounceTask: Task<Void, Never>?
+    private var activeMutation: Task<Void, Never>?
 
     private var highlightGeneration: UInt64 = 0
     private var reloadGeneration: UInt64 = 0
     private var editVersion: UInt64 = 0
     private var lastSavedVersion: UInt64 = 0
     private var inFlightSaveVersion: UInt64?
+    private var asyncSaveCount: Int = 0
+    private var editLockCount: Int = 0
     private let saveState = SaveState()
 
     private var isApplyingProgrammaticText: Bool = false
@@ -69,6 +72,11 @@ final class NoteEditorController: ObservableObject {
     private var isResolvingConflict: Bool = false
     private var pendingHighlightResult: (text: String, result: HighlightResult)?
     private var lastHighlight: (text: String, themeID: String, result: HighlightResult)?
+
+    /// 衝突載入或與磁碟協調的外部變更期間鎖定編輯，避免新輸入以過期基準覆寫磁碟
+    var isEditingLocked: Bool {
+        editLockCount > 0 || isResolvingConflict
+    }
 
     // MARK: - Font Cache
 
@@ -191,7 +199,7 @@ final class NoteEditorController: ObservableObject {
     }
 
     func reloadFromDiskIfClean() {
-        guard isLoaded, !isDirty, !isSaving, !hasSaveConflict, loadTask == nil, let core else { return }
+        guard isLoaded, !isDirty, !isSaving, !hasSaveConflict, !isEditingLocked, loadTask == nil, let core else { return }
         let id = noteID
         let coreRef = core
         reloadGeneration &+= 1
@@ -211,7 +219,8 @@ final class NoteEditorController: ObservableObject {
                   self.isLoaded,
                   !self.isDirty,
                   !self.isSaving,
-                  !self.hasSaveConflict
+                  !self.hasSaveConflict,
+                  !self.isEditingLocked
             else {
                 return
             }
@@ -241,6 +250,7 @@ final class NoteEditorController: ObservableObject {
         editVersion = 0
         lastSavedVersion = 0
         inFlightSaveVersion = nil
+        updateSavingState()
         isDirty = false
         hasSaveConflict = false
         isResolvingConflict = false
@@ -269,7 +279,7 @@ final class NoteEditorController: ObservableObject {
 
         isResolvingConflict = true
         // 讀取期間不可編輯，避免新輸入被載入的版本蓋掉
-        textView?.isEditable = false
+        updateEditableState()
         let id = noteID
         let coreRef = core
         Task { [weak self] in
@@ -286,7 +296,7 @@ final class NoteEditorController: ObservableObject {
                 guard let self else { return }
                 self.isResolvingConflict = false
                 self.hasSaveConflict = false
-                self.textView?.isEditable = true
+                self.updateEditableState()
                 self.onError?(error)
             }
         }
@@ -296,7 +306,7 @@ final class NoteEditorController: ObservableObject {
     func resolveConflictKeepLocal() {
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
-        guard isLoaded, let core else {
+        guard isLoaded, !isEditingLocked, let core else {
             hasSaveConflict = false
             return
         }
@@ -307,7 +317,7 @@ final class NoteEditorController: ObservableObject {
         let coreRef = core
         let state = saveState
         inFlightSaveVersion = version
-        isSaving = true
+        updateSavingState()
         hasSaveConflict = false
 
         state.queue.async { [weak self] in
@@ -324,7 +334,7 @@ final class NoteEditorController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.inFlightSaveVersion == version else { return }
                 self.inFlightSaveVersion = nil
-                self.isSaving = false
+                self.updateSavingState()
                 switch result {
                 case .success(let document):
                     self.summary = document.summary
@@ -345,7 +355,7 @@ final class NoteEditorController: ObservableObject {
     // MARK: - Formatting & UITextViewDelegate Hooks
 
     func applyFormatCommand(_ command: FormatCommand) {
-        guard isLoaded, !Self.isSyncLocked else { return }
+        guard isLoaded, !Self.isSyncLocked, !isEditingLocked else { return }
         if let textView, textView.markedTextRange != nil {
             textView.unmarkText()
         }
@@ -364,7 +374,7 @@ final class NoteEditorController: ObservableObject {
     }
 
     func apply(_ edit: TextEdit) {
-        guard isLoaded, !Self.isSyncLocked else { return }
+        guard isLoaded, !Self.isSyncLocked, !isEditingLocked else { return }
 
         if let textView {
             let currentText = textView.text ?? ""
@@ -424,7 +434,7 @@ final class NoteEditorController: ObservableObject {
     }
 
     func handleTextDidChange() {
-        guard !isApplyingProgrammaticText, isLoaded, let textView else { return }
+        guard !isApplyingProgrammaticText, isLoaded, !isEditingLocked, let textView else { return }
         // 輸入法組字中的文字尚未確定，不記錄也不存檔；確定後會再觸發一次
         guard textView.markedTextRange == nil else { return }
         let updatedText = textView.text ?? ""
@@ -458,7 +468,7 @@ final class NoteEditorController: ObservableObject {
 
     private func scheduleDebouncedSave() {
         saveDebounceTask?.cancel()
-        guard !hasSaveConflict, !isResolvingConflict else { return }
+        guard !hasSaveConflict, !isResolvingConflict, !isEditingLocked else { return }
         saveDebounceTask = Task { [weak self] in
             do {
                 try await Task.sleep(nanoseconds: Self.saveDebounceNanoseconds)
@@ -477,8 +487,10 @@ final class NoteEditorController: ObservableObject {
         guard isLoaded,
               !hasSaveConflict,
               !isResolvingConflict,
+              !isEditingLocked,
               editVersion != lastSavedVersion,
               inFlightSaveVersion == nil,
+              !isSaving,
               let core
         else {
             return
@@ -490,7 +502,7 @@ final class NoteEditorController: ObservableObject {
         let coreRef = core
         let state = saveState
         inFlightSaveVersion = version
-        isSaving = true
+        updateSavingState()
 
         state.queue.async { [weak self] in
             let result = Result { () -> NoteDocument? in
@@ -511,7 +523,7 @@ final class NoteEditorController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.inFlightSaveVersion == version else { return }
                 self.inFlightSaveVersion = nil
-                self.isSaving = false
+                self.updateSavingState()
                 switch result {
                 case .success(let document):
                     self.lastSavedVersion = version
@@ -528,6 +540,247 @@ final class NoteEditorController: ObservableObject {
                 }
             }
         }
+    }
+
+    /// 非同步將未儲存修改寫入磁碟，不阻塞主執行緒；有未解決衝突或寫入失敗時回傳 false
+    func flushSaveAsync() async -> Bool {
+        while let activeMutation {
+            await activeMutation.value
+        }
+        if let loadTask {
+            await loadTask.value
+        }
+        guard isLoaded, let core else { return true }
+        guard !hasSaveConflict, !isResolvingConflict else { return false }
+        commitMarkedTextIfNeeded()
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+        guard editVersion != lastSavedVersion else { return true }
+
+        let snapshotVersion = editVersion
+        let snapshotText = text
+        let state = saveState
+        let id = noteID
+        let coreRef = core
+        inFlightSaveVersion = nil
+        asyncSaveCount += 1
+        updateSavingState()
+
+        let result: Result<NoteSummary?, Error> = await withCheckedContinuation { continuation in
+            state.queue.async {
+                let outcome = Result { () -> NoteSummary? in
+                    if state.lastWrittenVersion == snapshotVersion {
+                        return state.lastWrittenSummary
+                    }
+                    let saved = try coreRef.saveNoteIfUnchanged(
+                        id: id,
+                        text: snapshotText,
+                        expected: state.diskText
+                    )
+                    state.diskText = saved.text
+                    state.lastWrittenVersion = snapshotVersion
+                    state.lastWrittenSummary = saved.summary
+                    return saved.summary
+                }
+                continuation.resume(returning: outcome)
+            }
+        }
+
+        asyncSaveCount -= 1
+        updateSavingState()
+
+        switch result {
+        case .success(let savedSummary):
+            lastSavedVersion = max(lastSavedVersion, snapshotVersion)
+            isDirty = editVersion != lastSavedVersion
+            if let savedSummary {
+                summary = savedSummary
+                onSaved?(savedSummary)
+            }
+            if isDirty {
+                flushSave()
+            }
+            return true
+        case .failure(let error):
+            handleSaveError(error)
+            return false
+        }
+    }
+
+    /// 與存檔佇列協調對目前開啟筆記的磁碟變更（移動、改名）：
+    /// 鎖定編輯 → 非同步存檔 → 寫入變更並讀回最新文件 → 更新編輯器基準後才恢復編輯。
+    /// 若因衝突或存檔失敗而中止，回傳 false；若變更本身失敗則拋出錯誤。
+    func performCoordinatedMutation(
+        core fallbackCore: NotepadCore? = nil,
+        _ mutate: @escaping @Sendable (NotepadCore) throws -> Void
+    ) async throws -> Bool {
+        commitMarkedTextIfNeeded()
+        editLockCount += 1
+        updateEditableState()
+        defer {
+            editLockCount -= 1
+            updateEditableState()
+        }
+
+        let previous = activeMutation
+        let task = Task<Result<Bool, Error>, Never> { @MainActor in
+            await previous?.value
+            return await self.runCoordinatedMutation(core: fallbackCore, mutate)
+        }
+        let marker = Task { _ = await task.value }
+        activeMutation = marker
+        let result = await task.value
+        if activeMutation == marker {
+            activeMutation = nil
+        }
+        return try result.get()
+    }
+
+    private enum CoordinatedMutationOutcome: Sendable {
+        case mutated(NoteDocument)
+        case flushFailed(Error)
+        case mutationFailed(flushedSummary: NoteSummary?, error: Error)
+    }
+
+    private func runCoordinatedMutation(
+        core fallbackCore: NotepadCore?,
+        _ mutate: @escaping @Sendable (NotepadCore) throws -> Void
+    ) async -> Result<Bool, Error> {
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+        if let loadTask {
+            await loadTask.value
+        }
+        guard let coreRef = core ?? fallbackCore else { return .success(false) }
+
+        if !isLoaded {
+            let state = saveState
+            return await withCheckedContinuation { continuation in
+                state.queue.async {
+                    let outcome = Result { () -> Bool in
+                        try mutate(coreRef)
+                        return true
+                    }
+                    continuation.resume(returning: outcome)
+                }
+            }
+        }
+
+        guard !hasSaveConflict, !isResolvingConflict else { return .success(false) }
+
+        let needsFlush = editVersion != lastSavedVersion
+        let snapshotVersion = editVersion
+        let snapshotText = text
+        let state = saveState
+        let id = noteID
+
+        inFlightSaveVersion = nil
+        asyncSaveCount += 1
+        updateSavingState()
+        reloadGeneration &+= 1
+        defer {
+            asyncSaveCount -= 1
+            updateSavingState()
+        }
+
+        let outcome: CoordinatedMutationOutcome = await withCheckedContinuation { continuation in
+            state.queue.async {
+                var flushedSummary: NoteSummary?
+                if needsFlush {
+                    if state.lastWrittenVersion == snapshotVersion {
+                        flushedSummary = state.lastWrittenSummary
+                    } else {
+                        do {
+                            let saved = try coreRef.saveNoteIfUnchanged(
+                                id: id,
+                                text: snapshotText,
+                                expected: state.diskText
+                            )
+                            state.diskText = saved.text
+                            state.lastWrittenVersion = snapshotVersion
+                            state.lastWrittenSummary = saved.summary
+                            flushedSummary = saved.summary
+                        } catch {
+                            continuation.resume(returning: .flushFailed(error))
+                            return
+                        }
+                    }
+                }
+
+                do {
+                    try mutate(coreRef)
+                    let document = try coreRef.readNote(id: id)
+                    state.diskText = document.text
+                    state.lastWrittenVersion = snapshotVersion
+                    state.lastWrittenSummary = document.summary
+                    state.conflictDiskText = nil
+                    continuation.resume(returning: .mutated(document))
+                } catch {
+                    continuation.resume(
+                        returning: .mutationFailed(flushedSummary: flushedSummary, error: error)
+                    )
+                }
+            }
+        }
+
+        switch outcome {
+        case .mutated(let document):
+            applyCoordinatedDocument(document, savedVersion: snapshotVersion)
+            return .success(true)
+        case .flushFailed(let error):
+            if !hasSaveConflict, editVersion != lastSavedVersion {
+                handleSaveError(error)
+            }
+            return .success(false)
+        case .mutationFailed(let flushedSummary, let error):
+            if needsFlush {
+                lastSavedVersion = max(lastSavedVersion, snapshotVersion)
+                isDirty = editVersion != lastSavedVersion
+                if let flushedSummary {
+                    summary = flushedSummary
+                    onSaved?(flushedSummary)
+                }
+            }
+            return .failure(error)
+        }
+    }
+
+    private func applyCoordinatedDocument(_ doc: NoteDocument, savedVersion: UInt64) {
+        let textChanged = doc.text != text
+        text = doc.text
+        summary = doc.summary
+        lastSavedVersion = max(lastSavedVersion, savedVersion)
+        inFlightSaveVersion = nil
+        isDirty = editVersion != lastSavedVersion
+        hasSaveConflict = false
+        pendingHighlightResult = nil
+        lastHighlight = nil
+        reloadGeneration &+= 1
+
+        if textChanged {
+            selection = clampedRange(selection, in: doc.text)
+            applyLoadedTextToTextView(resetUndo: true)
+            restoreSelectionToTextView()
+            scheduleHighlight(delayNanoseconds: 0)
+        }
+    }
+
+    private func commitMarkedTextIfNeeded() {
+        guard isLoaded, !isEditingLocked, let textView, textView.markedTextRange != nil else { return }
+        textView.unmarkText()
+        let current = textView.text ?? ""
+        if current != text {
+            selection = clampedRange(textView.selectedRange, in: current)
+            recordEditedText(current)
+        }
+    }
+
+    private func updateEditableState() {
+        textView?.isEditable = isLoaded && !isEditingLocked
+    }
+
+    private func updateSavingState() {
+        isSaving = inFlightSaveVersion != nil || asyncSaveCount > 0
     }
 
     /// 同步寫檔（於 App 進入背景或離開筆記畫面時確保資料不遺失）
@@ -562,7 +815,7 @@ final class NoteEditorController: ObservableObject {
             }
             lastSavedVersion = snapshotVersion
             inFlightSaveVersion = nil
-            isSaving = false
+            updateSavingState()
             isDirty = false
             if let savedSummary {
                 summary = savedSummary
@@ -571,7 +824,7 @@ final class NoteEditorController: ObservableObject {
             return true
         } catch {
             inFlightSaveVersion = nil
-            isSaving = false
+            updateSavingState()
             handleSaveError(error)
             return false
         }
@@ -598,15 +851,15 @@ final class NoteEditorController: ObservableObject {
         guard isLoaded, editVersion != lastSavedVersion, let core else { return }
         let draft = text
         let title = summary?.title ?? "筆記"
-        let folder = summary?.folder ?? ""
+        let notebook = summary?.notebook ?? ""
         do {
             let copyTitle = "\(title)（未儲存的編輯）"
             let copy: NoteSummary
             do {
-                copy = try core.createNote(title: copyTitle, folder: folder)
+                copy = try core.createNote(title: copyTitle, notebook: notebook)
             } catch {
-                guard !folder.isEmpty else { throw error }
-                copy = try core.createNote(title: copyTitle, folder: "")
+                guard !notebook.isEmpty else { throw error }
+                copy = try core.createNote(title: copyTitle, notebook: "")
             }
             _ = try core.saveNote(id: copy.id, text: draft)
             // 草稿的 front matter 帶著原標題，改回副本標題
@@ -838,7 +1091,7 @@ final class NoteEditorController: ObservableObject {
         isApplyingProgrammaticText = true
         textView.text = text
         isApplyingProgrammaticText = false
-        textView.isEditable = true
+        textView.isEditable = !isEditingLocked
         if resetUndo {
             textView.undoManager?.removeAllActions()
         }

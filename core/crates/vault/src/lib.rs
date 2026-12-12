@@ -3,6 +3,7 @@
 mod front_matter;
 #[doc(hidden)]
 pub mod fs;
+mod notebook;
 #[cfg(test)]
 mod tests;
 mod trash;
@@ -20,6 +21,8 @@ use pulldown_cmark::{Event, Parser, Tag};
 pub use ulid::Ulid as NoteId;
 
 pub use front_matter::{normalize, note_text, timestamp};
+pub use notebook::Notebook;
+use notebook::NOTEBOOKS;
 pub use trash::TrashItem;
 use trash::TrashOperation;
 
@@ -31,7 +34,7 @@ pub enum Error {
     Utf8(#[from] std::string::FromUtf8Error),
     #[error(transparent)]
     Watch(#[from] notify::Error),
-    #[error("note or trash item {0} was not found")]
+    #[error("note, notebook, or trash item {0} was not found")]
     Missing(NoteId),
     #[error("invalid vault path: {0}")]
     InvalidPath(PathBuf),
@@ -39,6 +42,10 @@ pub enum Error {
     Exists(PathBuf),
     #[error("invalid trash metadata: {0}")]
     InvalidTrash(PathBuf),
+    #[error("invalid or duplicate notebook name: {0}")]
+    InvalidName(String),
+    #[error("notebook {0} still has notes")]
+    NotEmpty(NoteId),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -49,16 +56,11 @@ pub struct Note {
     pub path: PathBuf,
     pub title: String,
     pub created: String,
+    /// Raw `notebook` front matter value; empty when absent.
+    pub notebook: String,
     pub modified: SystemTime,
     /// Full normalized Markdown, including front matter when present.
     pub text: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Tree {
-    pub path: PathBuf,
-    pub folders: Vec<Tree>,
-    pub notes: Vec<Note>,
 }
 
 #[derive(Clone, Debug)]
@@ -78,6 +80,10 @@ impl Vault {
         };
         for dir in ["assets", ".trash", ".notepad"] {
             disk::create_dir_all(vault.path(Path::new(dir))?)?;
+        }
+        {
+            let _guard = vault.lock()?;
+            vault.migrate_folders()?;
         }
         vault.purge_trash(now)?;
         Ok(vault)
@@ -99,243 +105,36 @@ impl Vault {
         Ok(guard)
     }
 
-    pub fn create_note(&self, title: &str, folder: impl AsRef<Path>) -> Result<NoteId> {
-        self.create_note_with_text(title, folder, "")
+    pub fn create_note(&self, title: &str, notebook: Option<NoteId>) -> Result<NoteId> {
+        self.create_note_with_text(title, notebook, "")
     }
 
     pub fn create_note_with_text(
         &self,
         title: &str,
-        folder: impl AsRef<Path>,
+        notebook: Option<NoteId>,
         body: &str,
     ) -> Result<NoteId> {
         let _guard = self.lock()?;
-        let folder = self.active_folder(folder.as_ref())?;
+        if let Some(notebook) = notebook {
+            self.read_notebook(notebook)?;
+        }
         let now = SystemTime::now();
         let id = NoteId::from_datetime(now);
-        let path = folder.join(format!("{id}.md"));
+        let path = self.path(Path::new(&format!("{id}.md")))?;
         if path.try_exists()? {
             return Err(Error::Exists(path));
         }
         let body = normalize(body);
-        let text = FrontMatter::parse(&body).serialize(title, &timestamp(now));
+        let notebook = notebook.map(|id| id.to_string()).unwrap_or_default();
+        let text =
+            FrontMatter::parse(&body).serialize_with(title, &timestamp(now), Some(&notebook));
         fs::atomic_write(&path, text.as_bytes())?;
         Ok(id)
     }
 
-    fn active_folder(&self, relative: &Path) -> Result<PathBuf> {
-        if reserved_note_path(relative) {
-            return Err(Error::InvalidPath(relative.to_owned()));
-        }
-        let folder = self.path(relative)?;
-        if !folder.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("folder not found: {}", relative.display()),
-            )
-            .into());
-        }
-        Ok(folder)
-    }
-
-    pub fn create_folder(&self, parent: impl AsRef<Path>, name: &str) -> Result<PathBuf> {
-        let _guard = self.lock()?;
-        let parent = parent.as_ref();
-        let directory = self.active_folder(parent)?;
-        let name = sanitize_folder_name(name);
-        let folded = name.to_lowercase();
-        let relative = parent.join(&name);
-        if reserved_note_path(&relative) {
-            return Err(Error::InvalidPath(relative));
-        }
-        for entry in disk::read_dir(&directory)? {
-            if entry?
-                .file_name()
-                .to_string_lossy()
-                .trim_end_matches(['.', ' '])
-                .to_lowercase()
-                == folded
-            {
-                return Err(Error::Exists(relative));
-            }
-        }
-        disk::create_dir(directory.join(name))?;
-        Ok(relative)
-    }
-
-    /// Move an active note and return its new relative path, preserving the filename.
-    pub fn move_note(&self, id: NoteId, folder: impl AsRef<Path>) -> Result<PathBuf> {
-        let _guard = self.lock()?;
-        let folder = folder.as_ref();
-        self.active_folder(folder)?;
-        let source = self.locate(id)?;
-        let destination = folder.join(source.file_name().expect("relative note path"));
-        if source == destination {
-            return Ok(destination);
-        }
-        let target = self.path(&destination)?;
-        if target.try_exists()? {
-            return Err(Error::Exists(destination));
-        }
-        if note_id(&destination) != id {
-            // shortcut: imported notes with assets need persistent IDs before they can move.
-            for directory in ["assets", ".trash/images"] {
-                let assets = self.path(&Path::new(directory).join(id.to_string()))?;
-                if assets.try_exists()? && disk::read_dir(assets)?.next().transpose()?.is_some() {
-                    return Err(Error::InvalidPath(source));
-                }
-            }
-        }
-        disk::rename(self.path(&source)?, target)?;
-        Ok(destination)
-    }
-
-    /// Rename an active folder and return its new relative path.
-    pub fn rename_folder(&self, path: impl AsRef<Path>, new_name: &str) -> Result<PathBuf> {
-        let _guard = self.lock()?;
-        let path = path.as_ref();
-        let parent = path
-            .parent()
-            .ok_or_else(|| Error::InvalidPath(path.to_owned()))?;
-        let source = self.active_folder(path)?;
-        let name = sanitize_folder_name(new_name);
-        let destination = parent.join(&name);
-        if reserved_note_path(&destination) {
-            return Err(Error::InvalidPath(destination));
-        }
-        if path == destination.as_path() {
-            return Ok(destination);
-        }
-        let target = self.path(&destination)?;
-        if target.try_exists()? && source.canonicalize()? != target.canonicalize()? {
-            return Err(Error::Exists(destination));
-        }
-        let folded = name.to_lowercase();
-        for entry in disk::read_dir(self.active_folder(parent)?)? {
-            let entry = entry?.file_name();
-            if Some(entry.as_os_str()) != path.file_name()
-                && entry
-                    .to_string_lossy()
-                    .trim_end_matches(['.', ' '])
-                    .to_lowercase()
-                    == folded
-            {
-                return Err(Error::Exists(destination));
-            }
-        }
-        let entries = fs::walk(self.root(), &["assets", ".trash"])?;
-        if !entries
-            .iter()
-            .any(|(entry, is_dir)| *is_dir && entry.as_path() == path)
-        {
-            return Err(Error::InvalidPath(path.to_owned()));
-        }
-        for (note, is_dir) in entries {
-            if !is_dir
-                && note.starts_with(path)
-                && is_markdown(&note)
-                && canonical_id(stem(&note)).is_none()
-            {
-                let id = note_id(&note).to_string();
-                for directory in ["assets", ".trash/images"] {
-                    let assets = self.path(&Path::new(directory).join(&id))?;
-                    if assets.try_exists()? && disk::read_dir(assets)?.next().transpose()?.is_some()
-                    {
-                        return Err(Error::InvalidPath(note));
-                    }
-                }
-            }
-        }
-        disk::rename(source, target)?;
-        Ok(destination)
-    }
-
-    /// Move an active folder to an existing parent, keeping its name.
-    pub fn move_folder(
-        &self,
-        path: impl AsRef<Path>,
-        new_parent: impl AsRef<Path>,
-    ) -> Result<PathBuf> {
-        let _guard = self.lock()?;
-        let path = path.as_ref();
-        let new_parent = new_parent.as_ref();
-        let name = path
-            .file_name()
-            .ok_or_else(|| Error::InvalidPath(path.to_owned()))?;
-        let source = self.active_folder(path)?;
-        if new_parent.starts_with(path) {
-            return Err(Error::InvalidPath(new_parent.to_owned()));
-        }
-        let parent = self.active_folder(new_parent)?;
-        if parent.canonicalize()?.starts_with(source.canonicalize()?) {
-            return Err(Error::InvalidPath(new_parent.to_owned()));
-        }
-        let destination = new_parent.join(name);
-        if reserved_note_path(&destination) {
-            return Err(Error::InvalidPath(destination));
-        }
-        if path == destination.as_path() {
-            return Ok(destination);
-        }
-        let folded = name
-            .to_string_lossy()
-            .trim_end_matches(['.', ' '])
-            .to_lowercase();
-        for entry in disk::read_dir(parent)? {
-            if entry?
-                .file_name()
-                .to_string_lossy()
-                .trim_end_matches(['.', ' '])
-                .to_lowercase()
-                == folded
-            {
-                return Err(Error::Exists(destination));
-            }
-        }
-        let target = self.path(&destination)?;
-        if target.try_exists()? {
-            return Err(Error::Exists(destination));
-        }
-        let entries = fs::walk(self.root(), &["assets", ".trash"])?;
-        if !entries
-            .iter()
-            .any(|(entry, is_dir)| *is_dir && entry.as_path() == path)
-        {
-            return Err(Error::InvalidPath(path.to_owned()));
-        }
-        for (note, is_dir) in entries {
-            if !is_dir && note.starts_with(path) && is_markdown(&note) {
-                let new_note = destination.join(note.strip_prefix(path).expect("checked prefix"));
-                let id = note_id(&note);
-                if note_id(&new_note) != id {
-                    // shortcut: imported notes with assets need persistent IDs before they can move.
-                    for directory in ["assets", ".trash/images"] {
-                        let assets = self.path(&Path::new(directory).join(id.to_string()))?;
-                        if assets.try_exists()?
-                            && disk::read_dir(assets)?.next().transpose()?.is_some()
-                        {
-                            return Err(Error::InvalidPath(note));
-                        }
-                    }
-                }
-            }
-        }
-        disk::rename(source, target)?;
-        Ok(destination)
-    }
-
-    /// Remove an empty active folder.
-    pub fn delete_folder(&self, path: impl AsRef<Path>) -> Result<()> {
-        let _guard = self.lock()?;
-        let path = path.as_ref();
-        if path.as_os_str().is_empty() {
-            return Err(Error::InvalidPath(path.to_owned()));
-        }
-        Ok(disk::remove_dir(self.active_folder(path)?)?)
-    }
-
     fn note_paths(&self) -> Result<Vec<PathBuf>> {
-        Ok(fs::walk(self.root(), &["assets", ".trash"])?
+        Ok(fs::walk(self.root(), &["assets", ".trash", NOTEBOOKS])?
             .into_iter()
             .filter_map(|(path, directory)| (!directory && is_markdown(&path)).then_some(path))
             .collect())
@@ -376,25 +175,6 @@ impl Vault {
             .collect()
     }
 
-    pub fn tree(&self) -> Result<Tree> {
-        let mut root = Tree {
-            path: PathBuf::new(),
-            folders: Vec::new(),
-            notes: Vec::new(),
-        };
-        for (path, is_dir) in fs::walk(self.root(), &["assets", ".trash"])? {
-            if is_dir {
-                tree_folder(&mut root, &path);
-            }
-        }
-        for note in self.list_notes()? {
-            tree_folder(&mut root, note.path.parent().expect("relative note path"))
-                .notes
-                .push(note);
-        }
-        Ok(root)
-    }
-
     #[doc(hidden)]
     pub fn read_path(&self, path: &Path) -> Result<Note> {
         let file = self.path(path)?;
@@ -410,11 +190,13 @@ impl Vault {
         let created = parsed
             .created
             .unwrap_or_else(|| timestamp(metadata.created().unwrap_or(modified)));
+        let notebook = parsed.notebook.unwrap_or_default();
         Ok(Note {
             id: note_id(path),
             path: path.to_owned(),
             title,
             created,
+            notebook,
             modified,
             text,
         })
@@ -614,64 +396,6 @@ fn asset_extension(ext: &str) -> bool {
     !ext.is_empty() && ext.len() <= 32 && ext.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
-fn tree_folder<'a>(mut tree: &'a mut Tree, path: &Path) -> &'a mut Tree {
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        current.push(component);
-        let index = tree
-            .folders
-            .iter()
-            .position(|folder| folder.path == current)
-            .unwrap_or_else(|| {
-                tree.folders.push(Tree {
-                    path: current.clone(),
-                    folders: Vec::new(),
-                    notes: Vec::new(),
-                });
-                tree.folders.len() - 1
-            });
-        tree = &mut tree.folders[index];
-    }
-    tree
-}
-
-pub fn sanitize_folder_name(name: &str) -> String {
-    let mut sanitized: String = name
-        .chars()
-        .map(|ch| {
-            if ch.is_control() || "<>:\"/\\|?*".contains(ch) {
-                '_'
-            } else {
-                ch
-            }
-        })
-        .collect();
-    sanitized.truncate(sanitized.trim_end_matches(['.', ' ']).len());
-    let device = sanitized
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end()
-        .to_ascii_uppercase();
-    if sanitized.is_empty()
-        || matches!(
-            device.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        )
-        || ["COM", "LPT"].iter().any(|prefix| {
-            device.strip_prefix(prefix).is_some_and(|suffix| {
-                matches!(
-                    suffix,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-        })
-    {
-        sanitized.insert(0, '_');
-    }
-    sanitized
-}
-
 pub fn is_markdown(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -699,12 +423,15 @@ pub fn canonical_id(text: &str) -> Option<NoteId> {
 
 /// External Markdown files keep their names and get a reproducible identity from their path.
 pub fn note_id(path: &Path) -> NoteId {
-    canonical_id(stem(path)).unwrap_or_else(|| {
-        let hash = portable_path(path)
-            .bytes()
-            .fold(0x6c62272e07bb014262b821756295c58du128, |hash, byte| {
-                (hash ^ u128::from(byte)).wrapping_mul(0x1000000000000000000013b)
-            });
-        NoteId::from(hash & ((1 << 80) - 1))
-    })
+    canonical_id(stem(path)).unwrap_or_else(|| hashed_id(&portable_path(path)))
+}
+
+/// A reproducible ID (timestamp bits zero) derived from text.
+pub(crate) fn hashed_id(text: &str) -> NoteId {
+    let hash = text
+        .bytes()
+        .fold(0x6c62272e07bb014262b821756295c58du128, |hash, byte| {
+            (hash ^ u128::from(byte)).wrapping_mul(0x1000000000000000000013b)
+        });
+    NoteId::from(hash & ((1 << 80) - 1))
 }

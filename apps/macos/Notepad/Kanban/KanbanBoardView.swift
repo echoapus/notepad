@@ -130,6 +130,7 @@ struct KanbanBoardView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .disabled(controller.isNotebookChangeLocked)
         .background(Color(nsColor: .textBackgroundColor))
         .sheet(item: $linkedNoteTarget) { target in
             KanbanLinkedNoteSheet { title in
@@ -151,6 +152,7 @@ struct KanbanBoardView: View {
                 pendingColumnDeletion = nil
                 deleteColumn(at: deletion.index, expectedTitle: deletion.title)
             }
+            .disabled(controller.isNotebookChangeLocked)
         } message: { deletion in
             Text("確定要刪除欄位「\(deletion.title)」（共有 \(deletion.cardCount) 張卡片）嗎？欄位內的所有文字（包含非卡片內容）也會一併刪除，可使用 ⌘Z 復原。")
         }
@@ -356,7 +358,7 @@ struct KanbanBoardView: View {
     }
 
     private func commitActiveCardEditIfNeeded() {
-        guard let target = editingCard else { return }
+        guard !controller.isNotebookChangeLocked, let target = editingCard else { return }
         let draft = editingCardDraft
         editingCard = nil
         editingCardDraft = ""
@@ -637,11 +639,11 @@ struct KanbanBoardView: View {
             appState.presentError(KanbanStaleContentError())
             return
         }
-        let folder = appState.findNote(id: noteID)?.folder ?? ""
+        let notebook = appState.findNote(id: noteID)?.notebook ?? ""
 
         Task {
             do {
-                let link = try await appState.createLinkedNote(title: trimmed, in: folder)
+                let link = try await appState.createLinkedNote(title: trimmed, in: notebook)
                 guard cardMatches(
                     column: target.column,
                     index: target.index,

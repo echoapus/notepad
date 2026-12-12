@@ -41,7 +41,7 @@ struct MarkdownTextView: UIViewRepresentable {
 
     @MainActor
     private func configurePlainTextEditor(_ textView: UITextView) {
-        textView.isEditable = controller.isLoaded
+        textView.isEditable = controller.isLoaded && !controller.isEditingLocked
         textView.isSelectable = true
         textView.isScrollEnabled = true
         textView.alwaysBounceVertical = true
@@ -76,13 +76,13 @@ struct MarkdownTextView: UIViewRepresentable {
             self.controller = nil
         }
 
-        /// 打字、貼上、聽寫都會先問這裡；同步中一律拒絕
+        /// 打字、貼上、聽寫都會先問這裡；同步中或協調磁碟變更期間一律拒絕
         func textView(
             _ textView: UITextView,
             shouldChangeTextIn range: NSRange,
             replacementText text: String
         ) -> Bool {
-            !NoteEditorController.isSyncLocked
+            !NoteEditorController.isSyncLocked && !(controller?.isEditingLocked ?? false)
         }
 
         func textViewDidChange(_ textView: UITextView) {

@@ -8,7 +8,7 @@ enum TabMode: String, Codable, Equatable, Sendable {
     case board
 }
 
-/// 拖曳傳遞的純文字負載格式，避免筆記、分頁與看板卡片拖曳互相干擾
+/// 拖曳傳遞的純文字負載格式，避免筆記、筆記本、分頁與看板卡片拖曳互相干擾
 enum DragPayload {
     struct CardLocation: Equatable, Sendable {
         let noteID: String
@@ -17,11 +17,22 @@ enum DragPayload {
     }
 
     private static let notePrefix = "notepad-note:"
+    private static let notebookPrefix = "notepad-notebook:"
     private static let tabPrefix = "notepad-tab:"
     private static let cardPrefix = "notepad-card:"
 
     static func note(_ id: String) -> String {
         "\(notePrefix)\(id)"
+    }
+
+    static func notebook(_ id: String) -> String {
+        "\(notebookPrefix)\(id)"
+    }
+
+    static func parseNotebookID(from payload: String) -> String? {
+        guard payload.hasPrefix(notebookPrefix) else { return nil }
+        let id = String(payload.dropFirst(notebookPrefix.count))
+        return id.isEmpty ? nil : id
     }
 
     static func tab(_ id: String) -> String {
@@ -107,7 +118,8 @@ final class AppState: ObservableObject {
 
     @Published var core: NotepadCore?
     @Published var vaultPath: String?
-    @Published var tree: FolderNode?
+    @Published private(set) var notebooks: [NotebookInfo] = []
+    @Published private(set) var notes: [NoteSummary] = []
     @Published var treeOrder: TreeOrder = .title
     @Published var tabs: [NoteTab] = []
     @Published var selectedTabID: String?
@@ -242,13 +254,6 @@ final class AppState: ObservableObject {
             }
         }
     }
-    @Published var defaultNoteFolder: String = "" {
-        didSet {
-            if (UserDefaults.standard.string(forKey: DefaultsKey.defaultNoteFolder) ?? "") != defaultNoteFolder {
-                UserDefaults.standard.set(defaultNoteFolder, forKey: DefaultsKey.defaultNoteFolder)
-            }
-        }
-    }
     @Published var kanbanAutoDone: Bool = true {
         didSet {
             let stored = UserDefaults.standard.object(forKey: DefaultsKey.kanbanAutoDone) as? Bool
@@ -355,7 +360,6 @@ final class AppState: ObservableObject {
         static let editorFontSize = "editorFontSize"
         static let editorLineSpacing = "editorLineSpacing"
         static let defaultOpenMode = "defaultOpenMode"
-        static let defaultNoteFolder = "defaultNoteFolder"
         static let kanbanAutoDone = "kanbanAutoDone"
         static let kanbanDefaultColumns = "kanbanDefaultColumns"
         static let editorSmartQuotes = "editorSmartQuotes"
@@ -379,6 +383,8 @@ final class AppState: ObservableObject {
     private var becomeActiveObserver: NSObjectProtocol?
     private var defaultsObserver: NSObjectProtocol?
     private var editorControllers: [String: EditorController] = [:]
+    private var notebookChangeTask: Task<Void, Never>?
+    private var notebookChangeIncludesNote: ((String) -> Bool)?
     private var pendingPrintTabID: String?
     private var activePreviewPrintHandler: (tabID: String, trigger: @MainActor () -> Bool)?
 
@@ -423,7 +429,6 @@ final class AppState: ObservableObject {
         self.editorLineSpacing = Self.normalizedEditorLineSpacing(storedLineSpacing)
         let storedOpenMode = UserDefaults.standard.string(forKey: DefaultsKey.defaultOpenMode) ?? TabMode.edit.rawValue
         self.defaultOpenMode = Self.normalizedDefaultOpenMode(storedOpenMode)
-        self.defaultNoteFolder = UserDefaults.standard.string(forKey: DefaultsKey.defaultNoteFolder) ?? ""
         self.kanbanAutoDone = (UserDefaults.standard.object(forKey: DefaultsKey.kanbanAutoDone) as? Bool) ?? true
         self.kanbanDefaultColumns = UserDefaults.standard.string(forKey: DefaultsKey.kanbanDefaultColumns) ?? ""
         self.editorSmartQuotes = (UserDefaults.standard.object(forKey: DefaultsKey.editorSmartQuotes) as? Bool) ?? false
@@ -546,14 +551,13 @@ final class AppState: ObservableObject {
 
         Task {
             do {
-                let (openedCore, canonicalPath, rootNode) = try await Task.detached(
+                let (openedCore, canonicalPath, listing) = try await Task.detached(
                     priority: .userInitiated
                 ) {
                     let core = try NotepadCore.open(vaultPath: targetPath)
                     _ = try? core.purgeTrash()
                     let canonical = core.vaultPath()
-                    let tree = try core.tree(order: order)
-                    return (core, canonical, tree)
+                    return (core, canonical, try core.listVault(order: order))
                 }.value
 
                 guard openGeneration == self.vaultOpenGeneration else {
@@ -565,14 +569,15 @@ final class AppState: ObservableObject {
 
                 self.core = openedCore
                 self.vaultPath = canonicalPath
-                self.tree = rootNode
+                self.notebooks = listing.notebooks
+                self.notes = listing.notes
                 self.kanbanOverrides.removeAll()
                 self.isLoadingTree = false
 
                 // 確保路徑備援與最新位置同步
                 UserDefaults.standard.set(canonicalPath, forKey: DefaultsKey.vaultPath)
 
-                self.restoreTabs(forVaultPath: canonicalPath, using: rootNode)
+                self.restoreTabs(forVaultPath: canonicalPath, using: listing.notes)
                 self.startWatchingVault(openedCore)
                 self.syncController?.start(core: openedCore, settings: SyncSettings.load())
             } catch {
@@ -590,7 +595,8 @@ final class AppState: ObservableObject {
                 }
                 self.core = nil
                 self.vaultPath = nil
-                self.tree = nil
+                self.notebooks = []
+                self.notes = []
                 self.kanbanOverrides.removeAll()
                 self.tabs = []
                 self.selectedTabID = nil
@@ -602,24 +608,26 @@ final class AppState: ObservableObject {
         }
     }
 
-    func reloadTree() {
-        guard let core else { return }
+    @discardableResult
+    func reloadTree() -> Task<Void, Never>? {
+        guard let core else { return nil }
         let order = treeOrder
         treeReloadGeneration &+= 1
         let generation = treeReloadGeneration
         isLoadingTree = true
 
-        Task {
+        return Task {
             do {
-                let rootNode = try await Task.detached(priority: .userInitiated) {
-                    try core.tree(order: order)
+                let listing = try await Task.detached(priority: .userInitiated) {
+                    try core.listVault(order: order)
                 }.value
 
                 guard generation == self.treeReloadGeneration, self.core === core else { return }
-                self.tree = rootNode
+                self.notebooks = listing.notebooks
+                self.notes = listing.notes
                 self.kanbanOverrides.removeAll()
                 self.isLoadingTree = false
-                self.syncTabs(with: rootNode)
+                self.syncTabs(with: listing.notes)
                 self.syncController?.refreshConflicts(core: core)
             } catch {
                 guard generation == self.treeReloadGeneration, self.core === core else { return }
@@ -711,6 +719,7 @@ final class AppState: ObservableObject {
                 self?.handleNoteSaved(summary)
             }
         )
+        controller.isNotebookChangeLocked = notebookChangeIncludesNote?(noteID) == true
         editorControllers[noteID] = controller
         return controller
     }
@@ -773,11 +782,6 @@ final class AppState: ObservableObject {
         let normalizedOpenMode = Self.normalizedDefaultOpenMode(storedOpenMode)
         if defaultOpenMode != normalizedOpenMode {
             defaultOpenMode = normalizedOpenMode
-        }
-
-        let storedDefaultFolder = UserDefaults.standard.string(forKey: DefaultsKey.defaultNoteFolder) ?? ""
-        if defaultNoteFolder != storedDefaultFolder {
-            defaultNoteFolder = storedDefaultFolder
         }
 
         let storedKanbanAutoDone = (UserDefaults.standard.object(forKey: DefaultsKey.kanbanAutoDone) as? Bool) ?? true
@@ -875,7 +879,7 @@ final class AppState: ObservableObject {
 
     private func handleNoteSaved(_ summary: NoteSummary) {
         let latestTitle = summary.title.isEmpty ? "未命名筆記" : summary.title
-        let previousKanban = findNote(id: summary.id)?.isKanban
+        let previous = findNote(id: summary.id)
         kanbanOverrides[summary.id] = summary.isKanban
 
         var tabsChanged = false
@@ -892,8 +896,8 @@ final class AppState: ObservableObject {
         if tabsChanged {
             persistTabs()
         }
-        // 依修改時間排序時，剛儲存的筆記要移到最前面
-        if treeOrder == .modified || (previousKanban != nil && previousKanban != summary.isKanban) {
+        if treeOrder == .modified || previous?.isKanban != summary.isKanban
+            || previous?.notebook != summary.notebook || previous?.title != summary.title {
             reloadTree()
         }
         syncController?.noteEdited()
@@ -1035,14 +1039,6 @@ final class AppState: ObservableObject {
                 }
                 persistTabs()
                 return
-            } else if tree == nil {
-                if let currentID = selectedTabID, currentID != candidate.id {
-                    flushEditor(for: currentID)
-                }
-                tabs.append(candidate)
-                selectedTabID = candidate.id
-                persistTabs()
-                return
             }
         }
     }
@@ -1162,23 +1158,18 @@ final class AppState: ObservableObject {
         persistTabs()
     }
 
-    // MARK: - Note & Folder Operations
+    // MARK: - Note & Notebook Operations
 
-    var availableFolderPaths: [String] {
-        guard let tree else { return [] }
-        var paths: [String] = []
-        Self.collectFolderPaths(from: tree, into: &paths)
-        return paths
-    }
-
-    func createNote(in folder: String? = nil, title: String = "未命名筆記") {
+    func createNote(in notebook: String? = nil, title: String = "未命名筆記") {
         guard let core else { return }
-        let targetFolder = folder ?? resolvedDefaultNoteFolder()
+        let targetNotebook = notebook ?? selectedNotebook
         Task {
             do {
                 let summary = try await Task.detached(priority: .userInitiated) {
-                    try core.createNote(title: title, folder: targetFolder)
+                    try core.createNote(title: title, notebook: targetNotebook)
                 }.value
+                guard self.core === core else { return }
+                if self.findNote(id: summary.id) == nil { self.notes.append(summary) }
                 // 新筆記是空白的，一律用編輯模式開啟
                 self.openNote(summary, initialMode: .edit)
                 self.reloadTree()
@@ -1189,15 +1180,17 @@ final class AppState: ObservableObject {
         }
     }
 
-    func createBoard(in folder: String? = nil, title: String = "未命名看板") {
+    func createBoard(in notebook: String? = nil, title: String = "未命名看板") {
         guard let core else { return }
-        let targetFolder = folder ?? resolvedDefaultNoteFolder()
+        let targetNotebook = notebook ?? selectedNotebook
         let columns = Self.parseKanbanColumns(kanbanDefaultColumns)
         Task {
             do {
                 let summary = try await Task.detached(priority: .userInitiated) {
-                    try core.createBoard(title: title, folder: targetFolder, columns: columns)
+                    try core.createBoard(title: title, notebook: targetNotebook, columns: columns)
                 }.value
+                guard self.core === core else { return }
+                if self.findNote(id: summary.id) == nil { self.notes.append(summary) }
                 self.kanbanOverrides[summary.id] = summary.isKanban
                 self.openNote(summary)
                 self.reloadTree()
@@ -1208,16 +1201,18 @@ final class AppState: ObservableObject {
         }
     }
 
-    func createLinkedNote(title: String, in folder: String) async throws -> String {
+    func createLinkedNote(title: String, in notebook: String) async throws -> String {
         guard let core else {
             throw CoreError.InvalidInput(message: "尚未開啟筆記資料夾")
         }
         let link = try await Task.detached(priority: .userInitiated) {
-            let summary = try core.createNote(title: title, folder: folder)
+            let summary = try core.createNote(title: title, notebook: notebook)
             return try core.noteLink(noteId: summary.id)
         }.value
-        self.reloadTree()
-        self.syncController?.noteEdited()
+        if self.core === core {
+            self.reloadTree()
+            self.syncController?.noteEdited()
+        }
         return link
     }
 
@@ -1248,20 +1243,19 @@ final class AppState: ObservableObject {
         }
     }
 
-    func createFolder(in parent: String = "", name: String) {
+    func createNotebook(title: String) {
         guard let core else { return }
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
 
         Task {
             do {
                 _ = try await Task.detached(priority: .userInitiated) {
-                    try core.createFolder(parent: parent, name: trimmed)
+                    try core.createNotebook(title: title)
                 }.value
+                guard self.core === core else { return }
                 self.reloadTree()
                 self.syncController?.noteEdited()
             } catch {
-                self.presentError(error)
+                if self.core === core { self.presentError(error) }
             }
         }
     }
@@ -1292,40 +1286,27 @@ final class AppState: ObservableObject {
         }
     }
 
-    func renameFolder(path: String, newName: String) {
+    func renameNotebook(id: String, title: String) {
         guard let core else { return }
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
 
         Task {
             do {
                 _ = try await Task.detached(priority: .userInitiated) {
-                    try core.renameFolder(path: path, newName: trimmed)
+                    try core.renameNotebook(id: id, title: title)
                 }.value
+                guard self.core === core else { return }
                 self.reloadTree()
                 self.syncController?.noteEdited()
             } catch {
-                self.presentError(error)
+                if self.core === core { self.presentError(error) }
             }
         }
     }
 
-    func moveNote(id: String, toFolder folder: String) {
-        guard let core else { return }
-        if let existing = findNote(id: id), existing.folder == folder {
-            return
-        }
-
-        Task {
-            do {
-                _ = try await Task.detached(priority: .userInitiated) {
-                    try core.moveNote(id: id, folder: folder)
-                }.value
-                self.reloadTree()
-                self.syncController?.noteEdited()
-            } catch {
-                self.presentError(error)
-            }
+    func moveNote(id: String, toNotebook notebook: String) {
+        guard findNote(id: id) != nil else { return }
+        performNotebookChange(noteIDs: [id], refreshEditors: true) { core in
+            _ = try core.moveNote(id: id, notebook: notebook)
         }
     }
 
@@ -1347,18 +1328,65 @@ final class AppState: ObservableObject {
         }
     }
 
-    func deleteFolder(path: String) {
-        guard let core else { return }
+    func deleteNotebook(id: String, noteIDs: Set<String>) {
+        performNotebookChange(noteIDs: noteIDs, refreshEditors: false) { core in
+            try core.deleteNotebook(id: id, notes: noteIDs.sorted())
+        }
+    }
 
-        Task {
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    try core.deleteFolder(path: path)
-                }.value
-                self.reloadTree()
+    func mergeNotebook(from sourceID: String, into destinationID: String) {
+        guard sourceID != destinationID else { return }
+        // 同步可能已改變筆記所屬的筆記本，側欄清單不能用來判斷哪些編輯器要更新。
+        performNotebookChange(noteIDs: nil, refreshEditors: true) { core in
+            _ = try core.mergeNotebook(from: sourceID, into: destinationID)
+        }
+    }
+
+    private func performNotebookChange(
+        noteIDs: Set<String>?,
+        refreshEditors: Bool,
+        _ operation: @escaping @Sendable (NotepadCore) throws -> Void
+    ) {
+        guard let core else { return }
+        let previousTask = notebookChangeTask
+        notebookChangeTask = Task {
+            await previousTask?.value
+            guard self.core === core else { return }
+
+            let includesNote: (String) -> Bool = { noteIDs?.contains($0) ?? true }
+            self.notebookChangeIncludesNote = includesNote
+            let controllers = self.editorControllers.values.filter { includesNote($0.noteID) }
+            for controller in controllers {
+                controller.isNotebookChangeLocked = true
+            }
+            defer {
+                self.notebookChangeIncludesNote = nil
+                for controller in self.editorControllers.values where includesNote(controller.noteID) {
+                    controller.isNotebookChangeLocked = false
+                }
+            }
+
+            var didSaveAll = true
+            for controller in controllers {
+                if !(await controller.flushSaveForNotebookChange()) { didSaveAll = false }
+            }
+            guard didSaveAll else { return }
+
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try operation(core) }
+            }.value
+            if refreshEditors {
+                for controller in controllers {
+                    await controller.reloadAfterNotebookChange()
+                }
+            }
+            switch result {
+            case .success:
+                await self.reloadTree()?.value
                 self.syncController?.noteEdited()
-            } catch {
+            case .failure(let error):
                 self.presentError(error)
+                if refreshEditors { self.reloadTree() }
             }
         }
     }
@@ -1371,15 +1399,6 @@ final class AppState: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    func revealFolderInFinder(_ folder: FolderNode) {
-        guard let vaultPath else { return }
-        let baseURL = URL(fileURLWithPath: vaultPath, isDirectory: true)
-        let targetURL = folder.path.isEmpty
-            ? baseURL
-            : baseURL.appendingPathComponent(folder.path, isDirectory: true)
-        NSWorkspace.shared.activateFileViewerSelecting([targetURL])
-    }
-
     func revealNoteInFinder(_ note: NoteSummary) {
         guard let vaultPath else { return }
         let baseURL = URL(fileURLWithPath: vaultPath, isDirectory: true)
@@ -1390,16 +1409,7 @@ final class AppState: ObservableObject {
                 return
             }
         }
-        let folderURL = note.folder.isEmpty
-            ? baseURL
-            : baseURL.appendingPathComponent(note.folder, isDirectory: true)
-        let noteURL = folderURL.appendingPathComponent("\(note.id).md", isDirectory: false)
-
-        if FileManager.default.fileExists(atPath: noteURL.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([noteURL])
-        } else {
-            NSWorkspace.shared.activateFileViewerSelecting([folderURL])
-        }
+        NSWorkspace.shared.activateFileViewerSelecting([baseURL])
     }
 
     // MARK: - Error Presentation
@@ -1438,6 +1448,7 @@ final class AppState: ObservableObject {
     // MARK: - Private Helpers
 
     func saveBeforeTermination() -> Bool {
+        guard notebookChangeIncludesNote == nil else { return false }
         for controller in editorControllers.values {
             guard controller.flushSaveSync() else { return false }
         }
@@ -1564,7 +1575,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func restoreTabs(forVaultPath currentVaultPath: String, using rootNode: FolderNode) {
+    private func restoreTabs(forVaultPath currentVaultPath: String, using notes: [NoteSummary]) {
         guard let data = UserDefaults.standard.data(forKey: DefaultsKey.openTabs),
               let payload = try? JSONDecoder().decode(PersistedTabsPayload.self, from: data),
               payload.vaultPath == currentVaultPath
@@ -1575,7 +1586,7 @@ final class AppState: ObservableObject {
             return
         }
 
-        let notesByID = indexNotes(in: rootNode)
+        let notesByID = indexNotes(in: notes)
         var restored: [NoteTab] = []
         var seen = Set<String>()
 
@@ -1599,8 +1610,8 @@ final class AppState: ObservableObject {
         persistTabs()
     }
 
-    private func syncTabs(with rootNode: FolderNode) {
-        let notesByID = indexNotes(in: rootNode)
+    private func syncTabs(with notes: [NoteSummary]) {
+        let notesByID = indexNotes(in: notes)
         var changed = false
 
         var updatedTabs: [NoteTab] = []
@@ -1659,66 +1670,20 @@ final class AppState: ObservableObject {
         persistTabs()
     }
 
-    private func resolvedDefaultNoteFolder() -> String {
-        guard !defaultNoteFolder.isEmpty else { return "" }
-        return folderExists(path: defaultNoteFolder) ? defaultNoteFolder : ""
+    private var selectedNotebook: String {
+        guard let selectedTabID, let note = findNote(id: selectedTabID) else { return "" }
+        return note.notebook
     }
 
-    private func folderExists(path: String) -> Bool {
-        guard let tree else { return false }
-        return folderExists(path: path, in: tree)
-    }
-
-    private func folderExists(path: String, in folder: FolderNode) -> Bool {
-        if folder.path == path {
-            return true
-        }
-        for child in folder.folders {
-            if folderExists(path: path, in: child) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private static func collectFolderPaths(from folder: FolderNode, into paths: inout [String]) {
-        if !folder.path.isEmpty {
-            paths.append(folder.path)
-        }
-        for child in folder.folders {
-            collectFolderPaths(from: child, into: &paths)
-        }
+    func notebookTitle(for id: String) -> String? {
+        notebooks.first { $0.id == id }?.title
     }
 
     func findNote(id: String) -> NoteSummary? {
-        guard let tree else { return nil }
-        return findNote(id: id, in: tree)
+        notes.first { $0.id == id }
     }
 
-    private func findNote(id: String, in folder: FolderNode) -> NoteSummary? {
-        if let found = folder.notes.first(where: { $0.id == id }) {
-            return found
-        }
-        for child in folder.folders {
-            if let found = findNote(id: id, in: child) {
-                return found
-            }
-        }
-        return nil
-    }
-
-    private func indexNotes(in folder: FolderNode) -> [String: NoteSummary] {
-        var result: [String: NoteSummary] = [:]
-        collectNotes(from: folder, into: &result)
-        return result
-    }
-
-    private func collectNotes(from folder: FolderNode, into dict: inout [String: NoteSummary]) {
-        for note in folder.notes {
-            dict[note.id] = note
-        }
-        for child in folder.folders {
-            collectNotes(from: child, into: &dict)
-        }
+    private func indexNotes(in notes: [NoteSummary]) -> [String: NoteSummary] {
+        Dictionary(notes.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     }
 }

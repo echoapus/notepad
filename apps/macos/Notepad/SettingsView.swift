@@ -235,10 +235,6 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
-    private var availableFolderPaths: [String] {
-        appState.availableFolderPaths
-    }
-
     private var vaultTab: some View {
         Form {
             LabeledContent("目前位置") {
@@ -255,19 +251,6 @@ struct SettingsView: View {
                 }
             }
             .disabled(isWorkingOnVault)
-
-            Section {
-                Picker("新筆記預設筆記本", selection: $appState.defaultNoteFolder) {
-                    Text("未分類").tag("")
-                    ForEach(availableFolderPaths, id: \.self) { path in
-                        Text(path).tag(path)
-                    }
-                    if !appState.defaultNoteFolder.isEmpty && !availableFolderPaths.contains(appState.defaultNoteFolder) {
-                        Text("\(appState.defaultNoteFolder)（不存在，將改存於未分類）").tag(appState.defaultNoteFolder)
-                    }
-                }
-                .disabled(appState.core == nil)
-            }
 
             Section {
                 Button("清理未使用的圖片…", action: scanUnusedImages)

@@ -143,6 +143,7 @@ struct TrashView: View {
                 ForEach(entries, id: \.id) { entry in
                     TrashEntryRow(
                         entry: entry,
+                        notebookTitle: appState.notebookTitle(for: entry.originalNotebook) ?? "未分類",
                         isRestoring: restoringID == entry.id,
                         isDisabled: isWorking || isLoading
                     ) {
@@ -319,16 +320,13 @@ struct TrashView: View {
 
 private struct TrashEntryRow: View {
     let entry: TrashEntry
+    let notebookTitle: String
     let isRestoring: Bool
     let isDisabled: Bool
     let onRestore: () -> Void
 
     private var titleText: String {
         entry.title.isEmpty ? "未命名筆記" : entry.title
-    }
-
-    private var folderText: String {
-        entry.originalFolder.isEmpty ? "根目錄" : entry.originalFolder
     }
 
     private var deletedDate: Date? {
@@ -346,7 +344,7 @@ private struct TrashEntryRow: View {
                     .help(titleText)
 
                 HStack(spacing: 6) {
-                    Label(folderText, systemImage: "folder")
+                    Label(notebookTitle, systemImage: "book.closed")
                         .lineLimit(1)
                         .truncationMode(.middle)
 

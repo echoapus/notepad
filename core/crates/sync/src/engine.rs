@@ -487,6 +487,9 @@ impl Engine<'_> {
                     .map(|(base, local, remote)| merge(base, local, remote));
                 if let Some(MergeResult::Clean(text)) = merged {
                     (Resolution::Merge(text.into_bytes()), None)
+                } else if notebook_file(path) {
+                    // A copy would show up as an extra, empty notebook; the last device to sync wins.
+                    (Resolution::KeepLocal, None)
                 } else {
                     (
                         Resolution::KeepLocal,
@@ -740,7 +743,7 @@ impl Engine<'_> {
         }
         let relative = Path::new(path);
         if !is_markdown(relative)
-            || ["assets", ".trash"]
+            || ["assets", ".trash", ".notebooks"]
                 .iter()
                 .any(|name| first_component(path).eq_ignore_ascii_case(name))
         {
@@ -859,6 +862,13 @@ fn first_component(path: &str) -> &str {
 fn trash_metadata(path: &str) -> bool {
     first_component(path).eq_ignore_ascii_case(".trash")
         && (path.ends_with(".meta") || path.ends_with(".purged"))
+}
+
+/// A notebook definition: `.notebooks/<ULID>.md` directly in that folder.
+fn notebook_file(path: &str) -> bool {
+    path.strip_prefix(".notebooks/")
+        .and_then(|name| name.strip_suffix(".md"))
+        .is_some_and(|id| canonical_id(id).is_some())
 }
 
 fn attachment(path: &str) -> bool {

@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use notepad_index::{Index, SyncState};
@@ -30,7 +30,7 @@ impl Fixture {
     }
 
     fn seed(&self, body: &str) -> NoteId {
-        let id = self.a.create_note_with_text("Example", "", body).unwrap();
+        let id = self.a.create_note_with_text("Example", None, body).unwrap();
         sync(&self.a, &self.remote).unwrap();
         sync(&self.b, &self.remote).unwrap();
         id
@@ -38,6 +38,79 @@ impl Fixture {
 
     fn remote_bytes(&self, path: &str) -> Vec<u8> {
         self.remote.get(path).unwrap().unwrap().bytes
+    }
+}
+
+#[test]
+fn notebook_rename_races_note_move_and_conflicts_keep_the_last_sync() {
+    let pair = Fixture::new();
+    let work = pair.a.create_notebook("工作").unwrap();
+    let home = pair.a.create_notebook("家").unwrap();
+    let id = pair.a.create_note("會議", Some(work.id)).unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+
+    // Renaming and moving touch different files, so both survive.
+    pair.a.rename_notebook(work.id, "專案").unwrap();
+    pair.b.move_note(id, Some(home.id)).unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    assert!(sync(&pair.b, &pair.remote).unwrap().conflicts.is_empty());
+    sync(&pair.a, &pair.remote).unwrap();
+    for vault in [&pair.a, &pair.b] {
+        assert_eq!(vault.read_notebook(work.id).unwrap().title, "專案");
+        assert_eq!(vault.read_note(id).unwrap().notebook, home.id.to_string());
+    }
+
+    // Both rename the same notebook: no conflict copy, the later sync wins everywhere.
+    pair.a.rename_notebook(home.id, "甲").unwrap();
+    pair.b.rename_notebook(home.id, "乙").unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    assert!(sync(&pair.b, &pair.remote).unwrap().conflicts.is_empty());
+    sync(&pair.a, &pair.remote).unwrap();
+    for vault in [&pair.a, &pair.b] {
+        assert_eq!(vault.list_notebooks().unwrap().len(), 2);
+        assert_eq!(vault.read_notebook(home.id).unwrap().title, "乙");
+    }
+}
+
+#[test]
+fn devices_migrating_the_same_folders_converge_without_deletions() {
+    let pair = Fixture::new();
+    let id = NoteId::generate();
+    fs::create_dir(pair.a.root().join("工作")).unwrap();
+    fs::write(
+        pair.a.root().join(format!("工作/{id}.md")),
+        "---\ntitle: 週會\n---\n",
+    )
+    .unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+
+    // Both devices upgrade and migrate on their own.
+    let reopen = |vault: &Vault| {
+        fs::remove_file(vault.root().join(".notepad/notebooks-migrated")).unwrap();
+        Vault::open(vault.root()).unwrap()
+    };
+    let (a, b) = (reopen(&pair.a), reopen(&pair.b));
+    let limit = DeletionLimit {
+        percent: 1,
+        min_files: 1,
+    };
+    for vault in [&a, &b, &a] {
+        let report = sync_with(vault, &pair.remote, Deletions::Ask, limit).unwrap();
+        assert!(report.conflicts.is_empty());
+    }
+    for vault in [&a, &b] {
+        let note = vault.read_note(id).unwrap();
+        assert_eq!(note.path, Path::new("工作").join(format!("{id}.md")));
+        assert_eq!(
+            vault
+                .read_notebook(note.notebook.parse().unwrap())
+                .unwrap()
+                .title,
+            "工作"
+        );
+        assert_eq!(vault.list_notebooks().unwrap().len(), 1);
     }
 }
 
@@ -92,7 +165,7 @@ fn mass_deletion_asks_first_and_can_restore() {
     let ids: Vec<_> = (0..4)
         .map(|i| {
             pair.a
-                .create_note_with_text("Example", "", &format!("{i}\n"))
+                .create_note_with_text("Example", None, &format!("{i}\n"))
                 .unwrap()
         })
         .collect();
@@ -141,8 +214,8 @@ fn mass_deletion_asks_first_and_can_restore() {
 fn mass_deletion_requires_both_configured_thresholds() {
     for (percent, min_files, should_ask) in [(50, 1, true), (51, 1, false), (50, 2, false)] {
         let pair = Fixture::new();
-        let id = pair.a.create_note("Example", "").unwrap();
-        pair.a.create_note("Another", "").unwrap();
+        let id = pair.a.create_note("Example", None).unwrap();
+        pair.a.create_note("Another", None).unwrap();
         sync(&pair.a, &pair.remote).unwrap();
         sync(&pair.b, &pair.remote).unwrap();
         let path = format!("{id}.md");
@@ -173,8 +246,8 @@ fn stale_restore_asks_again_instead_of_deleting() {
         percent: 30,
         min_files: 2,
     };
-    let first = format!("{}.md", pair.a.create_note("First", "").unwrap());
-    let second = format!("{}.md", pair.a.create_note("Second", "").unwrap());
+    let first = format!("{}.md", pair.a.create_note("First", None).unwrap());
+    let second = format!("{}.md", pair.a.create_note("Second", None).unwrap());
     sync(&pair.a, &pair.remote).unwrap();
     sync(&pair.b, &pair.remote).unwrap();
     let original = pair.remote_bytes(&first);
@@ -359,8 +432,7 @@ fn independent_creations_with_identical_contents_are_checkpointed() {
 #[test]
 fn trash_restore_and_purge_propagate_with_assets() {
     let pair = Fixture::new();
-    let folder = pair.a.create_folder("", "folder").unwrap();
-    let id = pair.a.create_note("Example", &folder).unwrap();
+    let id = pair.a.create_note("Example", None).unwrap();
     let image = pair.a.add_asset(id, &[0xff, 0x00], "png").unwrap();
     sync(&pair.a, &pair.remote).unwrap();
     sync(&pair.b, &pair.remote).unwrap();
@@ -375,7 +447,7 @@ fn trash_restore_and_purge_propagate_with_assets() {
     assert!(Index::open(&pair.b).unwrap().get(id).unwrap().is_none());
 
     let restored = pair.b.restore(id).unwrap();
-    assert_eq!(restored, folder.join(format!("{id}.md")));
+    assert_eq!(restored, PathBuf::from(format!("{id}.md")));
     sync(&pair.b, &pair.remote).unwrap();
     sync(&pair.a, &pair.remote).unwrap();
     assert_eq!(pair.a.read_note(id).unwrap().path, restored);
@@ -746,10 +818,9 @@ impl RemoteStorage for CheckedRemote<'_> {
 fn remote_operations_leave_the_vault_unlocked() {
     let pair = Fixture::new();
     let remote = CheckedRemote::new(&pair.remote, &pair.a);
-    let folder = pair.a.create_folder("", "folder").unwrap();
     let id = pair
         .a
-        .create_note_with_text("Note", &folder, "original\n")
+        .create_note_with_text("Note", None, "original\n")
         .unwrap();
     sync(&pair.a, &remote).unwrap();
     sync(&pair.b, &pair.remote).unwrap();
@@ -765,7 +836,7 @@ fn remote_operations_leave_the_vault_unlocked() {
     sync(&pair.a, &remote).unwrap();
     pair.a.empty_trash().unwrap();
     sync(&pair.a, &remote).unwrap();
-    pair.a.create_folder("", "empty").unwrap();
+    fs::create_dir(pair.a.root().join("empty")).unwrap();
     sync(&pair.a, &remote).unwrap();
     fs::remove_dir(pair.a.root().join("empty")).unwrap();
     sync(&pair.a, &remote).unwrap();

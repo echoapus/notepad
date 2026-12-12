@@ -58,20 +58,21 @@ fn cli(command: &str, vault: &Vault, args: &[&str]) -> String {
 #[test]
 fn new_note_syncs_to_a_second_vault() {
     let pair = Pair::new();
-    pair.a.create_folder("", "專案").unwrap();
-    pair.a.create_folder("", "空資料夾").unwrap();
-    let id = cli("new", &pair.a, &[TITLE, "專案"]);
+    let notebook = cli("notebook", &pair.a, &["new", "專案"]);
+    cli("notebook", &pair.a, &["new", "空筆記本"]);
+    let id = cli("new", &pair.a, &[TITLE, notebook.trim()]);
     let id = id.trim();
     let listing = cli("list", &pair.a, &[]);
     assert!(listing.contains(&format!("專案/\n  {TITLE} ({id})\n")));
-    assert!(listing.contains("空資料夾/\n"));
+    assert!(listing.contains("空筆記本/\n"));
+    assert!(cli("notebook", &pair.a, &["list"]).contains("  專案\n"));
 
-    assert!(pair.sync(&pair.a).contains("uploaded: 1,"));
-    assert!(pair.sync(&pair.b).contains("downloaded: 1,"));
+    assert!(pair.sync(&pair.a).contains("uploaded: 3,"));
+    assert!(pair.sync(&pair.b).contains("downloaded: 3,"));
     let note = pair.b.read_note(id.parse().unwrap()).unwrap();
     assert_eq!(note.title, TITLE);
-    assert_eq!(note.path, Path::new("專案").join(format!("{id}.md")));
-    assert!(cli("list", &pair.b, &[]).contains(&format!("{TITLE} ({id})")));
+    assert_eq!(note.path, Path::new(&format!("{id}.md")));
+    assert!(cli("list", &pair.b, &[]).contains(&format!("專案/\n  {TITLE} ({id})\n")));
 }
 
 #[test]

@@ -51,11 +51,11 @@
 | 預覽模式 | 按按鈕切換；Rust 把 Markdown 轉成 HTML，放進 webview 顯示 | App 與 CLI 共用 HTML／CSS |
 | 流程圖／Mermaid | 用 Mermaid（RFP 第 4、5 點合併），在預覽用的 webview 裡直接渲染 | 一個功能滿足兩點；不需要額外的渲染流程 |
 | Code box | 程式碼區塊以方框顯示、依程式語言上色、語言標籤、複製按鈕 | 寫技術筆記時容易閱讀 |
-| 主視窗 | 兩欄（樹狀列表＋編輯區）＋分頁；限制行寬置中；底部狀態列 | 見 3.4 |
+| 主視窗 | 兩欄（筆記本列表＋編輯區）＋分頁；限制行寬置中；底部狀態列 | 見 3.4 |
 | 外觀 | 淺色／深色／跟隨系統＋可選配色主題 | 見 3.5 |
 | 設定頁 | 同步帳號、外觀、編輯器、Vault 四個分頁 | 見 3.6 |
 | 列印／PDF | 從預覽模式列印（⌘＋P），用系統列印對話框存成 PDF | 幾乎不用額外工作 |
-| 快速切換筆記 | 不做（用樹狀列表） | 不需要 |
+| 快速切換筆記 | 不做（用筆記本列表） | 不需要 |
 
 ### 2.3 資料與儲存
 
@@ -65,7 +65,8 @@
 | Vault | 一個筆記資料夾，第一次開啟時由使用者選擇位置，之後可在設定中更換 | 簡單；對應一組同步設定 |
 | 筆記檔名 | ULID，例如 `01JE8Z3KXQ7M2T5V9B4N6R8WCD.md`；建立後永不改變 | 不重複、含建立時間可排序；改標題不影響同步 |
 | 標題與建立時間 | 存在檔案開頭的 front matter（`title`、`created`） | 檔案系統的建立時間在同步後不可靠 |
-| 資料夾名稱 | 使用者自訂、可讀；自動替換不合法的字元，並避免只差大小寫的重名 | 方便整理 |
+| 筆記本 | App 內的分類，不對應實體資料夾：新筆記建在 Vault 根目錄，舊筆記可留在原資料夾，位置不影響分組；front matter 的 `notebook` 記筆記本 ULID；每個筆記本是 `.notebooks/<ULID>.md` 一個小檔（見 5.3） | 改名只改一個檔案；搬移只改一篇筆記的一行；同步衝突最少（參考 Joplin） |
+| 標籤 | 暫不做；之後在 front matter 加 `tags`，不需移轉 | 先解決筆記本 |
 | 換行與編碼 | 一律 UTF-8（不加 BOM）＋LF；讀到 CRLF 或 BOM 時自動轉換 | 避免三方合併把每一行都當成有修改 |
 | 圖片存放 | `assets/<筆記ULID>/<圖片ULID>.<副檔名>` | 圖片歸屬清楚；刪除筆記時可一起處理 |
 | 未使用的圖片 | 手動清理：設定中的「清理未使用的圖片」列出清單，確認後移到垃圾桶 | 不會在編輯途中誤刪 |
@@ -166,7 +167,7 @@ fn main() {
 
 ### 3.4 主視窗（macOS）
 
-兩欄版面：左側是樹狀檔案列表，右側是編輯區，編輯區上方有分頁標籤。
+兩欄版面：左側是依筆記本分組的筆記列表，右側是編輯區，編輯區上方有分頁標籤。
 
 ```
 ┌──────────────┬──────────────────────────────────────────────┐
@@ -188,17 +189,17 @@ fn main() {
 ```
 
 **左欄：筆記本分組**
-- 筆記以可展開／收合的筆記本分組；Vault 根目錄的筆記顯示在「未分類」。筆記本沿用資料夾儲存，既有巢狀資料夾仍可瀏覽
-- 筆記顯示 front matter 裡的**標題**，不顯示 ULID 檔名；同一資料夾內依標題或建立時間排序（可切換）
-- 只顯示筆記和資料夾；`assets/`、`.trash/`、`.notepad/` 隱藏
+- 筆記以可展開／收合的筆記本分組（只有一層）；沒有 `notebook`、或指向不存在的筆記本的筆記顯示在「未分類」。筆記本依名稱排序
+- 筆記顯示 front matter 裡的**標題**，不顯示 ULID 檔名；同一筆記本內依標題或建立時間排序（可切換）
+- 筆記在磁碟上的位置不影響分組；`assets/`、`.trash/`、`.notebooks/`、`.notepad/` 不顯示
 - 左欄底部有「🗑 垃圾桶」：列出已刪除的筆記，可以救回或永久刪除
-- 上方有過濾框（依標題篩選樹狀列表）和新增筆記按鈕
-- 右鍵選單：新增筆記或看板、重新命名（筆記改的是 front matter 的標題，檔名不變）、刪除（筆記移到垃圾桶）、在 Finder 中顯示；可建立、重新命名或刪除空的筆記本
-- 可以拖拉來移動筆記或資料夾
+- 上方有過濾框（依標題篩選筆記列表）和新增筆記按鈕
+- 右鍵選單：新增筆記或看板、重新命名（筆記改的是 front matter 的標題，檔名不變）、刪除（筆記移到垃圾桶）、在 Finder 中顯示；可建立、重新命名筆記本；刪除筆記本時先確認，裡面的筆記一起移到垃圾桶
+- 可以拖拉筆記到其他筆記本；把筆記本拖到另一個筆記本上＝合併（用來處理兩台裝置各自建立的同名筆記本）
 - 可以收合整個左欄（⌘＋\），讓編輯區變寬
 
 **分頁標籤**
-- 從樹狀列表點筆記：如果已經開著就切過去，沒開就開新分頁
+- 從筆記列表點筆記：如果已經開著就切過去，沒開就開新分頁
 - ⌘＋W 關閉分頁，⌘＋⇧T 重開剛關掉的分頁
 - 可以拖拉調整分頁順序；關閉 App 再開啟時，恢復上次開著的分頁
 - 每個分頁記住自己的捲動位置，以及目前是編輯或預覽模式
@@ -249,7 +250,7 @@ fn main() {
 
 - 列出所有衝突副本與它對應的原筆記，可以各自開在分頁裡
 - 自己把需要的內容複製到原筆記，再刪除衝突副本
-- 刪除衝突副本後提示自動消失；衝突副本在樹狀列表中以 ⚠ 標示
+- 刪除衝突副本後提示自動消失；衝突副本在筆記列表中以 ⚠ 標示
 
 ---
 
@@ -277,18 +278,18 @@ fn main() {
 
 | 模組 | 負責 | 主要套件 | 測試 |
 |---|---|---|---|
-| `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter（手寫解析 `title`、`created`）；UTF-8＋LF 正規化與原子寫入；資料夾名稱合法化；垃圾桶（移入、救回、30 天清空）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` | 8 |
-| `index` | SQLite：筆記清單、標題、建立時間、修改時間、雜湊值、同步狀態、看板標記；可刪除重建 | `rusqlite`（`bundled`）、`time` | 5 |
-| `kanban` | 辨識看板筆記、解析與編輯欄及卡片、擷取卡片連結；保留原始 Markdown | `pulldown-cmark` | 9 |
+| `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter（手寫解析 `title`、`created`、`notebook`）；UTF-8＋LF 正規化與原子寫入；筆記本（`.notebooks/`）與資料夾移轉；垃圾桶（移入、救回、30 天清空）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` | 13 |
+| `index` | SQLite：筆記清單、標題、建立時間、修改時間、雜湊值、同步狀態、看板標記、所屬筆記本；可刪除重建 | `rusqlite`（`bundled`）、`time` | 7 |
+| `kanban` | 辨識看板筆記、解析與編輯欄及卡片、擷取卡片連結；保留原始 Markdown | `pulldown-cmark` | 11 |
 | `merge` | 三方合併文字；衝突副本標題 `原標題 (衝突 YYYY-MM-DD)` | `diffy` | 6 |
-| `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；排程（5 秒延遲、可設定的週期）；`Credentials` 帳密存取 | `reqwest`、`rustls`（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（僅 macOS） | 23 |
+| `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；排程（5 秒延遲、可設定的週期）；`Credentials` 帳密存取 | `reqwest`、`rustls`（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（僅 macOS） | 38 |
 | `markdown` | Markdown 轉 HTML（略過 front matter）；` ```mermaid ` → `<pre class="mermaid">`；code box（語言標籤＋複製按鈕，交給 `codehl` 上色）；相對路徑改成 `vault://`；原始 HTML 一律跳脫、`javascript:` 連結失效 | `pulldown-cmark` | 10 |
-| `highlight` | 編輯模式上色區段與 code box 範圍，位置用 **UTF-16**；code box 內容交給 `codehl` | `pulldown-cmark`（`into_offset_iter`） | 12 |
+| `highlight` | 編輯模式上色區段與 code box 範圍，位置用 **UTF-16**；code box 內容交給 `codehl` | `pulldown-cmark`（`into_offset_iter`） | 13 |
 | `codehl` | 依程式語言上色：上色區段（編輯）或 HTML（預覽）；語言清單 | `syntect`（`default-fancy`，純 Rust） | 6 |
-| `format` | 格式工具列指令（切換式、最小替換範圍）；游標所在位置的格式狀態 | —（使用 `highlight` 的位置換算） | 13 |
+| `format` | 格式工具列指令（切換式、最小替換範圍）；游標所在位置的格式狀態 | —（使用 `highlight` 的位置換算） | 14 |
 | `theme` | 6 個 TOML 主題（default／solarized／nord × 淺／深）：Markdown 上色顏色、`syntect` 主題、預覽 CSS 變數 | `serde`、`toml` | 5 |
 | `stats` | 字數統計（中文以字計、英文以詞計） | `unicode-segmentation` | 5 |
-| `ffi` | 對外 API（`NotepadCore` 物件與獨立函式），規格見 `docs/FFI.md`；`bindgen` 功能才編譯 `uniffi-bindgen`（只在 Mac 產生 Swift 綁定時用） | `uniffi` 0.32 | 15 |
+| `ffi` | 對外 API（`NotepadCore` 物件與獨立函式），規格見 `docs/FFI.md`；`bindgen` 功能才編譯 `uniffi-bindgen`（只在 Mac 產生 Swift 綁定時用） | `uniffi` 0.32 | 19 |
 
 預覽資源（`resources/`）：`preview.html`（`/*THEME_VARS*/`、`<!--BODY-->` 兩個替換點；CSP 以 SHA-256 允許內嵌腳本，改腳本必須更新雜湊）、`style.css`（含 `@media print`）、`mermaid.min.js`（Mermaid 11.17.2，版本與雜湊見 `resources/README.md`）、`themes/*.toml`。由 App 與 CLI 共用，打包在 App 裡。
 
@@ -296,7 +297,7 @@ fn main() {
 
 | 類別 | 指令 |
 |---|---|
-| 資料 | `new <vault> <title> [folder]`、`list <vault>`、`rename <vault> <id> <title>`、`rm <vault> <id>`、`trash <vault> [list\|restore <id>\|empty\|purge]`、`unused-images <vault> [--trash]` |
+| 資料 | `new <vault> <title> [notebook-id]`、`list <vault>`、`notebook <vault> [list\|new <title>\|rename <id> <title>\|rm <id>]`、`rename <vault> <id> <title>`、`rm <vault> <id>`、`trash <vault> [list\|restore <id>\|empty\|purge]`、`unused-images <vault> [--trash]` |
 | 同步 | `sync <vault> <remote-dir>`（本機資料夾當遠端）、`sync-webdav <vault> <url> <user>`（密碼從環境變數 `NOTEPAD_WEBDAV_PASSWORD` 讀取） |
 | 渲染 | `render <file.md> [-o out.html] [--theme <name>] [--dark] [--resources <dir>]`（輸出可直接用瀏覽器開啟的單一 HTML）、`highlight <file.md>`、`stats <file.md> [start end]`、`format <file.md> <start> <end> <command> [arg]`、`themes` |
 
@@ -326,9 +327,12 @@ cli ──► 以上全部
 
 ```
 MyNotes/                                   ← Vault（使用者自選位置；同步範圍）
-├── 01JE8Z3KXQ7M2T5V9B4N6R8WCD.md          ← 筆記（ULID 檔名）
-├── 專案/                                  ← 使用者自訂的資料夾（可讀名稱）
-│   └── 01JE9A0B1C2D3E4F5G6H7J8K9M.md
+├── 01JE8Z3KXQ7M2T5V9B4N6R8WCD.md          ← 筆記（ULID 檔名；新筆記建在根目錄）
+├── 01JE9A0B1C2D3E4F5G6H7J8K9M.md          ← front matter 有 notebook: 01JF3K…
+├── .notebooks/                            ← 筆記本（會同步）
+│   └── 01JF3K2M4N6P8Q0R2S4T6V8W0X.md       ← 一個筆記本一個檔案
+├── 工作/                                  ← 舊版的資料夾（移轉後保留，不影響分組）
+│   └── 01JE7X…….md
 ├── assets/                                ← 圖片／附件
 │   ├── 01JE8Z3KXQ7M2T5V9B4N6R8WCD/         ← 依筆記 ULID 分資料夾
 │   │   └── 01JE8Z5P…….png                  ← 圖片也用 ULID 命名
@@ -338,6 +342,7 @@ MyNotes/                                   ← Vault（使用者自選位置；�
 │   └── assets/01JE7Y……/                     ← 連同它的圖片
 └── .notepad/                              ← App 內部資料（不同步，可刪除重建）
     ├── index.sqlite                       ← 索引與同步狀態
+    ├── notebooks-migrated                 ← 這台裝置已完成資料夾移轉（5.4）
     └── base/                              ← 上次同步的版本（三方合併用）
 ```
 
@@ -347,6 +352,7 @@ MyNotes/                                   ← Vault（使用者自選位置；�
 ---
 title: 會議記錄
 created: 2026-12-01T21:30:00+08:00
+notebook: 01JF3K2M4N6P8Q0R2S4T6V8W0X
 ---
 
 # 會議記錄
@@ -355,19 +361,51 @@ created: 2026-12-01T21:30:00+08:00
 ```
 
 - 編碼：UTF-8（不加 BOM）；換行：LF
-- `title`：樹狀列表、分頁顯示的名稱；改標題只改這裡，檔名不變
+- `title`：筆記列表、分頁顯示的名稱；改標題只改這裡，檔名不變
 - `created`：建立時間，含時區
+- `notebook`：所屬筆記本的 ULID；沒有這欄＝未分類
+- 不認得的欄位原樣保留（之後的 `tags` 等欄位不會被舊版 App 洗掉）
 - front matter 在編輯模式中以淡色顯示；預覽模式不顯示
 - 用其他 App 建立、沒有 front matter 的 `.md` 檔：標題用第一個 `#` 標題或檔名，建立時間用檔案時間；第一次在本 App 編輯時補上 front matter
 
-### 5.3 刪除與垃圾桶
+### 5.3 筆記本
 
-- 刪除筆記：把 `.md` 和 `assets/<筆記ULID>/` 一起移到 `.trash/`，並記錄原本所在的資料夾和刪除時間
-- 救回：移回原本的位置；原資料夾已不存在時放回 Vault 根目錄
+```markdown
+---
+title: 專案
+created: 2026-12-12T10:00:00+08:00
+---
+```
+
+- 檔案：`.notebooks/<筆記本ULID>.md`（副檔名小寫），只有 front matter（`title`、`created`），內文必須空白。之後的排序、堆疊、圖示等屬性也加在這裡
+- 筆記本 ULID 建立後不變；改名只改 `title`，不碰任何筆記
+- 名稱：去掉前後空白、不可空白、不可含換行；本機建立或改名時拒絕與現有筆記本只差大小寫的名稱（同步仍可能產生同名筆記本，由使用者合併）
+- 搬移筆記：只改那篇筆記 front matter 的 `notebook` 那一行，其他行原樣保留；檔案不動
+- 刪除筆記本：在同一個 vault 鎖內，把裡面的筆記移到垃圾桶，再刪除 `.notebooks/<ULID>.md`。介面傳入使用者確認過的筆記清單；確認期間同步帶進了清單外的筆記時整個操作取消，什麼都不改
+- 合併筆記本：把 A 的筆記全部改成 B，再刪除 A
+- 筆記指向不存在的筆記本（例如另一台裝置刪了筆記本、救回的筆記原筆記本已刪除）：顯示在「未分類」，不修改檔案；同一個筆記本檔案之後同步回來時自動歸位
+
+### 5.4 從資料夾移轉（一次性）
+
+舊版用實體資料夾當筆記本。每台裝置第一次用新版開啟 Vault 時（`.notepad/notebooks-migrated` 不存在），核心檢查根目錄以外（不含 `assets/`、`.trash/`、`.notebooks/`、`.notepad/`）的資料夾：
+
+1. 每個直接含筆記、或是空的資料夾，對應一個筆記本，名稱為相對路徑（巢狀以 `/` 連接，例如 `工作/會議`；去掉前後空白，空白名稱改為「未命名」）。已有同名筆記本（不分大小寫）就沿用；否則建立新的，**ID 由資料夾路徑算出固定值**，所以兩台裝置各自移轉會得到同一個筆記本
+2. 資料夾裡還沒有 `notebook` 的筆記補上 `notebook`。**檔案留在原位不搬動**：筆記本與位置無關，不搬檔案就不會在同步上產生搬移、誤判大量刪除，舊連結與外部檔名的 ID 也維持不變；新筆記一律建在根目錄
+3. 刪除空的資料夾
+4. 寫入 `.notepad/notebooks-migrated`，之後不再執行（不會把使用者改成「未分類」的筆記歸回去）。中斷時標記還沒寫入，下次開啟重跑；每一步都可重跑
+
+- 兩台裝置寫入的 `notebook` 相同，三方合併不會衝突
+- 救回垃圾桶中、新版之前從資料夾刪除的筆記時，以同樣規則補上 `notebook`
+- 舊版若剛好有名為 `.notebooks` 的資料夾：裡面有內文的 `.md` 視為筆記，移到根目錄並歸入「.notebooks」筆記本；`.notebooks/` 裡只有 front matter、內文空白的 `<ULID>.md` 才是筆記本
+
+### 5.5 刪除與垃圾桶
+
+- 刪除筆記：把 `.md` 和 `assets/<筆記ULID>/` 一起移到 `.trash/`，並記錄原本的路徑和刪除時間；所屬筆記本記在筆記的 front matter，跟著筆記一起進垃圾桶
+- 救回：移回原本的位置；原位置的資料夾已不存在時放回 Vault 根目錄；原筆記本已刪除時顯示在「未分類」
 - 30 天自動清空：App 啟動時檢查
 - 因為 `.trash/` 會同步，刪除在其他裝置上也只是「移到垃圾桶」，任何一台都能救回
 
-### 5.4 清理未使用的圖片
+### 5.6 清理未使用的圖片
 
 - 設定中的「清理未使用的圖片」：掃描每則筆記的 `assets/<筆記ULID>/`，列出沒有被引用的圖片
 - 使用者確認後移到 `.trash/`（仍可救回）
@@ -449,6 +487,8 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 - 同一時間只跑一個同步；同步中又有新修改時，結束後再跑一次
 - 比對與合併前一律先轉成 UTF-8＋LF，避免換行差異造成假衝突
 - 因為檔名永不改變，改標題在同步上只是一般的內容修改；刪除則是「移到 `.trash/`」，同步上就是檔案搬移
+- 筆記本檔案（`.notebooks/*.md`）兩邊都改且三方合併衝突時**不另存衝突副本**（副本會變成多一個空的筆記本），改成保留本機版本並上傳，以最後同步的裝置為準
+- 改筆記本名稱和搬移筆記改的是不同檔案，兩台裝置同時做也不會衝突
 
 ---
 
@@ -481,6 +521,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 | **M2** ✅ | WebDAV 同步＋三方合併＋鑰匙圈帳密＋同步排程 | 用命令列在兩個資料夾之間同步，涵蓋衝突情境 — **2026-12-02 完成**（全 workspace 112 個測試、clippy、fmt 通過）；WebDAV 已用本機 WsgiDAV 實測（中文路徑、圖片、合併、衝突、垃圾桶、改名、錯誤處理）|
 | **M3** 🟡 | `core/ffi`＋macOS 介面（語法上色、code box、格式工具列、編輯／預覽切換、分頁、圖片、垃圾桶、設定頁、衝突提示、列印） | Apple Silicon Release 已編譯並啟動，儲存保護與 code box 邊界已通過隔離測試；其他介面操作待實機驗收 |
 | **M5** ⛔ | OneDrive → Dropbox → Google Drive | 已取消 |
+| **M7** 🟡 | 筆記本改為 App 內分類（5.3、5.4）：核心、同步規則、FFI、CLI、macOS 與 iOS 左欄 | 核心測試涵蓋改名、搬移、刪除、合併、移轉（含重跑、兩台裝置各自移轉結果一致）、筆記本檔案衝突；兩台裝置實際同步：一台改筆記本名稱、另一台同時搬筆記 — **2026-12-12 核心完成**（全 workspace 169 個測試、clippy、fmt 通過；已經 Codex／Gemini 交叉審查並修正）；macOS／iOS 程式已寫好，待 Mac 編譯與實機驗收 |
 
 ---
 
@@ -493,7 +534,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 ### 10.2 介面
 
 - iPhone 和 iPad 共用兩欄 `NavigationSplitView`，iPhone 窄版面在列表與筆記間切換。App 記住上次開啟的筆記。
-- 左欄顯示可展開的筆記樹，支援新增、改名與刪除筆記及資料夾。下拉觸發同步，列表底部顯示同步狀態。
+- 左欄依筆記本分組（同 3.4），支援新增、改名與刪除筆記及筆記本，以及把筆記搬到其他筆記本。下拉觸發同步，列表底部顯示同步狀態。
 - 右欄以眼睛按鈕切換編輯與預覽。「⋯」提供字數、同步狀態及分享。看板筆記預設開啟預覽，可切換到 Markdown 編輯。
 - 首版採單篇筆記畫面。圖片可在預覽中顯示，垃圾桶管理、插入圖片、列印及看板操作介面留待後續。
 
@@ -600,3 +641,5 @@ notepad/
 | 2026-12-02 | 取消 M5；Codex 接手缺陷修復。條件儲存及 macOS 分頁保護待編譯驗證，結束時儲存失敗保護仍待完成。 |
 | 2026-12-02 | macOS Apple Silicon Release 已編譯並啟動；背景儲存、結束保護及 code box 邊界通過隔離測試。 |
 | 2026-12-10 | 加入 iPhone／iPad App 設計、iOS 鑰匙圈及共用 XCFramework 的三個 Apple 平台 slices。 |
+| 2026-12-12 | 筆記本改為 App 內分類：筆記平放在根目錄、front matter `notebook` 記筆記本 ULID、筆記本存在 `.notebooks/`；舊資料夾一次性移轉；筆記本檔案衝突以最後同步者為準；標籤延後（M7） |
+| 2026-12-12 | M7 交叉審查修正：移轉不搬檔案、筆記本 ID 由資料夾路徑決定（多裝置結果一致）、每台裝置只移轉一次；刪除筆記本在核心一次完成；搬移只改 `notebook` 那一行；FFI 合併為 `list_vault` |

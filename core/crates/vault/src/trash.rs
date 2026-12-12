@@ -111,9 +111,14 @@ impl Vault {
 
     pub fn delete_note_at(&self, id: NoteId, now: SystemTime) -> Result<()> {
         let _guard = self.lock()?;
+        self.trash_note(id, self.locate(id)?, now)
+    }
+
+    /// Callers hold the vault lock.
+    pub(crate) fn trash_note(&self, id: NoteId, path: PathBuf, now: SystemTime) -> Result<()> {
         self.trash_item(TrashItem {
             id,
-            original_path: self.locate(id)?,
+            original_path: path,
             deleted_at: now,
             is_image: false,
         })
@@ -201,10 +206,12 @@ impl Vault {
                 original = Path::new(".trash/assets")
                     .join(original.strip_prefix("assets").expect("image path"));
             }
-        } else if !self
-            .path(original.parent().expect("original path"))?
-            .is_dir()
+        } else if original.starts_with(crate::notebook::NOTEBOOKS)
+            || !self
+                .path(original.parent().expect("original path"))?
+                .is_dir()
         {
+            // `.notebooks` was an ordinary folder before M7; it now holds definitions only.
             original = PathBuf::from(original.file_name().expect("original filename"));
             // An imported filename has a path-derived ID. Keep the ID when assets use it.
             if crate::note_id(&original) != id
@@ -246,6 +253,17 @@ impl Vault {
         }
         operation.0.push(Step::Remove(item.metadata_path()));
         operation.run(self)?;
+        // Notes trashed from a folder before M7 have no notebook yet (ARCHITECTURE 5.4).
+        let folder = item
+            .original_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty());
+        if let (false, Some(folder)) = (item.is_image, folder) {
+            if self.read_path(&original)?.notebook.is_empty() {
+                let notebook = self.legacy_notebook(folder, &mut self.list_notebooks()?)?;
+                self.set_notebook(&original, Some(notebook))?;
+            }
+        }
         Ok(original)
     }
 

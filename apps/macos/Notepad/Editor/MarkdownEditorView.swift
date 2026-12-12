@@ -759,14 +759,14 @@ struct MarkdownEditorView: NSViewRepresentable {
             self.scrollView = nil
         }
 
-        /// 打字、貼上、拖放都會先問這裡；同步中一律拒絕
+        /// 同步或變更筆記本時暫停文字修改。
         @MainActor
         func textView(
             _ textView: NSTextView,
             shouldChangeTextIn affectedCharRange: NSRange,
             replacementString: String?
         ) -> Bool {
-            !EditorController.isSyncLocked
+            !EditorController.isSyncLocked && controller?.isNotebookChangeLocked != true
         }
 
         @MainActor

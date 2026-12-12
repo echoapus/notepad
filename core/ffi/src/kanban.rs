@@ -154,12 +154,12 @@ impl NotepadCore {
     pub fn create_board(
         &self,
         title: String,
-        folder: String,
+        notebook: String,
         columns: Vec<String>,
     ) -> Result<NoteSummary, CoreError> {
         let columns: Vec<_> = columns.iter().map(String::as_str).collect();
         let text = notepad_kanban::template(&columns)?;
-        self.create_note_with_text(title, folder, &text)
+        self.create_note_with_text(title, notebook, &text)
     }
 
     pub fn resolve_note_link(&self, href: String) -> Option<NoteSummary> {

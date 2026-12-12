@@ -12,7 +12,7 @@ struct SaveSmoke {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let core = try NotepadCore.open(vaultPath: directory.path)
-        let note = try core.createNote(title: "Test", folder: "")
+        let note = try core.createNote(title: "Test", notebook: "")
         let app = AppState()
         app.core = core
         guard let editor = app.editorController(for: note.id) else { fatalError("missing editor") }

@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use notepad_index::{Entry, Index, SyncState};
 use notepad_sync::Scheduler;
-use notepad_vault::{canonical_id, note_id, portable_path, Note, NoteId, Vault};
+use notepad_vault::{canonical_id, note_id, portable_path, Note, NoteId, Notebook, Vault};
 
 use crate::watch::VaultWatch;
 use crate::{count_u32, CoreError};
@@ -26,7 +26,7 @@ struct State {
 pub struct NoteSummary {
     pub id: String,
     pub title: String,
-    pub folder: String,
+    pub notebook: String,
     pub path: String,
     pub created: String,
     pub modified_unix: i64,
@@ -40,10 +40,16 @@ pub struct NoteDocument {
 }
 
 #[derive(uniffi::Record)]
-pub struct FolderNode {
-    pub name: String,
-    pub path: String,
-    pub folders: Vec<FolderNode>,
+pub struct NotebookInfo {
+    pub id: String,
+    pub title: String,
+    pub created: String,
+    pub note_count: u32,
+}
+
+#[derive(uniffi::Record)]
+pub struct VaultListing {
+    pub notebooks: Vec<NotebookInfo>,
     pub notes: Vec<NoteSummary>,
 }
 
@@ -58,7 +64,7 @@ pub enum TreeOrder {
 pub struct TrashEntry {
     pub id: String,
     pub title: String,
-    pub original_folder: String,
+    pub original_notebook: String,
     pub deleted_unix: i64,
 }
 
@@ -94,7 +100,7 @@ impl NotepadCore {
             .into_owned()
     }
 
-    pub fn tree(&self, order: TreeOrder) -> Result<FolderNode, CoreError> {
+    pub fn list_vault(&self, order: TreeOrder) -> Result<VaultListing, CoreError> {
         let mut state = self.lock()?;
         let _guard = state.vault.lock()?;
         state.refresh_index()?;
@@ -103,24 +109,67 @@ impl NotepadCore {
             TreeOrder::Created => notepad_index::TreeOrder::Created,
             TreeOrder::Modified => notepad_index::TreeOrder::Modified,
         };
-        let mut tree = state.index.list_tree(order)?;
-        // SQLite stores notes, so include any directories with no indexed notes.
-        for (path, is_dir) in notepad_vault::fs::walk(state.vault.root(), &["assets", ".trash"])? {
-            if is_dir {
-                let mut folder = &mut tree;
-                for component in path.components() {
-                    folder = folder
-                        .folders
-                        .entry(component.as_os_str().to_string_lossy().into_owned())
-                        .or_default();
-                }
-            }
+        let entries = state.index.list(order)?;
+        let mut counts = BTreeMap::<&str, u32>::new();
+        for entry in &entries {
+            *counts.entry(&entry.notebook).or_default() += 1;
         }
-        Ok(folder_node(tree, String::new(), Path::new("")))
+        let notebooks: Vec<_> = state
+            .vault
+            .list_notebooks()?
+            .into_iter()
+            .map(|notebook| {
+                let count = counts.get(notebook.id.to_string().as_str()).copied();
+                notebook_info(notebook, count.unwrap_or(0))
+            })
+            .collect();
+        let known: BTreeSet<_> = notebooks.iter().map(|n| n.id.clone()).collect();
+        let notes = entries
+            .iter()
+            .map(|entry| entry_summary(entry, &known))
+            .collect();
+        Ok(VaultListing { notebooks, notes })
     }
 
-    pub fn create_note(&self, title: String, folder: String) -> Result<NoteSummary, CoreError> {
-        self.create_note_with_text(title, folder, "")
+    pub fn create_notebook(&self, title: String) -> Result<NotebookInfo, CoreError> {
+        Ok(notebook_info(
+            self.lock()?.vault.create_notebook(&title)?,
+            0,
+        ))
+    }
+
+    pub fn rename_notebook(&self, id: String, title: String) -> Result<NotebookInfo, CoreError> {
+        let id = parse_id(&id)?;
+        let state = self.lock()?;
+        let notebook = state.vault.rename_notebook(id, &title)?;
+        let count = state.notebook_count(id)?;
+        Ok(notebook_info(notebook, count))
+    }
+
+    pub fn delete_notebook(&self, id: String, notes: Vec<String>) -> Result<(), CoreError> {
+        let id = parse_id(&id)?;
+        let confirmed = notes
+            .iter()
+            .map(|note| parse_id(note))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut state = self.lock()?;
+        state.vault.delete_notebook(id, &confirmed)?;
+        let _guard = state.vault.lock()?;
+        state.refresh_index()
+    }
+
+    pub fn merge_notebook(&self, from: String, into: String) -> Result<NotebookInfo, CoreError> {
+        let (from, into) = (parse_id(&from)?, parse_id(&into)?);
+        let mut state = self.lock()?;
+        let notebook = state.vault.merge_notebook(from, into)?;
+        let _guard = state.vault.lock()?;
+        state.refresh_index()?;
+        let count = state.notebook_count(into)?;
+        Ok(notebook_info(notebook, count))
+    }
+
+    pub fn create_note(&self, title: String, notebook: String) -> Result<NoteSummary, CoreError> {
+        self.create_note_with_text(title, notebook, "")
     }
 
     pub fn read_note(&self, id: String) -> Result<NoteDocument, CoreError> {
@@ -128,7 +177,7 @@ impl NotepadCore {
         let _guard = state.vault.lock()?;
         let note = state.vault.read_note(parse_id(&id)?)?;
         Ok(NoteDocument {
-            summary: note_summary(&note),
+            summary: note_summary(&state.vault, &note),
             text: note.text,
         })
     }
@@ -156,7 +205,7 @@ impl NotepadCore {
             let note = state.vault.save_note_if_unchanged(id, &text, &expected)?;
             state.update_note(id)?;
             NoteDocument {
-                summary: note_summary(&note),
+                summary: note_summary(&state.vault, &note),
                 text: note.text,
             }
         };
@@ -172,16 +221,11 @@ impl NotepadCore {
         state.update_note(id)
     }
 
-    pub fn move_note(&self, id: String, folder: String) -> Result<NoteSummary, CoreError> {
+    pub fn move_note(&self, id: String, notebook: String) -> Result<NoteSummary, CoreError> {
         let id = parse_id(&id)?;
-        let mut state = self.lock()?;
-        let path = state.vault.move_note(id, folder)?;
-        let moved_id = note_id(&path);
-        if moved_id != id {
-            let _guard = state.vault.lock()?;
-            state.refresh_index()?;
-            return Ok(note_summary(&state.vault.read_note(moved_id)?));
-        }
+        let notebook = parse_notebook(&notebook)?;
+        let state = self.lock()?;
+        state.vault.move_note(id, notebook)?;
         state.update_note(id)
     }
 
@@ -198,31 +242,6 @@ impl NotepadCore {
             Err(error) => return Err(error.into()),
         }
         Ok(())
-    }
-
-    pub fn create_folder(&self, parent: String, name: String) -> Result<String, CoreError> {
-        let path = self.lock()?.vault.create_folder(parent, &name)?;
-        Ok(portable_path(&path))
-    }
-
-    pub fn rename_folder(&self, path: String, new_name: String) -> Result<String, CoreError> {
-        let mut state = self.lock()?;
-        let path = state.vault.rename_folder(path, &new_name)?;
-        let _guard = state.vault.lock()?;
-        state.refresh_index()?;
-        Ok(portable_path(&path))
-    }
-
-    pub fn delete_folder(&self, path: String) -> Result<(), CoreError> {
-        Ok(self.lock()?.vault.delete_folder(path)?)
-    }
-
-    pub fn move_folder(&self, path: String, new_parent: String) -> Result<String, CoreError> {
-        let mut state = self.lock()?;
-        let path = state.vault.move_folder(path, new_parent)?;
-        let _guard = state.vault.lock()?;
-        state.refresh_index()?;
-        Ok(portable_path(&path))
     }
 
     pub fn add_asset(
@@ -288,7 +307,7 @@ impl NotepadCore {
             entries.push(TrashEntry {
                 id: item.id.to_string(),
                 title,
-                original_folder: parent_folder(&item.original_path),
+                original_notebook: known_notebook(&state.vault, &note.notebook),
                 deleted_unix: unix_seconds(item.deleted_at),
             });
         }
@@ -324,6 +343,7 @@ impl NotepadCore {
         let _guard = state.vault.lock()?;
         state.refresh_index()?;
         let entries = state.index.entries()?;
+        let known = state.notebook_ids()?;
         let mut by_title = BTreeMap::<&str, Vec<&Entry>>::new();
         for entry in &entries {
             by_title.entry(&entry.title).or_default().push(entry);
@@ -344,8 +364,8 @@ impl NotepadCore {
                     }
                 });
                 Some(ConflictInfo {
-                    copy: entry_summary(copy),
-                    original: original.map(entry_summary),
+                    copy: entry_summary(copy, &known),
+                    original: original.map(|entry| entry_summary(entry, &known)),
                 })
             })
             .collect())
@@ -356,12 +376,13 @@ impl NotepadCore {
     pub(crate) fn create_note_with_text(
         &self,
         title: String,
-        folder: String,
+        notebook: String,
         text: &str,
     ) -> Result<NoteSummary, CoreError> {
         validate_title(&title)?;
+        let notebook = parse_notebook(&notebook)?;
         let state = self.lock()?;
-        let id = state.vault.create_note_with_text(&title, folder, text)?;
+        let id = state.vault.create_note_with_text(&title, notebook, text)?;
         state.update_note(id)
     }
 
@@ -393,8 +414,55 @@ impl State {
         let note = self.vault.read_note(id)?;
         self.index
             .upsert(&Entry::from_note(&note, SyncState::Modified))?;
-        Ok(note_summary(&note))
+        Ok(note_summary(&self.vault, &note))
     }
+
+    fn notebook_ids(&self) -> Result<BTreeSet<String>, CoreError> {
+        Ok(self
+            .vault
+            .list_notebooks()?
+            .into_iter()
+            .map(|notebook| notebook.id.to_string())
+            .collect())
+    }
+
+    fn notebook_count(&self, id: NoteId) -> Result<u32, CoreError> {
+        let id = id.to_string();
+        let count = self
+            .index
+            .entries()?
+            .iter()
+            .filter(|e| e.notebook == id)
+            .count();
+        Ok(count_u32(count))
+    }
+}
+
+fn notebook_info(notebook: Notebook, note_count: u32) -> NotebookInfo {
+    NotebookInfo {
+        id: notebook.id.to_string(),
+        title: notebook.title,
+        created: notebook.created,
+        note_count,
+    }
+}
+
+fn parse_notebook(id: &str) -> Result<Option<NoteId>, CoreError> {
+    if id.is_empty() {
+        return Ok(None);
+    }
+    canonical_id(id)
+        .map(Some)
+        .ok_or_else(|| CoreError::InvalidInput {
+            message: format!("無效的筆記本 ID：{id}"),
+        })
+}
+
+/// Notes pointing at a missing notebook are shown as 未分類 ("").
+fn known_notebook(vault: &Vault, raw: &str) -> String {
+    canonical_id(raw)
+        .filter(|id| vault.read_notebook(*id).is_ok())
+        .map_or_else(String::new, |_| raw.to_owned())
 }
 
 fn parse_id(id: &str) -> Result<NoteId, CoreError> {
@@ -412,10 +480,6 @@ fn validate_title(title: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn parent_folder(path: &Path) -> String {
-    path.parent().map_or_else(String::new, portable_path)
-}
-
 pub(crate) fn unix_seconds(time: SystemTime) -> i64 {
     let seconds = match time.duration_since(UNIX_EPOCH) {
         Ok(elapsed) => i128::from(elapsed.as_secs()),
@@ -427,11 +491,11 @@ pub(crate) fn unix_seconds(time: SystemTime) -> i64 {
     seconds.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
-fn note_summary(note: &Note) -> NoteSummary {
+fn note_summary(vault: &Vault, note: &Note) -> NoteSummary {
     NoteSummary {
         id: note.id.to_string(),
         title: note.title.clone(),
-        folder: parent_folder(&note.path),
+        notebook: known_notebook(vault, &note.notebook),
         path: portable_path(&note.path),
         created: note.created.clone(),
         modified_unix: unix_seconds(note.modified),
@@ -439,31 +503,20 @@ fn note_summary(note: &Note) -> NoteSummary {
     }
 }
 
-fn entry_summary(entry: &Entry) -> NoteSummary {
+fn entry_summary(entry: &Entry, known: &BTreeSet<String>) -> NoteSummary {
+    let notebook = if known.contains(&entry.notebook) {
+        entry.notebook.clone()
+    } else {
+        String::new()
+    };
     NoteSummary {
         id: entry.id.to_string(),
         title: entry.title.clone(),
-        folder: parent_folder(&entry.path),
+        notebook,
         path: portable_path(&entry.path),
         created: entry.created.clone(),
         modified_unix: entry.modified.div_euclid(1_000),
         is_kanban: entry.is_kanban,
-    }
-}
-
-fn folder_node(tree: notepad_index::Tree, name: String, path: &Path) -> FolderNode {
-    FolderNode {
-        name,
-        path: portable_path(path),
-        folders: tree
-            .folders
-            .into_iter()
-            .map(|(name, child)| {
-                let path = path.join(&name);
-                folder_node(child, name, &path)
-            })
-            .collect(),
-        notes: tree.notes.iter().map(entry_summary).collect(),
     }
 }
 

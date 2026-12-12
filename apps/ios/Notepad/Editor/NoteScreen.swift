@@ -133,11 +133,12 @@ struct NoteScreen: View {
             }
         }
         .onAppear {
-            model.flushOpenNote = { [controller] id in
-                id != controller.noteID || controller.flushSaveSync()
-            }
+            model.activeEditor = controller
         }
         .onDisappear {
+            if model.activeEditor === controller {
+                model.activeEditor = nil
+            }
             saveOrPreserveDraft()
         }
     }

@@ -13,8 +13,8 @@
 ```rust
 #[derive(uniffi::Error, thiserror::Error, Debug)]
 pub enum CoreError {
-    NotFound { message: String },      // 筆記、資料夾、垃圾桶項目不存在
-    InvalidInput { message: String },  // 不合法的標題、資料夾名稱、範圍
+    NotFound { message: String },      // 筆記、筆記本、垃圾桶項目不存在
+    InvalidInput { message: String },  // 不合法的標題、筆記本名稱、範圍；刪除非空的筆記本
     Io { message: String },
     Sync { message: String },          // 同步失敗（網路、遠端、衝突處理）
     Auth { message: String },          // 401/403、找不到密碼
@@ -43,26 +43,24 @@ pub struct NotepadCore { /* Vault + Index（Mutex）+ 自動同步狀態 */ }
 #[uniffi::export]
 impl NotepadCore {
     #[uniffi::constructor]
-    pub fn open(vault_path: String) -> Result<Arc<Self>, CoreError>;   // 不存在的資料夾會建立
+    pub fn open(vault_path: String) -> Result<Arc<Self>, CoreError>;   // 不存在的資料夾會建立；會先執行一次性的資料夾移轉（ARCHITECTURE 5.4）
     pub fn vault_path(&self) -> String;
 
-    // 樹狀列表（依 order 排序；不含 assets/、.trash/、.notepad/）
-    pub fn tree(&self, order: TreeOrder) -> Result<FolderNode, CoreError>;
+    // 筆記本（ARCHITECTURE 5.3）。notebook 參數一律是筆記本 ULID；"" = 未分類
+    pub fn list_vault(&self, order: TreeOrder) -> Result<VaultListing, CoreError>;               // 同一次快照的筆記本（依名稱）與所有筆記（依 order）；Swift 依 notebook 分組
+    pub fn create_notebook(&self, title: String) -> Result<NotebookInfo, CoreError>;              // 名稱重複（不分大小寫）或空白時 InvalidInput
+    pub fn rename_notebook(&self, id: String, title: String) -> Result<NotebookInfo, CoreError>;  // 只改 .notebooks/<id>.md 的 title
+    pub fn delete_notebook(&self, id: String, notes: Vec<String>) -> Result<(), CoreError>;       // 在同一個 vault 鎖內：筆記本目前的筆記全部在 notes（使用者確認過的清單）裡時，先移到垃圾桶再刪除筆記本；否則 InvalidInput，什麼都不改
+    pub fn merge_notebook(&self, from: String, into: String) -> Result<NotebookInfo, CoreError>;  // from 的筆記全部改成 into，再刪除 from；回傳 into
 
     // 筆記
-    pub fn create_note(&self, title: String, folder: String) -> Result<NoteSummary, CoreError>;  // folder：相對路徑，"" = 根目錄
+    pub fn create_note(&self, title: String, notebook: String) -> Result<NoteSummary, CoreError>;  // 檔案一律建在根目錄
     pub fn read_note(&self, id: String) -> Result<NoteDocument, CoreError>;
     pub fn save_note(&self, id: String, text: String) -> Result<NoteSummary, CoreError>;        // 寫入並更新索引、標記待同步
     pub fn save_note_if_unchanged(&self, id: String, text: String, expected: String) -> Result<NoteDocument, CoreError>; // 僅在磁碟內容符合 expected 時寫入，回傳實際儲存內容
     pub fn rename_note(&self, id: String, title: String) -> Result<NoteSummary, CoreError>;     // 只改 front matter 的 title
-    pub fn move_note(&self, id: String, folder: String) -> Result<NoteSummary, CoreError>;      // 檔名不變，只換資料夾
+    pub fn move_note(&self, id: String, notebook: String) -> Result<NoteSummary, CoreError>;    // 只改 front matter 的 notebook；檔案不動；筆記本不存在時 NotFound
     pub fn delete_note(&self, id: String) -> Result<(), CoreError>;                              // 移到垃圾桶（連同圖片）
-
-    // 資料夾
-    pub fn create_folder(&self, parent: String, name: String) -> Result<String, CoreError>;    // 回傳相對路徑；名稱自動合法化
-    pub fn rename_folder(&self, path: String, new_name: String) -> Result<String, CoreError>;
-    pub fn delete_folder(&self, path: String) -> Result<(), CoreError>;                         // 只允許空資料夾，否則 InvalidInput
-    pub fn move_folder(&self, path: String, new_parent: String) -> Result<String, CoreError>;   // 回傳新的相對路徑；不可移到自己的子資料夾
 
     // 圖片
     pub fn add_asset(&self, note_id: String, bytes: Vec<u8>, ext: String) -> Result<String, CoreError>;        // 回傳 Markdown 用的相對路徑
@@ -84,11 +82,12 @@ impl NotepadCore {
     pub fn stop_watching(&self);
 }
 
-#[derive(uniffi::Record)] pub struct NoteSummary { pub id: String, pub title: String, pub folder: String, pub path: String, pub created: String, pub modified_unix: i64, pub is_kanban: bool }   // is_kanban：front matter 有 `kanban: true`；path：相對 Vault 的檔案路徑（外部建立的 .md 不一定是 <id>.md）
+#[derive(uniffi::Record)] pub struct NotebookInfo { pub id: String, pub title: String, pub created: String, pub note_count: u32 }
+#[derive(uniffi::Record)] pub struct VaultListing { pub notebooks: Vec<NotebookInfo>, pub notes: Vec<NoteSummary> }
+#[derive(uniffi::Record)] pub struct NoteSummary { pub id: String, pub title: String, pub notebook: String, pub path: String, pub created: String, pub modified_unix: i64, pub is_kanban: bool }   // notebook：筆記本 ULID；沒有或指向不存在的筆記本時為 ""（未分類）；is_kanban：front matter 有 `kanban: true`；path：相對 Vault 的檔案路徑（外部建立的 .md 不一定是 <id>.md）
 #[derive(uniffi::Record)] pub struct NoteDocument { pub summary: NoteSummary, pub text: String }   // text：完整檔案內容（含 front matter）
-#[derive(uniffi::Record)] pub struct FolderNode { pub name: String, pub path: String, pub folders: Vec<FolderNode>, pub notes: Vec<NoteSummary> }
 #[derive(uniffi::Enum)]   pub enum TreeOrder { Title, Created, Modified }
-#[derive(uniffi::Record)] pub struct TrashEntry { pub id: String, pub title: String, pub original_folder: String, pub deleted_unix: i64 }
+#[derive(uniffi::Record)] pub struct TrashEntry { pub id: String, pub title: String, pub original_notebook: String, pub deleted_unix: i64 }   // original_notebook：筆記本 ULID，"" = 未分類或已刪除
 #[derive(uniffi::Record)] pub struct ConflictInfo { pub copy: NoteSummary, pub original: Option<NoteSummary> }
 
 #[uniffi::export(callback_interface)]
@@ -212,7 +211,7 @@ Swift 端組預覽頁：讀 App bundle 內的 `preview.html`，把 `/*THEME_VARS
 ## 6. 執行緒
 
 - `NotepadCore` 是 `Send + Sync`；內部以 `Mutex` 保護 Vault／Index
-- 會碰檔案或網路的函式（`sync_now`、`test_webdav`、`tree` 等）Swift 端在背景 `Task` 呼叫
+- 會碰檔案或網路的函式（`sync_now`、`test_webdav`、`list_vault` 等）Swift 端在背景 `Task` 呼叫
 - callback（`VaultListener`、`SyncListener`）在背景執行緒觸發；Swift 端自行切回 `MainActor`
 
 ## 7. 建置（Apple Silicon Mac）
@@ -258,7 +257,7 @@ iOS 透過 `keyring-core` 和 `apple-native-keyring-store` 的受保護儲存區
 
 #[uniffi::export]
 impl NotepadCore {
-    pub fn create_board(&self, title: String, folder: String, columns: Vec<String>) -> Result<NoteSummary, CoreError>;
+    pub fn create_board(&self, title: String, notebook: String, columns: Vec<String>) -> Result<NoteSummary, CoreError>;
     pub fn resolve_note_link(&self, href: String) -> Option<NoteSummary>;   // 接受相對 Vault 路徑或 vault:// 網址（百分比編碼、可含 #片段）；不是現存筆記回 None
     pub fn note_link(&self, note_id: String) -> Result<String, CoreError>;  // 回傳 `[標題](路徑)`，標題中的 [ ] 跳脫、路徑百分比編碼
 }
@@ -279,3 +278,5 @@ impl NotepadCore {
 | 2026-12-03 | `TreeOrder` 新增 `Modified`（Swift 為 `.modified`）。筆記依修改時間由新到舊排序，同時間依標題排序。資料夾維持依標題排序。 |
 | 2026-12-09 | 指紋過期的 `.restore` 只要仍有缺少的檔案就回傳 `MassDeletion`，不再因低於門檻而照常同步。 |
 | 2026-12-10 | 新增 iOS 鑰匙圈支援。macOS 與 iOS 共用 Swift 綁定及包含三個 ARM64 slices 的 XCFramework。 |
+| 2026-12-12 | 筆記本改為 App 內分類（M7）：移除 `tree`、`FolderNode` 與 `create_folder`／`rename_folder`／`delete_folder`／`move_folder`；新增 `NotebookInfo`、`list_notebooks`、`list_notes`、`create_notebook`、`rename_notebook`、`delete_notebook`、`merge_notebook`；`create_note`、`move_note`、`create_board` 的 `folder` 改為 `notebook`（筆記本 ULID，"" = 未分類）；`NoteSummary.folder` → `notebook`；`TrashEntry.original_folder` → `original_notebook`。 |
+| 2026-12-12 | 審查修正：`list_notebooks`＋`list_notes` 合併為 `list_vault`（回傳 `VaultListing`，一次索引更新、同一份快照）；`delete_notebook` 新增 `notes`（確認過的筆記 ID），在核心內一次完成移到垃圾桶與刪除。 |

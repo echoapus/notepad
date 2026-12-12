@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
-use notepad_index::{Entry, Index, SyncState, Tree};
+use notepad_index::{Entry, Index, SyncState, TreeOrder};
 use notepad_sync::{sync, LocalDirRemote, RemoteStorage, WebDavRemote};
 use notepad_vault::{canonical_id, portable_path, NoteId, Vault};
 
-pub const USAGE: &str = "  new <vault> <title> [folder]
+pub const USAGE: &str = "  new <vault> <title> [notebook-id]
   list <vault>
+  notebook <vault> [list|new <title>|rename <id> <title>|rm <id>]
   rename <vault> <id> <title>
   rm <vault> <id>
   trash <vault> [list|restore <id>|empty|purge]
@@ -21,8 +22,28 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub fn run(args: &[String]) -> Option<i32> {
     let (command, args) = args.split_first()?;
     let code = match (command.as_str(), args) {
-        ("new", [path, title]) => with_vault(path, |vault| new_note(vault, title, "")),
-        ("new", [path, title, folder]) => with_vault(path, |vault| new_note(vault, title, folder)),
+        ("new", [path, title]) => with_vault(path, |vault| new_note(vault, title, None)),
+        ("new", [path, title, notebook]) => with_note(path, notebook, |vault, notebook| {
+            new_note(vault, title, Some(notebook))
+        }),
+        ("notebook", [path]) => with_vault(path, list_notebooks),
+        ("notebook", [path, action]) if action == "list" => with_vault(path, list_notebooks),
+        ("notebook", [path, action, title]) if action == "new" => with_vault(path, |vault| {
+            println!("{}", vault.create_notebook(title)?.id);
+            Ok(())
+        }),
+        ("notebook", [path, action, id, title]) if action == "rename" => {
+            with_note(path, id, |vault, id| {
+                vault.rename_notebook(id, title)?;
+                println!("Renamed {id}");
+                Ok(())
+            })
+        }
+        ("notebook", [path, action, id]) if action == "rm" => with_note(path, id, |vault, id| {
+            vault.delete_notebook(id, &[])?;
+            println!("Deleted notebook {id}");
+            Ok(())
+        }),
         ("list", [path]) => with_vault(path, list),
         ("rename", [path, id, title]) => with_note(path, id, |vault, id| {
             vault.rename_note(id, title)?;
@@ -64,7 +85,8 @@ pub fn run(args: &[String]) -> Option<i32> {
             run_sync(vault, &WebDavRemote::new(url, user.as_str(), password)?)
         }),
         (
-            "new" | "list" | "rename" | "rm" | "trash" | "unused-images" | "sync" | "sync-webdav",
+            "new" | "list" | "notebook" | "rename" | "rm" | "trash" | "unused-images" | "sync"
+            | "sync-webdav",
             _,
         ) => {
             eprintln!("Invalid arguments for {command}\n{USAGE}");
@@ -94,13 +116,20 @@ fn with_note(path: &str, id: &str, action: impl FnOnce(&Vault, NoteId) -> Result
     with_vault(path, |vault| action(vault, id))
 }
 
-fn new_note(vault: &Vault, title: &str, folder: &str) -> Result<()> {
-    println!("{}", vault.create_note(title, folder)?);
+fn new_note(vault: &Vault, title: &str, notebook: Option<NoteId>) -> Result<()> {
+    println!("{}", vault.create_note(title, notebook)?);
+    Ok(())
+}
+
+fn list_notebooks(vault: &Vault) -> Result<()> {
+    for notebook in vault.list_notebooks()? {
+        println!("{}  {}", notebook.id, notebook.title);
+    }
     Ok(())
 }
 
 fn list(vault: &Vault) -> Result<()> {
-    let tree = {
+    let notes = {
         let _guard = vault.lock()?;
         let mut index = Index::open(vault)?;
         let cached: BTreeMap<_, _> = index
@@ -118,34 +147,28 @@ fn list(vault: &Vault) -> Result<()> {
                 .map_or(SyncState::Unknown, |entry| entry.sync_state)
         })?;
 
-        let mut tree = index.tree()?;
-        // The index stores notes only. Include folders that have no notes.
-        for (path, is_dir) in notepad_vault::fs::walk(vault.root(), &["assets", ".trash"])? {
-            if is_dir {
-                let mut parent = &mut tree;
-                for component in &path {
-                    parent = parent
-                        .folders
-                        .entry(component.to_string_lossy().into_owned())
-                        .or_default();
-                }
-            }
-        }
-        tree
+        index.list(TreeOrder::Title)?
     };
-    print_tree(&tree, 0);
+    // Notebooks first (empty ones too), then notes without a known notebook (未分類).
+    let mut groups = BTreeMap::<&str, Vec<&Entry>>::new();
+    for note in &notes {
+        groups.entry(&note.notebook).or_default().push(note);
+    }
+    for notebook in vault.list_notebooks()? {
+        println!("{}/", notebook.title);
+        for note in groups
+            .remove(notebook.id.to_string().as_str())
+            .unwrap_or_default()
+        {
+            println!("  {} ({})", note.title, note.id);
+        }
+    }
+    let mut unfiled: Vec<_> = groups.into_values().flatten().collect();
+    unfiled.sort_by(|a, b| a.title.cmp(&b.title));
+    for note in unfiled {
+        println!("{} ({})", note.title, note.id);
+    }
     Ok(())
-}
-
-fn print_tree(tree: &Tree, depth: usize) {
-    let indent = "  ".repeat(depth);
-    for (name, folder) in &tree.folders {
-        println!("{indent}{name}/");
-        print_tree(folder, depth + 1);
-    }
-    for note in &tree.notes {
-        println!("{indent}{} ({})", note.title, note.id);
-    }
 }
 
 fn list_trash(vault: &Vault) -> Result<()> {

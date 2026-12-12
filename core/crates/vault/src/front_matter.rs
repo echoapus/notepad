@@ -20,6 +20,7 @@ pub fn timestamp(at: SystemTime) -> String {
 pub(crate) struct FrontMatter<'a> {
     pub title: Option<String>,
     pub created: Option<String>,
+    pub notebook: Option<String>,
     header: &'a str,
     pub body: &'a str,
 }
@@ -29,6 +30,7 @@ impl<'a> FrontMatter<'a> {
         let mut parsed = Self {
             title: None,
             created: None,
+            notebook: None,
             header: "",
             body: text,
         };
@@ -44,6 +46,9 @@ impl<'a> FrontMatter<'a> {
                     for field in parsed.header.lines() {
                         match field.split_once(':') {
                             Some(("title", value)) => parsed.title = scalar(value),
+                            Some(("notebook", value)) => {
+                                parsed.notebook = scalar(value).filter(|value| !value.is_empty());
+                            }
                             Some(("created", value)) => {
                                 parsed.created = scalar(value)
                                     .filter(|value| OffsetDateTime::parse(value, &Rfc3339).is_ok());
@@ -65,6 +70,11 @@ impl<'a> FrontMatter<'a> {
     }
 
     pub fn serialize(&self, title: &str, created: &str) -> String {
+        self.serialize_with(title, created, None)
+    }
+
+    /// `notebook`: `None` keeps the existing lines, `Some("")` removes them, `Some(id)` sets the field.
+    pub fn serialize_with(&self, title: &str, created: &str, notebook: Option<&str>) -> String {
         let mut result = String::from("---\n");
         let mut has_title = false;
         let mut has_created = false;
@@ -91,6 +101,7 @@ impl<'a> FrontMatter<'a> {
                         has_created = true;
                     }
                 }
+                Some("notebook") if notebook.is_some() => {}
                 _ => result.push_str(line),
             }
         }
@@ -99,6 +110,9 @@ impl<'a> FrontMatter<'a> {
         }
         if !has_created {
             result.push_str(&format!("created: {created}\n"));
+        }
+        if let Some(notebook) = notebook.filter(|notebook| !notebook.is_empty()) {
+            result.push_str(&format!("notebook: {}\n", quote(notebook)));
         }
         result.push_str("---\n");
         result.push_str(self.body);
@@ -231,4 +245,24 @@ pub(crate) fn heading(body: &str) -> Option<&str> {
             }
             None
         })
+}
+
+/// Replace only the `notebook` line of existing front matter (`""` removes it), keeping every
+/// other byte. `None` when the text has no front matter.
+pub(crate) fn replace_notebook(text: &str, notebook: &str) -> Option<String> {
+    let parsed = FrontMatter::parse(text);
+    if parsed.body.len() == text.len() {
+        return None;
+    }
+    let start = parsed.header.as_ptr() as usize - text.as_ptr() as usize;
+    let end = start + parsed.header.len();
+    let mut header: String = parsed
+        .header
+        .split_inclusive('\n')
+        .filter(|line| line.split_once(':').map(|(key, _)| key) != Some("notebook"))
+        .collect();
+    if !notebook.is_empty() {
+        header.push_str(&format!("notebook: {}\n", quote(notebook)));
+    }
+    Some(format!("{}{header}{}", &text[..start], &text[end..]))
 }

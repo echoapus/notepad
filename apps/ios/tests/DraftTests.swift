@@ -4,12 +4,12 @@ import UIKit
 
 final class DraftTests: XCTestCase {
     @MainActor
-    func testDraftSurvivesOriginalFolderMoving() async throws {
+    func testDraftSurvivesOriginalNotebookDeletion() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let core = try NotepadCore.open(vaultPath: directory.path)
-        let folder = try core.createFolder(parent: "", name: "Original")
-        let note = try core.createNote(title: "Test", folder: folder)
+        let notebook = try core.createNotebook(title: "Original")
+        let note = try core.createNote(title: "Test", notebook: notebook.id)
         let editor = NoteEditorController(noteID: note.id)
         let textView = UITextView()
         editor.attach(textView: textView)
@@ -20,15 +20,59 @@ final class DraftTests: XCTestCase {
         XCTAssertTrue(editor.isLoaded)
         textView.text = editor.text + "unsaved draft"
         editor.handleTextDidChange()
-        try core.deleteNote(id: note.id)
-        try core.deleteFolder(path: folder)
+        try core.deleteNotebook(id: notebook.id, notes: [note.id])
 
         XCTAssertFalse(editor.flushSaveSync())
         editor.preserveUnsavedDraft()
 
-        let tree = try core.tree(order: .title)
-        let draft = try XCTUnwrap(tree.notes.first { $0.title == "Test（未儲存的編輯）" })
+        let notes = try core.listVault(order: .title).notes
+        let draft = try XCTUnwrap(notes.first { $0.title == "Test（未儲存的編輯）" })
+        XCTAssertEqual(draft.notebook, "")
         XCTAssertTrue(try core.readNote(id: draft.id).text.contains("unsaved draft"))
         XCTAssertFalse(editor.isDirty)
+    }
+
+    @MainActor
+    func testCoordinatedMovePreservesEditsAndUpdatesBaseline() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try NotepadCore.open(vaultPath: directory.path)
+        let source = try core.createNotebook(title: "Source")
+        let target = try core.createNotebook(title: "Target")
+        let note = try core.createNote(title: "Moving", notebook: source.id)
+        let editor = NoteEditorController(noteID: note.id)
+        let textView = UITextView()
+        editor.attach(textView: textView)
+        editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(editor.isLoaded)
+
+        textView.text = editor.text + "\nbefore move"
+        editor.handleTextDidChange()
+        XCTAssertTrue(editor.isDirty)
+
+        let noteID = note.id
+        let targetID = target.id
+        let moved = try await editor.performCoordinatedMutation { core in
+            _ = try core.moveNote(id: noteID, notebook: targetID)
+        }
+        XCTAssertTrue(moved)
+        XCTAssertFalse(editor.isDirty)
+        XCTAssertEqual(editor.summary?.notebook, targetID)
+        XCTAssertTrue(editor.text.contains("before move"))
+        XCTAssertTrue(editor.text.contains(targetID))
+
+        textView.text = editor.text + "\nafter move"
+        editor.handleTextDidChange()
+        let saved = await editor.flushSaveAsync()
+        XCTAssertTrue(saved)
+        XCTAssertFalse(editor.hasSaveConflict)
+
+        let doc = try core.readNote(id: noteID)
+        XCTAssertEqual(doc.summary.notebook, targetID)
+        XCTAssertTrue(doc.text.contains("before move"))
+        XCTAssertTrue(doc.text.contains("after move"))
     }
 }

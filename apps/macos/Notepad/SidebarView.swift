@@ -1,36 +1,52 @@
 import SwiftUI
 
 private enum SidebarPrompt: Identifiable {
-    case newFolder(parentPath: String)
+    case newNotebook
     case renameNote(NoteSummary)
-    case renameFolder(FolderNode)
+    case renameNotebook(NotebookInfo)
     case moveNote(NoteSummary)
 
     var id: String {
         switch self {
-        case .newFolder(let parentPath):
-            return "newFolder:\(parentPath)"
+        case .newNotebook:
+            return "newNotebook"
         case .renameNote(let note):
             return "renameNote:\(note.id)"
-        case .renameFolder(let folder):
-            return "renameFolder:\(folder.path)"
+        case .renameNotebook(let notebook):
+            return "renameNotebook:\(notebook.id)"
         case .moveNote(let note):
             return "moveNote:\(note.id)"
         }
     }
 
-    typealias TextFields = (title: String, placeholder: String, initialValue: String, confirm: String)
+    typealias TextFields = (
+        title: String, placeholder: String, initialValue: String, confirm: String, requiresNonempty: Bool
+    )
 
     var textFields: TextFields? {
         switch self {
-        case .newFolder:
-            return ("新增筆記本", "輸入筆記本名稱", "", "建立")
+        case .newNotebook:
+            return ("新增筆記本", "輸入筆記本名稱", "", "建立", false)
         case .renameNote(let note):
-            return ("重新命名筆記", "輸入新標題", note.title, "重新命名")
-        case .renameFolder(let folder):
-            return ("重新命名筆記本", "輸入新筆記本名稱", folder.name, "重新命名")
+            return ("重新命名筆記", "輸入新標題", note.title, "重新命名", true)
+        case .renameNotebook(let notebook):
+            return ("重新命名筆記本", "輸入新筆記本名稱", notebook.title, "重新命名", false)
         case .moveNote:
             return nil
+        }
+    }
+}
+
+private enum NotebookConfirmation {
+    case delete(NotebookInfo, Set<String>)
+    case merge(from: NotebookInfo, into: NotebookInfo)
+
+    var title: String {
+        switch self {
+        case .delete(let notebook, _):
+            return "刪除「\(notebook.title)」？"
+        case .merge(let source, let destination):
+            return "合併「\(source.title)」到「\(destination.title)」？"
         }
     }
 }
@@ -40,20 +56,25 @@ struct SidebarView: View {
 
     @State private var filterText: String = ""
     @State private var activePrompt: SidebarPrompt?
+    @State private var notebookConfirmation: NotebookConfirmation?
     @State private var isRootDropTargeted: Bool = false
-    @State private var collapsedFolders: Set<String> = []
+    @State private var collapsedNotebooks: Set<String> = []
     @FocusState private var isTreeFocused: Bool
 
     private var trimmedFilter: String {
         filterText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var displayedTree: FolderNode? {
-        guard let root = appState.tree else { return nil }
-        if trimmedFilter.isEmpty {
-            return root
+    private var notesByNotebook: [String: [NoteSummary]] {
+        let query = trimmedFilter
+        let notebookIDs = Set(appState.notebooks.map(\.id))
+        let notes = appState.notes.filter { note in
+            let title = note.title.isEmpty ? "未命名筆記" : note.title
+            return query.isEmpty || title.localizedCaseInsensitiveContains(query)
         }
-        return filterFolder(root, query: trimmedFilter)
+        return Dictionary(grouping: notes) { note in
+            notebookIDs.contains(note.notebook) ? note.notebook : ""
+        }
     }
 
     var body: some View {
@@ -66,14 +87,43 @@ struct SidebarView: View {
         }
         .sheet(item: $activePrompt) { prompt in
             if case .moveNote(let note) = prompt {
-                FolderPickerSheet(note: note, root: appState.tree) { folder in
-                    handlePromptSubmit(prompt: prompt, value: folder)
+                NotebookPickerSheet(note: note, notebooks: appState.notebooks) { notebook in
+                    appState.moveNote(id: note.id, toNotebook: notebook)
                 }
             } else if let fields = prompt.textFields {
                 SidebarTextPromptSheet(fields: fields) { submittedValue in
                     handlePromptSubmit(prompt: prompt, value: submittedValue)
                 }
             }
+        }
+        .alert(
+            notebookConfirmation?.title ?? "",
+            isPresented: Binding(
+                get: { notebookConfirmation != nil },
+                set: { if !$0 { notebookConfirmation = nil } }
+            ),
+            presenting: notebookConfirmation
+        ) { confirmation in
+            Button("取消", role: .cancel) {}
+            switch confirmation {
+            case .delete(let notebook, let noteIDs):
+                Button("刪除筆記本", role: .destructive) {
+                    appState.deleteNotebook(id: notebook.id, noteIDs: noteIDs)
+                }
+            case .merge(let source, let destination):
+                Button("合併") {
+                    appState.mergeNotebook(from: source.id, into: destination.id)
+                }
+            }
+        } message: { confirmation in
+            if case .delete(_, let noteIDs) = confirmation {
+                Text("其中的 \(noteIDs.count) 則筆記將移到垃圾桶。")
+            }
+        }
+        .onChange(of: appState.vaultPath) {
+            collapsedNotebooks.removeAll()
+            activePrompt = nil
+            notebookConfirmation = nil
         }
     }
 
@@ -154,7 +204,7 @@ struct SidebarView: View {
             .accessibilityLabel("排序方式")
 
             Button {
-                activePrompt = .newFolder(parentPath: "")
+                activePrompt = .newNotebook
             } label: {
                 Image(systemName: "book.closed")
                     .font(.callout)
@@ -190,70 +240,51 @@ struct SidebarView: View {
     // MARK: - Tree Content
 
     private var treeContent: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    if let root = displayedTree {
-                        if root.folders.isEmpty && root.notes.isEmpty {
-                            emptyTreePlaceholder
-                        } else {
-                            ForEach(root.folders, id: \.path) { folder in
-                                FolderBranchView(
-                                    folder: folder,
-                                    forceExpanded: !trimmedFilter.isEmpty,
-                                    collapsedFolders: $collapsedFolders,
-                                    onPrompt: { activePrompt = $0 },
-                                    onOpenNote: selectNote
-                                )
-                            }
+        let groups = notesByNotebook
+        let notebooks = appState.notebooks.filter { trimmedFilter.isEmpty || groups[$0.id] != nil }
 
-                            if !root.notes.isEmpty {
-                                FolderBranchView(
-                                    folder: FolderNode(name: "未分類", path: "", folders: [], notes: root.notes),
-                                    forceExpanded: !trimmedFilter.isEmpty,
-                                    collapsedFolders: $collapsedFolders,
-                                    onPrompt: { activePrompt = $0 },
-                                    onOpenNote: selectNote
-                                )
+        return GeometryReader { geometry in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            if notebooks.isEmpty && groups.isEmpty {
+                                if appState.isLoadingTree && appState.notes.isEmpty && appState.notebooks.isEmpty {
+                                    ProgressView()
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.top, 28)
+                                } else {
+                                    emptyTreePlaceholder
+                                }
+                            }
+                            ForEach(notebooks, id: \.id) { notebook in
+                                notebookSection(notebook, notes: groups[notebook.id] ?? [])
+                            }
+                            if let uncategorized = groups[""] {
+                                notebookSection(nil, notes: uncategorized)
                             }
                         }
-                    } else if appState.isLoadingTree {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 28)
+                        .padding(.top, 6)
+                        emptyDropArea
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: geometry.size.height)
+                }
+                .focusable()
+                .focused($isTreeFocused)
+                .onMoveCommand { direction in
+                    let sectionIDs = notebooks.map(\.id) + [""]
+                    let visibleNotes = sectionIDs
+                        .filter { !trimmedFilter.isEmpty || !collapsedNotebooks.contains($0) }
+                        .flatMap { groups[$0] ?? [] }
+                    if let note = adjacentVisibleNote(direction, notes: visibleNotes) {
+                        selectNote(note)
+                        proxy.scrollTo(note.id)
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .focusable()
-            .focused($isTreeFocused)
-            .onMoveCommand { direction in
-                if let note = adjacentVisibleNote(direction) {
-                    selectNote(note)
-                    proxy.scrollTo(note.id)
-                }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            isRootDropTargeted
-                ? Color.accentColor.opacity(0.08)
-                : Color.clear
-        )
-        .dropDestination(for: String.self) { items, _ in
-            var movedAny = false
-            for payload in items {
-                if let noteID = DragPayload.parseNoteID(from: payload) {
-                    appState.moveNote(id: noteID, toFolder: "")
-                    movedAny = true
-                }
-            }
-            return movedAny
-        } isTargeted: { targeted in
-            isRootDropTargeted = targeted
-        }
+        .contentShape(Rectangle())
         .contextMenu {
             Button("新增筆記") {
                 appState.createNote(in: "")
@@ -262,13 +293,29 @@ struct SidebarView: View {
                 appState.createBoard(in: "")
             }
             Button("新增筆記本") {
-                activePrompt = .newFolder(parentPath: "")
+                activePrompt = .newNotebook
             }
             Divider()
             Button("在 Finder 中顯示") {
                 appState.revealVaultInFinder()
             }
         }
+    }
+
+    private var emptyDropArea: some View {
+        Rectangle()
+            .fill(isRootDropTargeted ? Color.accentColor.opacity(0.08) : Color.clear)
+            .frame(minHeight: 8)
+            .contentShape(Rectangle())
+            .dropDestination(for: String.self) { items, _ in
+                let noteIDs = items.compactMap { DragPayload.parseNoteID(from: $0) }
+                for noteID in noteIDs {
+                    appState.moveNote(id: noteID, toNotebook: "")
+                }
+                return !noteIDs.isEmpty
+            } isTargeted: { targeted in
+                isRootDropTargeted = targeted
+            }
     }
 
     private var emptyTreePlaceholder: some View {
@@ -326,9 +373,8 @@ struct SidebarView: View {
         appState.openNote(note)
     }
 
-    private func adjacentVisibleNote(_ direction: MoveCommandDirection) -> NoteSummary? {
-        guard let root = displayedTree, direction == .up || direction == .down else { return nil }
-        let notes = visibleNotes(in: root)
+    private func adjacentVisibleNote(_ direction: MoveCommandDirection, notes: [NoteSummary]) -> NoteSummary? {
+        guard direction == .up || direction == .down else { return nil }
         guard let index = notes.firstIndex(where: { $0.id == appState.selectedTabID }) else {
             return direction == .up ? notes.last : notes.first
         }
@@ -336,168 +382,147 @@ struct SidebarView: View {
         return notes.indices.contains(target) ? notes[target] : nil
     }
 
-    private func visibleNotes(in folder: FolderNode) -> [NoteSummary] {
-        let children = folder.folders.filter { !trimmedFilter.isEmpty || !collapsedFolders.contains($0.path) }
-        return children.flatMap { visibleNotes(in: $0) } + ((folder.path.isEmpty && collapsedFolders.contains("") && trimmedFilter.isEmpty) ? [] : folder.notes)
-    }
-
-    private func filterFolder(_ folder: FolderNode, query: String) -> FolderNode? {
-        let matchedNotes = folder.notes.filter { note in
-            let title = note.title.isEmpty ? "未命名筆記" : note.title
-            return title.localizedCaseInsensitiveContains(query)
-        }
-        let matchedFolders = folder.folders.compactMap { child in
-            filterFolder(child, query: query)
-        }
-
-        if !matchedNotes.isEmpty || !matchedFolders.isEmpty || folder.path.isEmpty {
-            return FolderNode(
-                name: folder.name,
-                path: folder.path,
-                folders: matchedFolders,
-                notes: matchedNotes
-            )
-        }
-        return nil
+    private func notebookSection(_ notebook: NotebookInfo?, notes: [NoteSummary]) -> some View {
+        NotebookSectionView(
+            notebook: notebook,
+            notes: notes,
+            forceExpanded: !trimmedFilter.isEmpty,
+            collapsedNotebooks: $collapsedNotebooks,
+            onPrompt: { activePrompt = $0 },
+            onConfirm: { notebookConfirmation = $0 },
+            onOpenNote: selectNote
+        )
     }
 
     private func handlePromptSubmit(prompt: SidebarPrompt, value: String) {
         switch prompt {
-        case .newFolder(let parentPath):
-            appState.createFolder(in: parentPath, name: value)
+        case .newNotebook:
+            appState.createNotebook(title: value)
         case .renameNote(let note):
             appState.renameNote(id: note.id, newTitle: value)
-        case .renameFolder(let folder):
-            appState.renameFolder(path: folder.path, newName: value)
-        case .moveNote(let note):
-            appState.moveNote(id: note.id, toFolder: value)
+        case .renameNotebook(let notebook):
+            appState.renameNotebook(id: notebook.id, title: value)
+        case .moveNote:
+            break
         }
     }
 }
 
-// MARK: - Recursive Folder Row
+// MARK: - Notebook Section
 
-private struct FolderBranchView: View {
+private struct NotebookSectionView: View {
     @EnvironmentObject private var appState: AppState
 
-    let folder: FolderNode
+    let notebook: NotebookInfo?
+    let notes: [NoteSummary]
     let forceExpanded: Bool
-    @Binding var collapsedFolders: Set<String>
+    @Binding var collapsedNotebooks: Set<String>
     let onPrompt: (SidebarPrompt) -> Void
+    let onConfirm: (NotebookConfirmation) -> Void
     let onOpenNote: (NoteSummary) -> Void
 
     @State private var isDropTargeted: Bool = false
 
+    private var notebookID: String { notebook?.id ?? "" }
+
     private var expandedBinding: Binding<Bool> {
         Binding(
-            get: { forceExpanded || !collapsedFolders.contains(folder.path) },
+            get: { forceExpanded || !collapsedNotebooks.contains(notebookID) },
             set: { isExpanded in
                 guard !forceExpanded else { return }
                 if isExpanded {
-                    collapsedFolders.remove(folder.path)
+                    collapsedNotebooks.remove(notebookID)
                 } else {
-                    collapsedFolders.insert(folder.path)
+                    collapsedNotebooks.insert(notebookID)
                 }
             }
         )
     }
 
-    private var isEmptyOnDisk: Bool {
-        guard folder.folders.isEmpty, folder.notes.isEmpty, let vaultPath = appState.vaultPath else {
-            return false
-        }
-        let url = URL(fileURLWithPath: vaultPath, isDirectory: true)
-            .appendingPathComponent(folder.path, isDirectory: true)
-        return (try? FileManager.default.contentsOfDirectory(atPath: url.path))?.isEmpty == true
-    }
-
     var body: some View {
         DisclosureGroup(isExpanded: expandedBinding) {
             VStack(alignment: .leading, spacing: 2) {
-                ForEach(folder.folders, id: \.path) { childFolder in
-                    FolderBranchView(
-                        folder: childFolder,
-                        forceExpanded: forceExpanded,
-                        collapsedFolders: $collapsedFolders,
-                        onPrompt: onPrompt,
-                        onOpenNote: onOpenNote
-                    )
-                }
-
-                ForEach(folder.notes, id: \.id) { note in
-                    NoteRowView(
-                        note: note,
-                        onPrompt: onPrompt,
-                        onOpenNote: onOpenNote
-                    )
-                    .id(note.id)
+                ForEach(notes, id: \.id) { note in
+                    NoteRowView(note: note, onPrompt: onPrompt, onOpenNote: onOpenNote)
+                        .id(note.id)
                 }
             }
             .padding(.leading, 6)
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: expandedBinding.wrappedValue ? "book.fill" : "book.closed")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-
-                Text(folder.name)
-                    .font(.callout)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isDropTargeted ? Color.accentColor.opacity(0.22) : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(
-                        isDropTargeted ? Color.accentColor : Color.clear,
-                        lineWidth: 1
-                    )
-            )
-            .dropDestination(for: String.self) { items, _ in
-                var movedAny = false
-                for payload in items {
-                    if let noteID = DragPayload.parseNoteID(from: payload) {
-                        appState.moveNote(id: noteID, toFolder: folder.path)
-                        movedAny = true
-                    }
+            Group {
+                if let notebook {
+                    header.draggable(DragPayload.notebook(notebook.id))
+                } else {
+                    header
                 }
-                return movedAny
-            } isTargeted: { targeted in
-                isDropTargeted = targeted
             }
             .contextMenu {
                 Button("新增筆記") {
-                    appState.createNote(in: folder.path)
+                    appState.createNote(in: notebookID)
                 }
                 Button("新增看板") {
-                    appState.createBoard(in: folder.path)
+                    appState.createBoard(in: notebookID)
                 }
-                if !folder.path.isEmpty {
-                    Button("重新命名") {
-                        onPrompt(.renameFolder(folder))
+                if let notebook {
+                    Divider()
+                    Button("重新命名筆記本") {
+                        onPrompt(.renameNotebook(notebook))
                     }
-                }
-                Divider()
-                Button("在 Finder 中顯示") {
-                    appState.revealFolderInFinder(folder)
-                }
-                Divider()
-                if !folder.path.isEmpty {
-                    Button("刪除筆記本", role: .destructive) {
-                        appState.deleteFolder(path: folder.path)
+                    Button("刪除筆記本…", role: .destructive) {
+                        let noteIDs = Set(appState.notes.lazy.filter { $0.notebook == notebook.id }.map(\.id))
+                        onConfirm(.delete(notebook, noteIDs))
                     }
-                    .disabled(!isEmptyOnDisk)
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .dropDestination(for: String.self) { items, _ in
+            if let notebook, items.count == 1,
+               let sourceID = DragPayload.parseNotebookID(from: items[0]),
+               sourceID != notebook.id,
+               let source = appState.notebooks.first(where: { $0.id == sourceID }) {
+                onConfirm(.merge(from: source, into: notebook))
+                return true
+            }
+
+            let noteIDs = items.compactMap { DragPayload.parseNoteID(from: $0) }
+            for noteID in noteIDs {
+                appState.moveNote(id: noteID, toNotebook: notebookID)
+            }
+            return !noteIDs.isEmpty
+        } isTargeted: { targeted in
+            isDropTargeted = targeted
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            Image(systemName: expandedBinding.wrappedValue ? "book.fill" : "book.closed")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            Text(notebook?.title ?? "未分類")
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isDropTargeted ? Color.accentColor.opacity(0.22) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(
+                    isDropTargeted ? Color.accentColor : Color.clear,
+                    lineWidth: 1
+                )
+        )
     }
 }
 
@@ -570,10 +595,10 @@ private struct NoteRowView: View {
         }
         .contextMenu {
             Button("新增筆記") {
-                appState.createNote(in: note.folder)
+                appState.createNote(in: note.notebook)
             }
             Button("新增看板") {
-                appState.createBoard(in: note.folder)
+                appState.createBoard(in: note.notebook)
             }
             Button("重新命名") {
                 onPrompt(.renameNote(note))
@@ -593,9 +618,9 @@ private struct NoteRowView: View {
     }
 }
 
-private struct FolderPickerSheet: View {
+private struct NotebookPickerSheet: View {
     let note: NoteSummary
-    let root: FolderNode?
+    let notebooks: [NotebookInfo]
     let onMove: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -604,12 +629,11 @@ private struct FolderPickerSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("移至筆記本")
                 .font(.headline)
-            List(root.map { folders(in: $0) } ?? [], id: \.path) { folder in
-                Button(folder.path.isEmpty ? "未分類" : folder.path) {
-                    onMove(folder.path)
-                    dismiss()
+            List {
+                destination("未分類", id: "")
+                ForEach(notebooks, id: \.id) { notebook in
+                    destination(notebook.title, id: notebook.id)
                 }
-                .disabled(folder.path == note.folder)
             }
 
             HStack {
@@ -624,8 +648,12 @@ private struct FolderPickerSheet: View {
         .frame(width: 340, height: 280)
     }
 
-    private func folders(in folder: FolderNode) -> [FolderNode] {
-        [folder] + folder.folders.flatMap { folders(in: $0) }
+    private func destination(_ title: String, id: String) -> some View {
+        Button(title) {
+            onMove(id)
+            dismiss()
+        }
+        .disabled(id == note.notebook)
     }
 }
 
@@ -646,7 +674,7 @@ private struct SidebarTextPromptSheet: View {
     }
 
     private var canSubmit: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !fields.requiresNonempty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -658,7 +686,7 @@ private struct SidebarTextPromptSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($isFocused)
                 .onSubmit {
-                    submitIfValid()
+                    submit()
                 }
 
             HStack {
@@ -669,7 +697,7 @@ private struct SidebarTextPromptSheet: View {
                 .keyboardShortcut(.cancelAction)
 
                 Button(fields.confirm) {
-                    submitIfValid()
+                    submit()
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
@@ -683,10 +711,9 @@ private struct SidebarTextPromptSheet: View {
         }
     }
 
-    private func submitIfValid() {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        onSubmit(trimmed)
+    private func submit() {
+        guard canSubmit else { return }
         dismiss()
+        onSubmit(text)
     }
 }
