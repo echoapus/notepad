@@ -13,11 +13,11 @@ struct ConflictPopover: View {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
-                Text("同步衝突")
+                Text("Sync Conflicts")
                     .font(.headline)
                 Spacer()
                 if !conflicts.isEmpty {
-                    Text("\(conflicts.count) 個衝突")
+                    Text("\(conflicts.count) \(conflicts.count == 1 ? "conflict" : "conflicts")")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -26,7 +26,7 @@ struct ConflictPopover: View {
             Divider()
 
             if conflicts.isEmpty {
-                Text("目前沒有同步衝突。")
+                Text("No sync conflicts.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -42,7 +42,7 @@ struct ConflictPopover: View {
 
             Divider()
 
-            Text("請將需要的內容複製到原筆記，確認無誤後再刪除衝突副本。刪除副本後此提示會自動消失。")
+            Text("Copy any changes you want to keep to the original note, then delete the conflict copy to clear the warning.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -73,11 +73,11 @@ private struct ConflictRow: View {
     let openNote: (String) -> Void
 
     private var copyTitle: String {
-        conflict.copy.title.isEmpty ? "未命名筆記" : conflict.copy.title
+        conflict.copy.title.isEmpty ? "Untitled Note" : conflict.copy.title
     }
 
     private func displayTitle(for summary: NoteSummary) -> String {
-        summary.title.isEmpty ? "未命名筆記" : summary.title
+        summary.title.isEmpty ? "Untitled Note" : summary.title
     }
 
     var body: some View {
@@ -101,7 +101,7 @@ private struct ConflictRow: View {
 
                 Spacer(minLength: 8)
 
-                Button("開啟") {
+                Button("Open") {
                     openNote(conflict.copy.id)
                 }
                 .controlSize(.small)
@@ -110,7 +110,7 @@ private struct ConflictRow: View {
             HStack(alignment: .center, spacing: 8) {
                 if let original = conflict.original {
                     let originalTitle = displayTitle(for: original)
-                    Text("原筆記：\(originalTitle)")
+                    Text("Original: \(originalTitle)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -119,12 +119,12 @@ private struct ConflictRow: View {
 
                     Spacer(minLength: 8)
 
-                    Button("開啟") {
+                    Button("Open") {
                         openNote(original.id)
                     }
                     .controlSize(.small)
                 } else {
-                    Text("原筆記：找不到對應的原筆記")
+                    Text("Original note not found")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

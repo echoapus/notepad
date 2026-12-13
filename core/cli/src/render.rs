@@ -18,7 +18,7 @@ pub const USAGE: &str = "\
   themes [--resources <dir>]";
 
 const RENDER_USAGE: &str =
-    "用法：notepad render <file.md> [-o out.html] [--theme <name>] [--dark] [--resources <dir>]";
+    "usage: notepad render <file.md> [-o out.html] [--theme <name>] [--dark] [--resources <dir>]";
 
 const STANDALONE_CSP_COMMENT: &str = "<!-- Standalone CLI export for local viewing: CSP meta removed so inlined style.css and mermaid.min.js can run directly in a browser. -->";
 
@@ -90,7 +90,7 @@ fn parse_render_args(args: &[String]) -> Result<RenderArgs, CliError> {
             }
             if arg == "-o" || arg == "--output" {
                 let Some(val) = args.get(i + 1) else {
-                    return Err(CliError::Usage(format!("{arg} 需要指定輸出檔案路徑")));
+                    return Err(CliError::Usage(format!("{arg} requires an output file path")));
                 };
                 output = Some(PathBuf::from(val));
                 i += 2;
@@ -98,7 +98,9 @@ fn parse_render_args(args: &[String]) -> Result<RenderArgs, CliError> {
             }
             if let Some(val) = arg.strip_prefix("--output=") {
                 if val.is_empty() {
-                    return Err(CliError::Usage("--output 需要指定輸出檔案路徑".to_string()));
+                    return Err(CliError::Usage(
+                        "--output requires an output file path".to_string(),
+                    ));
                 }
                 output = Some(PathBuf::from(val));
                 i += 1;
@@ -106,7 +108,7 @@ fn parse_render_args(args: &[String]) -> Result<RenderArgs, CliError> {
             }
             if arg == "--theme" {
                 let Some(val) = args.get(i + 1) else {
-                    return Err(CliError::Usage("--theme 需要指定主題名稱".to_string()));
+                    return Err(CliError::Usage("--theme requires a theme name".to_string()));
                 };
                 theme = val.clone();
                 i += 2;
@@ -114,7 +116,7 @@ fn parse_render_args(args: &[String]) -> Result<RenderArgs, CliError> {
             }
             if let Some(val) = arg.strip_prefix("--theme=") {
                 if val.is_empty() {
-                    return Err(CliError::Usage("--theme 需要指定主題名稱".to_string()));
+                    return Err(CliError::Usage("--theme requires a theme name".to_string()));
                 }
                 theme = val.to_string();
                 i += 1;
@@ -128,7 +130,7 @@ fn parse_render_args(args: &[String]) -> Result<RenderArgs, CliError> {
             if arg == "--resources" {
                 let Some(val) = args.get(i + 1) else {
                     return Err(CliError::Usage(
-                        "--resources 需要指定資料夾路徑".to_string(),
+                        "--resources requires a directory path".to_string(),
                     ));
                 };
                 resources = Some(PathBuf::from(val));
@@ -138,7 +140,7 @@ fn parse_render_args(args: &[String]) -> Result<RenderArgs, CliError> {
             if let Some(val) = arg.strip_prefix("--resources=") {
                 if val.is_empty() {
                     return Err(CliError::Usage(
-                        "--resources 需要指定資料夾路徑".to_string(),
+                        "--resources requires a directory path".to_string(),
                     ));
                 }
                 resources = Some(PathBuf::from(val));
@@ -146,12 +148,12 @@ fn parse_render_args(args: &[String]) -> Result<RenderArgs, CliError> {
                 continue;
             }
             if arg.starts_with('-') {
-                return Err(CliError::Usage(format!("未知選項：{arg}")));
+                return Err(CliError::Usage(format!("unknown option: {arg}")));
             }
         }
 
         if input.is_some() {
-            return Err(CliError::Usage(format!("多餘的參數：{arg}")));
+            return Err(CliError::Usage(format!("unexpected argument: {arg}")));
         }
         input = Some(PathBuf::from(arg));
         i += 1;
@@ -181,7 +183,7 @@ fn local_asset_base(input: &Path) -> Result<String, CliError> {
         .unwrap_or(parent);
     let path = root
         .to_str()
-        .ok_or_else(|| CliError::Runtime("圖片路徑不是 UTF-8".into()))?;
+        .ok_or_else(|| CliError::Runtime("image path is not valid UTF-8".into()))?;
     let mut url = if path.starts_with("//") {
         "file:".to_owned()
     } else if path.starts_with('/') {
@@ -210,7 +212,7 @@ fn cmd_render(args: &[String]) -> Result<(), CliError> {
         None => match find_resources_dir() {
             Some(dir) => dir,
             None => {
-                let msg = "找不到 resources/ 資料夾（請使用 --resources <dir> 指定）";
+                let msg = "could not find resources/ directory (specify it with --resources <dir>)";
                 return Err(CliError::Runtime(msg.to_string()));
             }
         },
@@ -245,8 +247,9 @@ fn cmd_render(args: &[String]) -> Result<(), CliError> {
     let out_path = parsed
         .output
         .unwrap_or_else(|| parsed.input.with_extension("html"));
-    fs::write(&out_path, html)
-        .map_err(|e| CliError::Runtime(format!("無法寫入檔案 {}：{e}", out_path.display())))?;
+    fs::write(&out_path, html).map_err(|e| {
+        CliError::Runtime(format!("failed to write file {}: {e}", out_path.display()))
+    })?;
 
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -276,7 +279,7 @@ fn parse_highlight_args(args: &[String]) -> Result<HighlightArgs, CliError> {
             }
             if arg == "--theme" {
                 let Some(val) = args.get(i + 1) else {
-                    return Err(CliError::Usage("--theme 需要指定主題名稱".to_string()));
+                    return Err(CliError::Usage("--theme requires a theme name".to_string()));
                 };
                 theme = val.clone();
                 i += 2;
@@ -284,7 +287,7 @@ fn parse_highlight_args(args: &[String]) -> Result<HighlightArgs, CliError> {
             }
             if let Some(val) = arg.strip_prefix("--theme=") {
                 if val.is_empty() {
-                    return Err(CliError::Usage("--theme 需要指定主題名稱".to_string()));
+                    return Err(CliError::Usage("--theme requires a theme name".to_string()));
                 }
                 theme = val.to_string();
                 i += 1;
@@ -296,19 +299,19 @@ fn parse_highlight_args(args: &[String]) -> Result<HighlightArgs, CliError> {
                 continue;
             }
             if arg.starts_with('-') {
-                return Err(CliError::Usage(format!("未知選項：{arg}")));
+                return Err(CliError::Usage(format!("unknown option: {arg}")));
             }
         }
 
         if path.is_some() {
-            return Err(CliError::Usage(format!("多餘的參數：{arg}")));
+            return Err(CliError::Usage(format!("unexpected argument: {arg}")));
         }
         path = Some(PathBuf::from(arg));
         i += 1;
     }
 
     let Some(path) = path else {
-        let msg = "用法：notepad highlight <file.md> [--theme <name>] [--dark]";
+        let msg = "usage: notepad highlight <file.md> [--theme <name>] [--dark]";
         return Err(CliError::Usage(msg.to_string()));
     };
 
@@ -392,12 +395,12 @@ fn cmd_stats(args: &[String]) -> Result<(), CliError> {
     let (path, range) = match args {
         [file] => (Path::new(file), None),
         [file, start_str, end_str] => {
-            let start = parse_usize(start_str, "起始 UTF-16 位置")?;
-            let end = parse_usize(end_str, "結束 UTF-16 位置")?;
+            let start = parse_usize(start_str, "start UTF-16 offset")?;
+            let end = parse_usize(end_str, "end UTF-16 offset")?;
             (Path::new(file), Some((start, end)))
         }
         _ => {
-            let msg = "用法：notepad stats <file.md> [start end]";
+            let msg = "usage: notepad stats <file.md> [start end]";
             return Err(CliError::Usage(msg.to_string()));
         }
     };
@@ -420,13 +423,13 @@ fn cmd_stats(args: &[String]) -> Result<(), CliError> {
 
 fn cmd_format(args: &[String]) -> Result<(), CliError> {
     if args.len() < 4 || args.len() > 5 {
-        let msg = "用法：notepad format <file.md> <start> <end> <command> [arg]";
+        let msg = "usage: notepad format <file.md> <start> <end> <command> [arg]";
         return Err(CliError::Usage(msg.to_string()));
     }
 
     let path = Path::new(&args[0]);
-    let start = parse_u32(&args[1], "起始 UTF-16 位置")?;
-    let end = parse_u32(&args[2], "結束 UTF-16 位置")?;
+    let start = parse_u32(&args[1], "start UTF-16 offset")?;
+    let end = parse_u32(&args[2], "end UTF-16 offset")?;
     let cmd_name = args[3].as_str();
     let cmd_arg = args.get(4).map(String::as_str);
 
@@ -443,7 +446,7 @@ fn cmd_format(args: &[String]) -> Result<(), CliError> {
 fn parse_format_command(name: &str, arg: Option<&str>) -> Result<FormatCommand, CliError> {
     let no_arg = |cmd: FormatCommand| -> Result<FormatCommand, CliError> {
         if let Some(extra) = arg {
-            let msg = format!("格式指令 '{name}' 不接受額外參數：{extra}");
+            let msg = format!("format command '{name}' does not accept extra arguments: {extra}");
             return Err(CliError::Usage(msg));
         }
         Ok(cmd)
@@ -466,7 +469,7 @@ fn parse_format_command(name: &str, arg: Option<&str>) -> Result<FormatCommand, 
         "mermaid" => no_arg(FormatCommand::Mermaid),
         "table" => {
             let Some(spec) = arg else {
-                let msg = "table 指令需要指定大小，例如：table 2x3";
+                let msg = "table command requires dimensions, e.g. table 2x3";
                 return Err(CliError::Usage(msg.to_string()));
             };
             let (rows, cols) = parse_table_size(spec)?;
@@ -477,7 +480,7 @@ fn parse_format_command(name: &str, arg: Option<&str>) -> Result<FormatCommand, 
         }),
         _ => {
             let msg = format!(
-                "未知格式指令 '{name}'（支援：bold, italic, strike, code, h0..h3, bullet, number, task, quote, link, table RxC, codeblock [LANG], mermaid）"
+                "unknown format command '{name}' (supported: bold, italic, strike, code, h0..h3, bullet, number, task, quote, link, table RxC, codeblock [LANG], mermaid)"
             );
             Err(CliError::Usage(msg))
         }
@@ -486,13 +489,13 @@ fn parse_format_command(name: &str, arg: Option<&str>) -> Result<FormatCommand, 
 
 fn parse_table_size(spec: &str) -> Result<(usize, usize), CliError> {
     let Some((r_str, c_str)) = spec.split_once(['x', 'X']) else {
-        let msg = format!("無效的表格大小 '{spec}'（格式應為 RxC，例如 2x3）");
+        let msg = format!("invalid table size '{spec}' (expected RxC, e.g. 2x3)");
         return Err(CliError::Usage(msg));
     };
-    let rows = parse_usize(r_str, "表格列數")?;
-    let cols = parse_usize(c_str, "表格欄數")?;
+    let rows = parse_usize(r_str, "table row count")?;
+    let cols = parse_usize(c_str, "table column count")?;
     if rows == 0 || cols == 0 {
-        let msg = format!("表格列數與欄數必須大於 0：'{spec}'");
+        let msg = format!("table row and column counts must be greater than 0: '{spec}'");
         return Err(CliError::Usage(msg));
     }
     Ok((rows, cols))
@@ -517,7 +520,7 @@ fn cmd_themes(args: &[String]) -> Result<(), CliError> {
         if arg == "--resources" {
             let Some(val) = args.get(i + 1) else {
                 return Err(CliError::Usage(
-                    "--resources 需要指定資料夾路徑".to_string(),
+                    "--resources requires a directory path".to_string(),
                 ));
             };
             resources = Some(PathBuf::from(val));
@@ -525,13 +528,14 @@ fn cmd_themes(args: &[String]) -> Result<(), CliError> {
         } else if let Some(val) = arg.strip_prefix("--resources=") {
             if val.is_empty() {
                 return Err(CliError::Usage(
-                    "--resources 需要指定資料夾路徑".to_string(),
+                    "--resources requires a directory path".to_string(),
                 ));
             }
             resources = Some(PathBuf::from(val));
             i += 1;
         } else {
-            let msg = format!("用法：notepad themes [--resources <dir>]（多餘參數：{arg}）");
+            let msg =
+                format!("usage: notepad themes [--resources <dir>] (unexpected argument: {arg})");
             return Err(CliError::Usage(msg));
         }
     }
@@ -552,21 +556,21 @@ fn cmd_themes(args: &[String]) -> Result<(), CliError> {
 
 fn parse_usize(val: &str, label: &str) -> Result<usize, CliError> {
     val.parse()
-        .map_err(|_| CliError::Usage(format!("無效的{label}：'{val}'")))
+        .map_err(|_| CliError::Usage(format!("invalid {label}: '{val}'")))
 }
 
 fn parse_u32(val: &str, label: &str) -> Result<u32, CliError> {
     val.parse()
-        .map_err(|_| CliError::Usage(format!("無效的{label}：'{val}'")))
+        .map_err(|_| CliError::Usage(format!("invalid {label}: '{val}'")))
 }
 
 fn write_err(err: io::Error) -> CliError {
-    CliError::Runtime(format!("寫入標準輸出失敗：{err}"))
+    CliError::Runtime(format!("failed to write to stdout: {err}"))
 }
 
 fn read_text_file(path: &Path) -> Result<String, CliError> {
     fs::read_to_string(path)
-        .map_err(|e| CliError::Runtime(format!("無法讀取檔案 {}：{e}", path.display())))
+        .map_err(|e| CliError::Runtime(format!("failed to read file {}: {e}", path.display())))
 }
 
 fn is_valid_resources_dir(dir: &Path) -> bool {
@@ -603,7 +607,10 @@ fn load_theme_registry(resources_dir: Option<&Path>) -> Result<Option<ThemeRegis
         return Ok(None);
     }
     let registry = notepad_theme::load_from_dir(&themes_dir).map_err(|e| {
-        CliError::Runtime(format!("無法載入主題資料夾 {}：{e}", themes_dir.display()))
+        CliError::Runtime(format!(
+            "failed to load themes directory {}: {e}",
+            themes_dir.display()
+        ))
     })?;
     if registry.list().is_empty() {
         Ok(None)
@@ -623,7 +630,7 @@ fn resolve_theme(
     if let Some(theme) = notepad_theme::get(name, appearance) {
         return Ok(theme.clone());
     }
-    let msg = format!("找不到主題 '{name}'（請使用 `notepad themes` 查看可用主題）");
+    let msg = format!("theme '{name}' not found (run `notepad themes` to list available themes)");
     Err(CliError::Runtime(msg))
 }
 
@@ -647,11 +654,11 @@ fn assemble_standalone_html(
 fn set_html_data_theme(html: &str, appearance: &str) -> Result<String, CliError> {
     let Some(tag_start) = find_ascii_case_insensitive(html, "<html") else {
         return Err(CliError::Runtime(
-            "preview.html 缺少 <html> 標籤".to_string(),
+            "preview.html is missing an <html> tag".to_string(),
         ));
     };
     let Some(rel_end) = html[tag_start..].find('>') else {
-        let msg = "preview.html 的 <html> 標籤未正確關閉";
+        let msg = "preview.html has an unclosed <html> tag";
         return Err(CliError::Runtime(msg.to_string()));
     };
     let tag_end = tag_start + rel_end + 1;
@@ -661,7 +668,7 @@ fn set_html_data_theme(html: &str, appearance: &str) -> Result<String, CliError>
     let updated_tag = if let Some(attr_pos) = attr_pos {
         let val_start = attr_pos + "data-theme=\"".len();
         let Some(rel_quote) = open_tag[val_start..].find('"') else {
-            let msg = "preview.html 的 data-theme 屬性格式不正確";
+            let msg = "preview.html has a malformed data-theme attribute";
             return Err(CliError::Runtime(msg.to_string()));
         };
         let val_end = val_start + rel_quote;
@@ -725,7 +732,7 @@ fn inline_stylesheet(html: &str, css: &str) -> Result<String, CliError> {
         }
         search_from = tag_end;
     }
-    let msg = "preview.html 缺少 style.css 樣式表連結標籤";
+    let msg = "preview.html is missing the style.css stylesheet link tag";
     Err(CliError::Runtime(msg.to_string()))
 }
 
@@ -733,7 +740,7 @@ fn inline_stylesheet(html: &str, css: &str) -> Result<String, CliError> {
 /// inline script finds `window.mermaid` and skips the dynamic load.
 fn inline_mermaid_script(html: &str, js: &str) -> Result<String, CliError> {
     let Some(position) = find_ascii_case_insensitive(html, "<script") else {
-        let msg = "preview.html 缺少內嵌腳本";
+        let msg = "preview.html is missing an inline script";
         return Err(CliError::Runtime(msg.to_string()));
     };
     let safe_js = escape_closing_tag(js, "script");
@@ -746,7 +753,7 @@ fn inline_mermaid_script(html: &str, js: &str) -> Result<String, CliError> {
 
 fn replace_once(html: &str, placeholder: &str, replacement: &str) -> Result<String, CliError> {
     let Some(pos) = html.find(placeholder) else {
-        let msg = format!("preview.html 缺少佔位符 {placeholder}");
+        let msg = format!("preview.html is missing placeholder {placeholder}");
         return Err(CliError::Runtime(msg));
     };
     let mut out = String::with_capacity(html.len() - placeholder.len() + replacement.len());

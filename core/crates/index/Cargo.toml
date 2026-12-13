@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 notepad-kanban = { path = "../kanban" }
+notepad-todo = { path = "../todo" }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 thiserror.workspace = true
 notepad-vault = { path = "../vault" }

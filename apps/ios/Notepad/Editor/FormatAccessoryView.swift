@@ -17,24 +17,24 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
     private static let barHeight: CGFloat = 44
 
     private static let items: [FormatItem] = [
-        FormatItem(label: .symbol("bold"), accessibilityLabel: "粗體", command: .bold),
-        FormatItem(label: .symbol("italic"), accessibilityLabel: "斜體", command: .italic),
-        FormatItem(label: .symbol("strikethrough"), accessibilityLabel: "刪除線", command: .strikethrough),
+        FormatItem(label: .symbol("bold"), accessibilityLabel: "Bold", command: .bold),
+        FormatItem(label: .symbol("italic"), accessibilityLabel: "Italic", command: .italic),
+        FormatItem(label: .symbol("strikethrough"), accessibilityLabel: "Strikethrough", command: .strikethrough),
         FormatItem(
             label: .symbol("chevron.left.forwardslash.chevron.right"),
-            accessibilityLabel: "行內程式碼",
+            accessibilityLabel: "Inline Code",
             command: .inlineCode
         ),
-        FormatItem(label: .text("H1"), accessibilityLabel: "標題 1", command: .heading(level: 1)),
-        FormatItem(label: .text("H2"), accessibilityLabel: "標題 2", command: .heading(level: 2)),
-        FormatItem(label: .text("H3"), accessibilityLabel: "標題 3", command: .heading(level: 3)),
-        FormatItem(label: .symbol("list.bullet"), accessibilityLabel: "項目清單", command: .bulletList),
-        FormatItem(label: .symbol("list.number"), accessibilityLabel: "編號清單", command: .numberedList),
-        FormatItem(label: .symbol("checklist"), accessibilityLabel: "待辦清單", command: .taskList),
-        FormatItem(label: .symbol("text.quote"), accessibilityLabel: "引用", command: .quote),
-        FormatItem(label: .symbol("link"), accessibilityLabel: "插入連結", command: .link),
-        FormatItem(label: .symbol("curlybraces"), accessibilityLabel: "插入程式碼區塊", command: .codeBlock(language: "")),
-        FormatItem(label: .symbol("tablecells"), accessibilityLabel: "插入表格", command: .table(rows: 3, cols: 3)),
+        FormatItem(label: .text("H1"), accessibilityLabel: "Heading 1", command: .heading(level: 1)),
+        FormatItem(label: .text("H2"), accessibilityLabel: "Heading 2", command: .heading(level: 2)),
+        FormatItem(label: .text("H3"), accessibilityLabel: "Heading 3", command: .heading(level: 3)),
+        FormatItem(label: .symbol("list.bullet"), accessibilityLabel: "Bulleted List", command: .bulletList),
+        FormatItem(label: .symbol("list.number"), accessibilityLabel: "Numbered List", command: .numberedList),
+        FormatItem(label: .symbol("checklist"), accessibilityLabel: "Todo List", command: .taskList),
+        FormatItem(label: .symbol("text.quote"), accessibilityLabel: "Block Quote", command: .quote),
+        FormatItem(label: .symbol("link"), accessibilityLabel: "Insert Link", command: .link),
+        FormatItem(label: .symbol("curlybraces"), accessibilityLabel: "Insert Code Block", command: .codeBlock(language: "")),
+        FormatItem(label: .symbol("tablecells"), accessibilityLabel: "Insert Table", command: .table(rows: 3, cols: 3)),
     ]
 
     var onFormat: (FormatCommand) -> Void
@@ -166,7 +166,7 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
             UIDevice.current.playInputClick()
             self?.onDismissKeyboard()
         })
-        button.accessibilityLabel = "收起鍵盤"
+        button.accessibilityLabel = "Hide Keyboard"
         button.translatesAutoresizingMaskIntoConstraints = false
         return button
     }

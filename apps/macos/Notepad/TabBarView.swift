@@ -49,8 +49,8 @@ struct TabBarView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color.secondary)
-            .help("新增筆記 (⌘N)")
-            .accessibilityLabel("新增筆記")
+            .help("New Note (⌘N)")
+            .accessibilityLabel("New Note")
 
             Button {
                 appState.createBoard()
@@ -62,8 +62,8 @@ struct TabBarView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color.secondary)
-            .help("新增看板 (⌘⇧N)")
-            .accessibilityLabel("新增看板")
+            .help("New Kanban Board (⌘⇧N)")
+            .accessibilityLabel("New Kanban Board")
         }
         .frame(height: 34)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -95,20 +95,16 @@ private struct TabItemView: View {
     @State private var isDropTargeted: Bool = false
 
     private var displayTitle: String {
-        tab.title.isEmpty ? "未命名筆記" : tab.title
+        tab.title.isEmpty ? "Untitled Note" : tab.title
     }
 
     var body: some View {
         HStack(spacing: 6) {
             // 不用 Button：macOS 的 Button 會吃掉滑鼠拖曳，分頁拖不起來
             HStack(spacing: 6) {
-                if tab.mode == .preview {
-                    Image(systemName: "eye")
-                        .font(.caption2)
-                        .accessibilityHidden(true)
-                        .foregroundStyle(Color.secondary)
-                } else if tab.mode == .board {
-                    Image(systemName: "rectangle.split.3x1")
+                if let icon = tab.mode.shortcutIcon ?? (tab.mode == .preview ? "eye" : nil)
+                    ?? (tab.mode == .board ? "rectangle.split.3x1" : nil) {
+                    Image(systemName: icon)
                         .font(.caption2)
                         .accessibilityHidden(true)
                         .foregroundStyle(Color.secondary)
@@ -150,8 +146,8 @@ private struct TabItemView: View {
             }
             .buttonStyle(.plain)
             .opacity(isSelected || isHovered ? 1 : 0.45)
-            .help("關閉分頁 (⌘W)")
-            .accessibilityLabel("關閉「\(displayTitle)」分頁")
+            .help("Close Tab (⌘W)")
+            .accessibilityLabel("Close “\(displayTitle)” Tab")
         }
         .padding(.trailing, 8)
         .frame(minWidth: 96, maxWidth: 200, minHeight: 34, maxHeight: 34)

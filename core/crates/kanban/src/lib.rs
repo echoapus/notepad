@@ -7,19 +7,19 @@ use pulldown_cmark::{CodeBlockKind, Event, LinkType, Parser, Tag};
 #[cfg(test)]
 mod tests;
 
-pub const TEMPLATE: &str = "---\nkanban: true\n---\n## 待辦\n\n## 進行中\n\n## 完成\n";
+pub const TEMPLATE: &str = "---\nkanban: true\n---\n## To Do\n\n## In Progress\n\n## Done\n";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("這篇筆記不是看板")]
+    #[error("This note is not a kanban board.")]
     NotBoard,
-    #[error("看板的欄或卡片索引超出範圍")]
+    #[error("Column or card index is out of range.")]
     OutOfRange,
-    #[error("欄標題與卡片文字不能含換行")]
+    #[error("Column titles and card text cannot contain line breaks.")]
     Multiline,
-    #[error("欄標題不可空白")]
+    #[error("Column title cannot be empty.")]
     EmptyTitle,
-    #[error("請先關閉程式碼區塊，再新增或移動欄或卡片")]
+    #[error("Close the open code block before adding or moving columns or cards.")]
     OpenFence,
 }
 

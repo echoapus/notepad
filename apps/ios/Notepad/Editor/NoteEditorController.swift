@@ -850,10 +850,10 @@ final class NoteEditorController: ObservableObject {
     func preserveUnsavedDraft() {
         guard isLoaded, editVersion != lastSavedVersion, let core else { return }
         let draft = text
-        let title = summary?.title ?? "筆記"
+        let title = summary?.title ?? "Note"
         let notebook = summary?.notebook ?? ""
         do {
-            let copyTitle = "\(title)（未儲存的編輯）"
+            let copyTitle = "\(title) (Unsaved Edits)"
             let copy: NoteSummary
             do {
                 copy = try core.createNote(title: copyTitle, notebook: notebook)
@@ -877,7 +877,7 @@ final class NoteEditorController: ObservableObject {
         guard case .Io(let message) = error as? CoreError else {
             return false
         }
-        return message.contains("已在其他位置修改")
+        return message.hasPrefix("This note was modified elsewhere.") || message.contains("已在其他位置修改")
     }
 
     // MARK: - Highlighting & Word Stats
@@ -1148,13 +1148,13 @@ final class NoteEditorController: ObservableObject {
         if let coreError = error as? CoreError {
             switch coreError {
             case .NotFound(let message):
-                return "找不到筆記：\(message)"
+                return "Note not found: \(message)"
             case .InvalidInput(let message):
-                return "無法讀取筆記：\(message)"
+                return "Couldn’t read the note: \(message)"
             case .Io(let message):
-                return "檔案讀取錯誤：\(message)"
+                return "Couldn’t read the file: \(message)"
             case .Unsupported(let message):
-                return "目前平台不支援：\(message)"
+                return "Unsupported on this platform: \(message)"
             case .Sync(let message), .Auth(let message):
                 return message
             case .MassDeletion(let message, _, _, _, _, _):

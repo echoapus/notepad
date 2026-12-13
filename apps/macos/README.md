@@ -1,134 +1,147 @@
 # Notepad (macOS)
 
-macOS 原生 Markdown 筆記 App（SwiftUI + Rust 核心 via UniFFI），支援 Apple Silicon（`arm64`），需求系統為 macOS 14.0 以上。
+Notepad is a native Markdown note-taking app for Apple Silicon (`arm64`) and macOS 14 or later. It uses SwiftUI and a Rust core connected through UniFFI.
 
-## 下載與安裝 CI 建置
+## Download and install a CI build
 
-1. 登入有權限存取私人儲存庫 `echoapus/notepad` 的 GitHub 帳號。前往 [Actions → Build](https://github.com/echoapus/notepad/actions/workflows/build.yml)，開啟成功的執行紀錄，在 **Artifacts** 下載 `Notepad-macOS.zip`。產物保留 14 天，如需新建置，可選 **Run workflow** 或執行 `gh workflow run build.yml`。
-2. 將 ZIP 解壓縮一次，把 `Notepad.app` 移到「應用程式」（`/Applications`）。這是 Apple Silicon 專用的 Release 建置，採 ad-hoc 簽章，尚未經 Apple 公證。
-3. 在終端機清除該 App 的隔離屬性，再用 Finder 開啟。首次使用時選擇存放筆記的資料夾。
+1. Sign in to a GitHub account with access to the private `echoapus/notepad` repository. Open a successful [Actions → Build](https://github.com/echoapus/notepad/actions/workflows/build.yml) run and download `Notepad-macOS.zip` under **Artifacts**. Artifacts are kept for 14 days. To generate a fresh build, choose **Run workflow** or run `gh workflow run build.yml`.
+2. Unzip the download once and move `Notepad.app` to Applications (`/Applications`). The Apple Silicon release build uses ad hoc signing and has yet to be notarized by Apple.
+3. Clear the app’s quarantine attribute in Terminal, then open it from Finder. Choose a folder for your notes on first launch.
 
    ```sh
    xattr -dr com.apple.quarantine /Applications/Notepad.app
    ```
 
-CI 工作與命令列下載的相容性見 [架構文件第 11 章](../../docs/ARCHITECTURE.md#11-開發與發佈)。
+See the architecture guide for CI and command-line download compatibility. [Architecture guide, section 11](../../docs/ARCHITECTURE.md#11-開發與發佈)
 
-## 先決條件
+## Prerequisites
 
-1. **Xcode 15.3 以上**，含 Command Line Tools（請先確認 `xcode-select -p` 指向 Xcode.app）。專案使用 Swift 5 語言模式（`SWIFT_VERSION: "5.0"`）。
-2. **Rust (`rustup`)**：請從 [rustup.rs](https://rustup.rs) 安裝。`build-core.sh` 會自動補裝 `aarch64-apple-darwin` 目標。
-3. **XcodeGen**：
-   ```bash
-   brew install xcodegen
-   ```
+1. **Xcode 15.3 or later**, including Command Line Tools. Check that `xcode-select -p` points inside `Xcode.app`. The project uses Swift 5 language mode (`SWIFT_VERSION: "5.0"`).
+2. **Rust via rustup**. Install it from [rustup.rs](https://rustup.rs). The build script installs the `aarch64-apple-darwin` target if needed.
+3. **XcodeGen**. Install it with `brew install xcodegen`.
 
-## 建置步驟
+## Build
 
-所有指令請在 `apps/macos/` 目錄下執行：
+From the repository root, run the following commands.
 
 ```bash
 cd apps/macos
 
-# 1. 編譯 Apple Silicon Rust 核心、產生 Swift 綁定與 NotepadFFI.xcframework
+# Build the Apple Silicon Rust core, Swift bindings, and NotepadFFI.xcframework.
 ./scripts/build-core.sh
 
-# 2. 由 project.yml 產生 Notepad.xcodeproj
+# Generate Notepad.xcodeproj from project.yml.
 xcodegen generate
 
-# 3. 以 Xcode 開啟並建置執行（⌘R）
+# Open in Xcode, then press ⌘R to build and run.
 open Notepad.xcodeproj
 ```
 
 > [!NOTE]
-> - 本 App 目前設定為**不啟用 App Sandbox**（`ENABLE_APP_SANDBOX = NO`）並採 ad-hoc 簽章（`CODE_SIGN_IDENTITY = "-"`），不需 Apple Developer 帳號即可本機執行。
-> - 每當修改 `core/` 的 Rust 程式碼或 FFI 介面後，請重新執行 `./scripts/build-core.sh`；若新增或移除 Swift 檔案，請重新執行 `xcodegen generate`。
-> - `Notepad.app`、`build/`、`Notepad/Generated/`、`Frameworks/NotepadFFI.xcframework`、`Notepad/Info.plist` 與 `Notepad.xcodeproj` 皆為建置產物，已由 `.gitignore` 排除。
+> - Local builds use ad hoc signing (`CODE_SIGN_IDENTITY = "-"`) with App Sandbox disabled (`ENABLE_APP_SANDBOX = NO`). You can run them without an Apple Developer account.
+> - Run `./scripts/build-core.sh` after changing the Rust core or FFI interface. Run `xcodegen generate` after adding or removing Swift files.
+> - `Notepad.app`, `build/`, `Notepad/Generated/`, `Frameworks/NotepadFFI.xcframework`, `Notepad/Info.plist`, and `Notepad.xcodeproj` are generated and ignored by Git.
 
-## 功能清單（M7）
+## Features
 
-- **Vault 與筆記本**：首次選擇／更換 Vault 資料夾、單層筆記本展開／收合、依標題、建立時間或修改時間排序、標題過濾、新增與重新命名筆記及筆記本、拖曳移動筆記或合併筆記本、刪除筆記本時將筆記移到垃圾桶、Finder 顯示、檔案系統變更自動刷新、收合左欄（`⌘\`）。
-- **分頁管理**：多筆記分頁、點選切換與關閉（`⌘W`）、重開剛關掉的分頁（`⌘⇧T`）、拖曳調整順序、保留各分頁的編輯／預覽模式與捲動位置、重啟 App 後自動恢復分頁。
-- **Markdown 編輯與語法上色**：TextKit 2 純文字 `NSTextView`、非同步防抖語法上色（UTF-16 對應，支援中文／emoji 與 IME 組字）、可調整字型／字級（`⌘+`／`⌘-`）與置中行寬限制、自動儲存（保留 `⌘Z` 復原堆疊）。
-- **格式工具列與快捷鍵**：粗體（`⌘B`）、斜體（`⌘I`）、刪除線（`⌘⇧X`）、行內程式碼（`⌘⇧E`）、標題 H1–H3／內文（`⌘1`–`⌘3`／`⌘⌥0`）、項目／編號／待辦清單、引用、連結（`⌘K`）、圖片、表格、Code box（`⌘⇧C`）、Mermaid 範本、依游標位置即時顯示切換狀態。
-- **Code box 體驗**：圓角底色方框＋`syntect` 語言上色、右上角語言標籤點擊換語言（搜尋選單＋記住上次語言）、區塊內 `Tab`／`⇧Tab` 縮排、`Enter` 延續縮排、輸入 ` ``` ` 後按 `Enter` 自動補齊結尾圍欄。
-- **圖片匯入**：工具列選檔、剪貼簿貼上（含截圖點陣圖轉 PNG）、拖放圖片檔至游標位置 → 寫入 `assets/<筆記ULID>/<圖片ULID>.<ext>` 並插入相對路徑語法。
-- **預覽模式與列印**：按需建立／關閉 `WKWebView`、`vault://` 本機圖片載入、Mermaid 區塊渲染、外部連結由系統瀏覽器開啟、捲動位置保留、支援 `⌘P` 系統列印與存成 PDF。
-- **狀態列、垃圾桶與衝突提示**：底部狀態列顯示全文／選取字數、相對儲存時間、同步狀態（點一下手動同步）與衝突數量；點選衝突開啟 `ConflictPopover` 各自開啟衝突副本與原筆記；左欄衝突副本以 `⚠` 標示；垃圾桶檢視支援單筆救回與永久清空（超過 30 天啟動時自動清理）。
-- **設定頁（`⌘,`）**：同步帳號（不使用／WebDAV 含測試連線、鑰匙圈密碼與登出／本機資料夾）、外觀（配色主題、淺色／深色／跟隨系統、字型、字級、限制行寬）、編輯器（Tab 寬度、自動儲存延遲、預設程式碼語言）、Vault（目前位置、更換位置、清理未使用的圖片、清空垃圾桶）。
-- **同步引擎整合**：開啟 Vault 自動啟動同步排程、編輯儲存後 5 秒觸發、每 5 分鐘與切回前景檢查、下載／合併後自動刷新筆記本列表與未修改的開啟分頁、切換 Vault 或結束 App 時安全停止排程。
+- **Vault and notebooks.** Choose or change the notes folder, expand and collapse notebooks, sort by title or date, and filter by title. Create or rename notes and notebooks, drag notes between notebooks, and merge notebooks by dragging their headers. Deleting a notebook moves its notes to Trash. Reveal items in Finder, see filesystem changes automatically, and toggle the sidebar with `⌘\`.
+- **Sidebar shortcuts (M8).** **All Notes** and **Kanban** show flat lists ordered by modification date. **Todo** collects items from Markdown notes marked `todo: true`, including due dates written as `- [ ] text 📅 YYYY-MM-DD`. **Calendar** shows note activity and due todos and opens or creates daily notes marked `daily: YYYY-MM-DD`.
+- **English interface.** The app is named **Notepad**, uncategorized notes appear under **Unfiled**, and the default todo list is **Todo**. New Kanban boards default to **To Do**, **In Progress**, and **Done**. Migrating a legacy blank folder still uses the name `未命名` to preserve its notebook ID.
+- **Tabs.** Open multiple notes, click to switch, close with `⌘W`, reopen with `⌘⇧T`, and drag to reorder. Each tab retains its editing or preview mode and scroll position. Notepad restores tabs on relaunch.
+- **Markdown editing and highlighting.** The plain-text TextKit 2 editor highlights Markdown asynchronously with debouncing. It uses UTF-16 offsets and supports Chinese text, emoji, and IME composition. Adjust the font, text size (`⌘+` and `⌘-`), and centered line width. Autosave preserves the undo stack.
+- **Formatting toolbar and shortcuts.** Apply bold (`⌘B`), italic (`⌘I`), strikethrough (`⌘⇧X`), inline code (`⌘⇧E`), headings 1–3 (`⌘1`–`⌘3`), body text (`⌘⌥0`), bulleted, numbered, or todo lists, and block quotes. Insert links (`⌘K`), images, tables, code blocks (`⌘⇧C`), and Mermaid templates. The toolbar reflects formatting at the cursor.
+- **Code blocks.** Rounded code boxes use `syntect` highlighting. Use the language label to search for and change the language. Notepad remembers the last language used. Use `Tab` and `⇧Tab` to change indentation, and press `Enter` to continue it. Pressing `Enter` after an opening fence inserts the closing fence.
+- **Image import.** Choose a file in the toolbar, paste an image or screenshot, or drag an image file into the editor. Notepad converts pasted bitmaps to PNG, stores images under `assets/<noteULID>/<imageULID>.<ext>`, and inserts a relative Markdown link.
+- **Preview and printing.** Notepad creates and closes its `WKWebView` as needed, loads local images through `vault://`, renders Mermaid, retains scroll position, and opens external links in the default browser. Press `⌘P` to print or save a PDF.
+- **Status bar, Trash, and sync conflicts.** View total or selected word counts, the relative save time, sync status, and conflict counts. Click sync status to sync manually. Open **Sync Conflicts** to review the original and the conflict copy. The sidebar marks conflict copies with `⚠`. Restore individual notes or empty Trash permanently. Items older than 30 days are removed on launch.
+- **Settings (`⌘,`).** Choose a sync method (**Off**, **WebDAV**, or **Local Folder**). Test WebDAV connections, store passwords in Keychain, and sign out. Choose a theme, appearance, font, font size, and line width. Configure tab width, autosave delay, and default code block language. View or change the notes folder, remove unused images, or empty Trash.
+- **Sync scheduling.** Notepad starts the scheduler when it opens a vault, syncs 5 seconds after saving edits, checks every 5 minutes and on returning to the foreground, and refreshes notebooks and unmodified open tabs after a download or merge. It stops the scheduler safely when switching vaults or quitting.
 
-## 手動測試計畫（Mac 實機驗收）
+## Manual verification on a Mac
 
-若磁碟上的筆記在編輯期間改變，條件儲存會回報錯誤並保留編輯器文字；請先複製文字再手動合併。儲存失敗時，關閉分頁、切換 Vault 或結束 App 會取消，讓文字保留在編輯器中。背景儲存、衝突保護及結束前檢查已以隔離資料夾驗證；其他介面操作仍請依下列步驟驗收。
+M8 and the English interface have been implemented and cross-reviewed. They have yet to be built or tested. The checklist below is pending on a Mac.
 
-自動化檢查位於 `tests/SaveSmoke.swift`，涵蓋連續儲存、外部變更、結束保護與 code box 的 UTF-16 邊界。2026-12-13 的 CI 建置已通過，以下介面操作與 `2f2389d` 的修正仍待 Mac 實機驗收。
+If a note changes on disk while you edit, conditional saving reports an error and keeps the editor text. Copy your edits before merging manually. A save failure also cancels any attempt to close the tab, switch vaults, or quit so your text stays in the editor. On earlier code, isolated checks verified background saves, conflict protection, and quit behavior. The December 13, 2026 CI build was for an earlier revision. `tests/SaveSmoke.swift` covers successive saves, external changes, quit protection, and UTF-16 code box boundaries.
 
-建議準備兩個本機測試資料夾（例如 `~/Desktop/TestVaultA` 與 `~/Desktop/TestRemote`），逐項確認以下流程：
+Prepare two local folders such as `~/Desktop/TestVaultA` and `~/Desktop/TestRemote`.
 
-1. **開啟與切換 Vault**
-   - 首次啟動顯示歡迎畫面 → 點「選擇筆記資料夾」選取空資料夾 → 確認初始化並進入主畫面。
-   - 重啟 App → 確認自動恢復上次開啟的 Vault 與分頁。
-   - 在設定頁 → Vault →「更換位置…」切換到另一個資料夾 → 確認筆記本列表、分頁與同步狀態皆正確重設。
-   - 開啟一份舊版 Vault 的副本，內含根目錄筆記、空資料夾及有筆記的巢狀資料夾（例如 `工作/會議`）。確認根目錄筆記顯示在「未分類」、原資料夾以相對路徑命名並顯示為單層筆記本，且筆記檔案留在原資料夾、空資料夾被移除；重新開啟 Vault 後確認筆記本未重複建立。把一篇移轉來的筆記拖到「未分類」後重開 Vault，確認它仍在「未分類」。
-2. **新增、重新命名、移動、合併、刪除與救回**
-   - 在左欄空白處按右鍵新增筆記本，確認筆記本依名稱排序，且可個別展開／收合。筆記列只顯示標題，並隱藏 `assets/`、`.trash/`、`.notebooks/`、`.notepad/`。
-   - 從筆記本右鍵選單新增筆記與看板，確認兩者都出現在該筆記本。開啟其中一篇後，用側欄按鈕或 `⌘N`／`⌘⇧N` 新增筆記或看板，確認沿用目前筆記的筆記本。關閉所有分頁再新增，確認顯示在最後一組「未分類」。
-   - 右鍵重新命名筆記與筆記本，確認分頁和筆記本列表更新，並在 Finder 確認筆記檔案路徑未變。以空白或只差大小寫的重複名稱建立或改名，確認顯示錯誤。
-   - 直接從左欄筆記列開始拖曳，確認可拖到另一個筆記本，再拖到「未分類」。若沒有未分類筆記，可先拖到左欄空白處。確認檔案路徑未變，並在移出最後一篇未分類筆記後確認「未分類」區段隱藏。測試筆記排序、標題篩選及 `⌘\` 收合／展開左欄。
-   - 從筆記本 A 的標頭開始拖曳，確認預覽顯示筆記本名稱與圖示，再放到筆記本 B。取消合併後確認兩者仍存在；再拖曳並確認合併，確認 A 消失，原有筆記全數出現在 B。
-   - 在有筆記的筆記本選「刪除筆記本…」，確認對話框顯示將移入垃圾桶的筆記數量。取消後確認筆記本及內容仍在；再次確認刪除後，確認筆記本消失、所有筆記進入垃圾桶，原筆記本已刪除的筆記顯示為「未分類」，且救回後出現在「未分類」。
-   - 單獨刪除仍有筆記本的一篇筆記，在左欄底部打開「垃圾桶」，確認顯示原筆記本名稱與刪除時間。按「救回」確認回到原筆記本，再刪一篇並按「永久刪除全部」確認清空。
-3. **編輯、語法上色與狀態列**
-   - 用長段落測試放大與縮小視窗，分別開啟與關閉「限制行寬」。確認文字依編輯區可用寬度換行，右緣文字完整可見。切到短筆記後確認編輯區填滿可視高度。
-   - 將長筆記捲到中段後切到短筆記，再切回長筆記。確認版面配置完成後回到原本的捲動位置。
-   - 開啟至少三個分頁，從分頁標籤拖曳調整順序，再點選分頁，確認拖曳排序與點選切換均正常。
-   - 輸入中英文混排、emoji、front matter、標題、粗體／斜體／刪除線、行內程式碼、引用、清單、表格、連結 → 確認上色位置無錯位。
-   - 使用繁體中文輸入法（注音／倉頡）組字 → 確認不會中斷組字或殘留底線異常。
-   - 停止輸入等待自動儲存 → 確認底部狀態列更新「已儲存 · 剛剛」；選取一段文字確認狀態列切換為「選取 N 字」；切換分頁與 `⌘W`／`⌘⇧T` 確認狀態與捲動位置保留。
-4. **格式工具列與快捷鍵**
-   - 在系統設定開啟「完整鍵盤取用」（Full Keyboard Access），以 `Tab` 聚焦左欄筆記列與分頁標籤，再按空白鍵，確認能開啟筆記與切換分頁。用 VoiceOver 聚焦並啟用相同控制項，確認會朗讀名稱且可操作。
-   - 測試 `⌘B`、`⌘I`、`⌘⇧X`、`⌘⇧E`、`⌘1`–`⌘3`、`⌘⌥0`、`⌘K`、`⌘⇧C`，確認已套用的格式再按一次可取消（切換式），且工具列按鈕依游標位置呈現按下狀態。
-   - 測試清單／待辦／引用按鈕與按 `Enter` 延續標記（空白標記行再按 `Enter` 清除）。
-   - 測試插入表格（自訂列／欄數）與插入 Mermaid 範本；按 `⌘Z` 確認復原正常。
-5. **Code box**
-   - 輸入 ```` ```rust ```` 後按 `Enter` → 確認自動補上結尾 ```` ``` ```` 且游標置中。
-   - 在區塊內輸入程式碼，確認圓角方框與語法上色正常；按 `Tab`／`⇧Tab` 調整縮排（不跳出編輯器）；按 `Enter` 延續上一行縮排。
-   - 點擊方框右上角語言標籤 → 搜尋並切換語言（例如 `swift` 或「純文字」）→ 確認只改動開頭圍欄行並重新上色。
-6. **圖片匯入**
-   - 依序測試三種方式：格式工具列「插入圖片」選檔、貼上系統截圖或複製的圖片、從 Finder 拖放圖片至編輯器指定位置。
-   - 確認圖片寫入 `assets/<筆記ULID>/<圖片ULID>.<ext>`，且編輯器插入 `![](assets/...)`。
-   - 刪除圖片引用後，至設定頁 → Vault →「清理未使用的圖片…」確認可列出並移至垃圾桶。
-7. **預覽模式、Mermaid 與列印**
-   - 按工具列「預覽」或 `⌘⇧P` 切換預覽 → 確認標題、表格、code box（含語言標籤與複製按鈕）及 `vault://` 本機圖片正確顯示；點外部 `https://` 連結確認改由系統瀏覽器開啟。
-   - 確認 ` ```mermaid ` 區塊使用已打包的 Mermaid 函式庫渲染流程圖。
-   - 在預覽模式（及編輯模式）按 `⌘P` → 確認開啟系統列印對話框，預覽／存成 PDF 時複製按鈕隱藏且長程式碼行自動換行。
-   - 切回編輯模式（`⌘⇧P`）確認恢復編輯與捲動位置。
-8. **設定頁（`⌘,`）**
-   - **外觀**：切換 Default／Solarized／Nord 主題與淺色／深色／跟隨系統，確認編輯區與預覽區同步變色；更換字型、字級與開關「限制行寬」確認即時生效。
-   - **編輯器**：修改 Tab 寬度、自動儲存延遲與預設程式碼語言，確認於編輯與 code box 中生效。
-   - **Vault**：確認路徑顯示、更換位置、清理未使用圖片與清空垃圾桶皆正常。
-9. **LocalDir 與 WebDAV 同步**
-   - **本機資料夾（LocalDir）**：設定同步方式為「本機資料夾」並指定 `TestRemote` → 儲存 → 確認狀態列顯示同步中 → 已同步，且遠端資料夾出現同步檔案。
-   - 在另一份 Vault（或直接修改遠端並觸發同步）驗證下載與三方自動合併：修改不同段落後同步，確認兩邊內容合併且筆記本列表與未修改的開啟分頁自動更新。
-   - **WebDAV**（有伺服器時）：輸入網址、帳號、密碼 → 按「測試連線」→ 儲存後同步 → 重啟 App 確認密碼自系統鑰匙圈讀取 → 按「登出」確認停止同步並移除鑰匙圈密碼。
-   - 斷開網路或設定無法連線的網址 → 確認狀態列顯示「離線」或「同步失敗」且不閃退。
-10. **同步衝突處理**
-    - 在兩個 Vault（或本機與 `TestRemote`）同時修改同一則筆記的**同一段文字**後執行同步。
-    - 確認自動產生標題含 `(衝突 YYYY-MM-DD)` 的衝突副本，左欄以 `⚠` 標示，且狀態列顯示 `⚠ 1 個衝突`。
-    - 點狀態列衝突提示開啟彈出清單 → 分別點「開啟」在分頁中檢視衝突副本與原筆記。
-    - 將所需內容複製回原筆記後，刪除衝突副本 → 確認左欄更新且狀態列衝突提示自動消失。
+1. **Open and switch vaults**
+   - On first launch, choose **Choose Notes Folder** and select an empty folder. Check that Notepad initializes it and opens the main window.
+   - Relaunch and check that Notepad restores the last vault and tabs.
+   - In **Settings → Notes Folder → Change Location…**, switch to a different folder. Check that the notebook list, tabs, and sync status reset.
+   - Open a copy of an older vault containing root notes, an empty folder, and nested folders with notes such as `Work/Meetings`. Check that root notes appear in **Unfiled**, that old folders become single-level notebooks named by their relative paths, and that note files stay in place while empty folders are removed. Reopen the vault and check that notebooks are created only once. Move a migrated note to **Unfiled**, reopen the vault, and check that it stays there.
+2. **Create, rename, move, merge, delete, and restore**
+   - Right-click empty space in the sidebar and create a notebook. Check that notebooks are sorted by name and expand and collapse individually. Note rows show only their titles. The sidebar hides `assets/`, `.trash/`, `.notebooks/`, and `.notepad/`.
+   - Create a note and a board from a notebook’s context menu. Check that both appear in that notebook. Open one and create another note or board with the sidebar buttons, `⌘N`, or `⌘⇧N`. Check that it uses the current note’s notebook. Close all tabs and create one more item. Check that it appears under **Unfiled** at the end.
+   - Rename a note and a notebook from their context menus. Check that the tabs and notebook list update and that the note file path in Finder stays the same. When creating or renaming a notebook, check that submitting a blank name or another notebook’s name with different capitalization shows an error. When renaming a note, check that a blank title disables **Rename** and that another note’s title is accepted.
+   - Drag a note directly from its sidebar row to another notebook, then to **Unfiled**. If **Unfiled** is absent, first drop the note on empty sidebar space. Check that its file path stays the same and that **Unfiled** disappears after moving its last note out. Check sorting, title filtering, and toggling the sidebar with `⌘\`.
+   - Drag notebook A by its header onto notebook B. Check that the drag preview shows the notebook’s name and icon. Cancel the merge and verify both notebooks still exist. Repeat and confirm. Check that A disappears and B contains all of its notes.
+   - Choose **Delete Notebook…** for a notebook containing notes. Check that the confirmation shows how many notes will move to Trash. Cancel and check that the notebook and notes remain. Repeat and confirm. Check that the notebook disappears, its notes move to Trash, and restoring one places it in **Unfiled**.
+   - Delete one note whose notebook still exists. Open **Trash** at the bottom of the sidebar and check that the original notebook and deletion date appear. Choose **Restore** and verify that the note returns to its notebook. Delete another note and use **Delete All Permanently** to empty Trash.
+3. **Editing, highlighting, and status bar**
+   - Resize the window with a long paragraph, both with and without **Limit Line Width**. Check that text wraps to the available width and the right edge remains visible. Switch to a short note and check that the editor fills the visible height.
+   - Scroll to the middle of a long note, switch to a short note, then switch back. Check that the old scroll position returns after layout.
+   - Open at least three tabs. Drag their labels to reorder them, then click individual tabs. Check that reordering and switching both work.
+   - Enter mixed Chinese and English text, emoji, front matter, headings, bold and italic text, strikethrough, inline code, quotes, lists, tables, and links. Check that highlighting lines up with the text.
+   - Compose text with a Traditional Chinese input method such as Zhuyin or Cangjie. Check that composition continues smoothly and underlines clear when it ends.
+   - Pause typing for autosave. Check for **Saved · just now**, then select text and check that the status bar shows the selected word count. Switch tabs, close one with `⌘W`, and reopen it with `⌘⇧T`. Check that state and scroll position are preserved.
+4. **Formatting toolbar and shortcuts**
+   - Enable **Full Keyboard Access** in System Settings. Use `Tab` to focus note rows and tabs, then press Space to open notes and switch tabs. With VoiceOver, focus and activate the same controls and check that it reads their names.
+   - Try `⌘B`, `⌘I`, `⌘⇧X`, `⌘⇧E`, `⌘1`–`⌘3`, `⌘⌥0`, `⌘K`, and `⌘⇧C`. Check that repeating a shortcut toggles the format off and that toolbar buttons reflect the format at the cursor.
+   - Try the list, todo, and quote buttons. Press `Enter` to continue a marker and press it again on an empty marked line to clear it.
+   - Insert a table with custom rows and columns and insert a Mermaid template. Check undo with `⌘Z`.
+5. **Code blocks**
+   - Type ```` ```rust ```` and press `Enter`. Check that Notepad inserts a closing fence and leaves the cursor between the fences.
+   - Type code and check the rounded box and highlighting. Use `Tab` and `⇧Tab` to indent without leaving the editor, and `Enter` to continue the previous line’s indentation.
+   - Click the language label at the top right of the box. Search for and select a language such as `swift`, or choose **Plain Text (No Language)**. Check that only the opening fence changes and highlighting refreshes.
+6. **Image import**
+   - Use **Insert Image** to choose a file, paste a screenshot or copied image, and drag an image from Finder to a specific point in the editor.
+   - Check that the image is stored under `assets/<noteULID>/<imageULID>.<ext>` and that the editor inserts `![](assets/...)`.
+   - Remove an image reference, then choose **Settings → Notes Folder → Clean Up Unused Images…**. Check that the image appears and can be moved to Trash.
+7. **Preview, Mermaid, and printing**
+   - Choose **Preview** in the toolbar or press `⌘⇧P`. Check headings, tables, code boxes with language labels and **Copy** buttons, and local `vault://` images. Click an external `https://` link and check that it opens in the default browser.
+   - Check that a ```` ```mermaid ```` block renders a flowchart using the bundled Mermaid library.
+   - Press `⌘P` in preview and editing modes. In the system print dialog or PDF preview, check that **Copy** buttons are hidden and long lines of code wrap.
+   - Return to editing with `⌘⇧P` and check that editing and the scroll position are restored.
+8. **Settings (`⌘,`)**
+   - In **Appearance**, switch among Default, Solarized, and Nord themes and Light, Dark, and System appearances. Check that the editor and preview update together. Change the font and size and toggle **Limit Line Width**. Check that changes take effect immediately.
+   - In **Editor**, change the tab width, autosave delay, and default code block language and verify each in the editor or a code block.
+   - In **Notes Folder**, check the path, changing folders, cleaning up unused images, and emptying Trash.
+9. **Local Folder and WebDAV sync**
+   - Choose **Local Folder** as the sync method, select `TestRemote`, and save. Check that the status changes from **Syncing** to **Synced** and that the files appear in the remote folder.
+   - In a second vault, or by editing the remote folder directly and triggering sync, edit different paragraphs to verify downloads and three-way merge. Check that the edits merge on both sides and that the notebook list and any unmodified open tabs refresh automatically.
+   - With a WebDAV server, enter its URL, username, and password, choose **Test Connection**, save, and sync. Relaunch to check that the password is read from Keychain. Choose **Sign Out** and check that sync stops and the Keychain password is removed.
+   - Disconnect the network or enter an unreachable URL. Check that the status shows **Offline** or **Sync failed** and that the app remains open.
+10. **Sync conflicts**
+    - Edit the **same passage** in two vaults, or in a local vault and `TestRemote`, then sync.
+    - Check that the new conflict copy is named `<title> (conflict YYYY-MM-DD)`, that the sidebar marks it with `⚠`, and that the status bar shows **⚠ 1 conflict**. Check that a legacy copy named `<title> (衝突 YYYY-MM-DD)` is also recognized.
+    - Click the conflict indicator, then choose **Open** for the original and the copy. Check that both open in tabs.
+    - Copy any edits you want to keep into the original note, then delete the conflict copy. Check that the sidebar updates and the conflict indicator disappears.
+11. **M8 sidebar shortcuts and tabs**
+    - Create notes and boards in different notebooks. Check that new boards have **To Do**, **In Progress**, and **Done** with the default settings. Check that **All Notes** shows a flat list ordered by modification time, newest first, and **Kanban** shows only boards. In both lists, check title filtering, note context menus, and dragging a note to a notebook. Click the same shortcut again or click a notebook header to return to grouped notes.
+    - Use Full Keyboard Access and VoiceOver on all four shortcuts. Open **Todo** and **Calendar** repeatedly to check that each uses one tab. Check tab dragging, `⌘W`, `⌘⇧T`, and tab restoration after relaunch. When reopening tabs saved by the previous version, check that shortcut titles appear in English.
+    - From a flat list, click a notebook title and then repeat with its disclosure arrow. Both should return to grouped notes and expand that notebook. Check header drag-to-merge and context menus. Notes modified in the same second should sort by title. An empty **Kanban** list should offer **New Kanban Board**.
+12. **M8 Todo**
+    - In a vault with no todo list, open **Todo**. Check that it creates a note titled **Todo** in **Unfiled** with `todo: true`. Add a second list with a different creation time. Check that both lists appear with their source notes. Verify in the editor that new items go into the oldest list.
+    - Add items with and without due dates, including overdue items and several due on the same day. Check that open items sort by due date, undated open items follow, and completed items appear at the bottom. Overdue dates should have a warning color. Check marking items complete and incomplete, **Hide Completed**, editing in place, and setting and clearing due dates.
+    - Add an indented description beneath a todo, delete the item from **Todo**, and press `⌘Z`. Check that undo restores the item, its position, and the description. Keep **Todo** and the Markdown note open and save changes from each to verify that both views update. Insert a row before the target item in an external editor, then edit the target and check that adjacent items stay intact.
+    - Open **Todo** while sync downloads an existing list. Check that it loads that list after sync. Open the due date popover before starting sync, then check that **Set** and **Clear** are disabled and `⌘Z` leaves todo files untouched during sync. Delete an item, then switch or close tabs and check that `⌘Z` leaves that deletion in place.
+    - While editing an item, delete a preceding item or move the original item externally. Check that the text field stays with the correct item. Paste multiline text when creating and editing todos and check that line breaks become spaces. Try to save text ending in ` 📅 2026-12-20` and check for an input error and preservation of the draft.
+13. **M8 Calendar and daily notes**
+    - Check that weeks start on Monday, today is outlined, and **Previous Month**, **Next Month**, and **Today** work. Create a note with a `created` timestamp whose offset crosses midnight. Check that the note appears under the date in the Mac’s local time zone. Check that daily notes, created or modified notes, and open todos due that day display accent-colored, gray, and orange dots, respectively.
+    - Select a date and choose **Create Daily Note**. Check that the date-titled Markdown note opens in **Unfiled** and has `daily: YYYY-MM-DD` in its front matter. Return to the same date and open the original note. If more than one daily note exists for that date, check that Calendar opens the earliest one.
+    - Mark a due todo complete in **Calendar** and check that **Todo** updates. The orange dot should disappear when all todos due that day are complete. Check that a note created and modified on the same day appears only once. Click the note title beside **Created** or **Modified** to open it.
+    - Set **Open Notes in** to **Preview**. Check that opening an existing note from Calendar opens it in Preview if it had no open tab, and that creating a daily note opens the editor.
 
-## 如何回報編譯或執行錯誤
+## Report build or runtime errors
 
-如果在 Mac 上編譯或執行遇到問題，請提供以下資訊回報給開發代理：
+When reporting a problem on a Mac, include the following.
 
-1. **失敗的階段**：`build-core.sh`、`xcodegen generate`、Xcode 編譯（Compile / Link）或執行期崩潰。
-2. **完整錯誤訊息**：
-   - 終端機指令失敗時，複製完整輸出（含最後 30–50 行）。
-   - Xcode 編譯失敗時，可用命令列重現並抓取精簡日誌：
-     ```bash
-     xcodebuild -project Notepad.xcodeproj -scheme Notepad -configuration Debug build 2>&1 | tee build.log
-     ```
-     並貼上所有 `error:` 相關段落（含檔名與行號）。
-3. **環境版本**：`xcodebuild -version`、`swift --version`、`rustc --version`、`xcodegen --version` 與 macOS 版本。
+1. The failing stage, such as `build-core.sh`, `xcodegen generate`, compilation or linking in Xcode, or a runtime crash.
+2. The complete error. For terminal commands, include the full output with the last 30–50 lines. For Xcode build failures, collect a log with the following command and include every relevant `error:` section with filenames and line numbers.
+
+   ```bash
+   xcodebuild -project Notepad.xcodeproj -scheme Notepad -configuration Debug build 2>&1 | tee build.log
+   ```
+
+3. The macOS version and the output of `xcodebuild -version`, `swift --version`, `rustc --version`, and `xcodegen --version`.

@@ -4,24 +4,25 @@
 
 ## Guidelines
 
-macOS Markdown 筆記 App，Rust 核心＋原生介面。
+macOS／iOS Markdown 筆記 App，Rust 核心＋原生介面。
 
 - 設計依據：`docs/ARCHITECTURE.md`（唯一真相來源）；需求：`docs/RFP.md`
 - 目前使用者已將後續開發與文件更新交由 Codex 處理；歷史分工見 `docs/WORKPLAN.md`
 - Rust workspace 在 `core/`：`cd core && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`
 - 文字一律 UTF-8＋LF；給介面的文字位置一律用 UTF-16 code unit
 - 不使用需要 C 函式庫的依賴（例如 syntect 用 `default-fancy`；rusqlite 用 `bundled` 可接受）
-- 使用者面向的訊息、註解可用繁體中文；識別字用英文
-- HTTP／TLS 用 `reqwest`＋`rustls`＋`ring`，不要引入 `aws-lc-rs`；`keyring` 只在 macOS 引入
+- 介面（含錯誤訊息、預設名稱）一律英文；程式註解可用繁體中文；識別字用英文
+- HTTP／TLS 用 `reqwest`＋`rustls`＋`ring`，不要引入 `aws-lc-rs`；`keyring` 只在 macOS 引入（iOS 用 `keyring-core`＋`apple-native-keyring-store`）
 - `resources/preview.html` 的內嵌腳本受 CSP 的 SHA-256 雜湊保護：修改腳本必須同步更新雜湊
-- Rust ↔ 介面的 API 契約是 `docs/FFI.md`：Swift（`apps/macos/`）只使用其中列出的名稱
+- Rust ↔ 介面的 API 契約是 `docs/FFI.md`：Swift（`apps/macos/`、`apps/ios/`）只使用其中列出的名稱
 - `core/ffi` 使用 UniFFI **0.33**；`uniffi-bindgen` 只在 `bindgen` 功能下編譯
 - macOS：SwiftUI、macOS 14+、Swift 5.10；XcodeGen（`apps/macos/project.yml`）
 - CI（`.github/workflows/build.yml`）只手動觸發：GitHub Actions → Build → Run workflow，或執行 `gh workflow run build.yml`
+- 不要主動編譯或測試：不觸發 CI，本機也不執行 `cargo`／`xcodebuild`。程式改完只做交叉 code review（不同模型互審）；使用者明確要求時才編譯
 
 ### 低資源 Linux 開發機（1 CPU／1.6 GB）
 
-以下限制只適用於先前的低資源 Linux 開發機；目前環境為 Apple Silicon Mac。Codex 可在 Mac 建置、測試並產生 Swift 綁定。
+目前開發機是這台低資源 Linux；App 在 GitHub Actions（手動觸發）或使用者的 Mac 上編譯。以下限制適用於這台。
 
 - AI 代理（Codex、agy）**不執行** `cargo`、`rustc`、`clippy`、`rustfmt` 或任何編譯、測試指令；直接讀 `~/.cargo/registry/src/` 的原始碼確認 API。編譯與測試由 Claude 統一執行
 - Claude 編譯時使用 `CARGO_BUILD_JOBS=1 nice cargo ... --offline`
@@ -30,7 +31,7 @@ macOS Markdown 筆記 App，Rust 核心＋原生介面。
 - 這台不要編譯 `uniffi_bindgen`（`--features bindgen`）：記憶體不足；Swift 綁定在 Mac 用建置腳本產生
 - 記憶體不足時 Claude Code 會停掉背景程序（伺服器、編譯）；被停掉的程序不要自行重啟，先回報使用者
 - 代理寫程式時：**每寫好一個檔案就先存檔**，不要等到最後才一次寫出（時限到時已寫好的檔案才會保留）
-- 派工規則與經驗見 `docs/WORKPLAN.md` 第 3 節
+- 派工規則與經驗見 `docs/WORKPLAN.md`「開發與驗證」
 
 ## Shared Memory
 
@@ -42,7 +43,10 @@ context; Codex and `agy` both read `AGENTS.md` natively.
 
 ## Project Structure
 
-- `apps/ios/` — iOS 17+ App（XcodeGen），共用 `apps/macos/Notepad/` 的 `Sync/`、`Preview/VaultSchemeHandler.swift` 及 `Generated/`
+- `apps/macos/Notepad/Shortcuts/` — macOS 左欄捷徑的 Todo、Calendar 及共用待辦與日期邏輯
+- `apps/ios/` — iOS 17+ App（XcodeGen），共用 `apps/macos/Notepad/` 的 `Sync/`、`Preview/VaultSchemeHandler.swift`、`Shortcuts/TodoEntry.swift`、`Shortcuts/VaultDates.swift` 及 `Generated/`
+- `apps/ios/NotepadWidget/` — WidgetKit 待辦 Widget 與 App Intent
+- `apps/ios/Shared/` — iOS App 與 Widget 共用的 App Group 快照及待處理佇列
 - `.claude/` — Claude Code skills, agents, rules, hooks, commands
 - `.agents/skills/` — symlink to `.claude/skills/` (Codex skill scan path)
 - `.codex/prompts/` — Codex slash-command prompts

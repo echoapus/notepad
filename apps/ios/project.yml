@@ -13,6 +13,8 @@ targets:
       - path: Notepad
         excludes:
           - Info.plist
+          - Notepad.entitlements
+      - path: Shared
       - path: ../../resources/AppIcons.xcassets
       - path: ../macos/Notepad/Generated/notepad_ffi.swift
         group: Shared/Generated
@@ -22,6 +24,10 @@ targets:
         group: Shared/Sync
       - path: ../macos/Notepad/Preview/VaultSchemeHandler.swift
         group: Shared/Preview
+      - path: ../macos/Notepad/Shortcuts/TodoEntry.swift
+        group: Shared/Shortcuts
+      - path: ../macos/Notepad/Shortcuts/VaultDates.swift
+        group: Shared/Shortcuts
       - path: ../../resources/preview.html
         group: Preview
         buildPhase:
@@ -48,15 +54,21 @@ targets:
             destination: resources
             subpath: Preview
     dependencies:
+      - target: NotepadWidget
+        embed: true
+        link: false
       - framework: ../macos/Frameworks/NotepadFFI.xcframework
         embed: false
       - sdk: Security.framework
     info:
       path: Notepad/Info.plist
       properties:
-        CFBundleDisplayName: 筆記
+        CFBundleDisplayName: Notepad
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
+        CFBundleURLTypes:
+          - CFBundleURLName: com.local.notepad.ios
+            CFBundleURLSchemes: [notepad]
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -71,7 +83,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        NSLocalNetworkUsageDescription: 連線到你在區域網路上設定的 WebDAV 伺服器，以同步筆記。
+        NSLocalNetworkUsageDescription: Notepad connects to your WebDAV server on the local network to sync notes.
     settings:
       base:
         PRODUCT_NAME: Notepad
@@ -82,7 +94,46 @@ targets:
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Notepad/Notepad.entitlements
         DEVELOPMENT_TEAM: ""
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
+
+  NotepadWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NotepadWidget
+        excludes:
+          - Info.plist
+          - NotepadWidget.entitlements
+      - path: Shared
+      - path: ../macos/Notepad/Shortcuts/VaultDates.swift
+        group: Shared/Shortcuts
+    info:
+      path: NotepadWidget/Info.plist
+      properties:
+        CFBundleDisplayName: Notepad
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.local.notepad.ios.widget
+        SWIFT_VERSION: "5.0"
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: NotepadWidget/NotepadWidget.entitlements
+        DEVELOPMENT_TEAM: ""
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
 
   NotepadTests:
     type: bundle.unit-test

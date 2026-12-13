@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="zh-Hant" data-theme="light">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'sha256-n0fr9MH+NzvCukjbALzHs8nFliyd/3O2yFTC0OoNE9A='; img-src 'self' vault: data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
-  <title>筆記預覽</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'sha256-NFf3z/VsNvjOAxfPzEPlxYm3XqjVL8Yr9uo1dRi5+G8='; img-src 'self' vault: data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
+  <title>Note Preview</title>
   <link rel="stylesheet" href="style.css" />
   <style id="theme-vars">/*THEME_VARS*/</style>
 </head>
@@ -68,7 +68,7 @@
 
   function flashButton(btn, message, copied) {
     if (!btn.dataset.origLabel) {
-      btn.dataset.origLabel = btn.textContent || "複製";
+      btn.dataset.origLabel = btn.textContent || "Copy";
     }
     if (btn._copyTimer) {
       clearTimeout(btn._copyTimer);
@@ -76,7 +76,7 @@
     btn.textContent = message;
     btn.classList.toggle("is-copied", Boolean(copied));
     btn._copyTimer = setTimeout(function () {
-      btn.textContent = btn.dataset.origLabel || "複製";
+      btn.textContent = btn.dataset.origLabel || "Copy";
       btn.classList.remove("is-copied");
       btn._copyTimer = null;
     }, 1500);
@@ -100,10 +100,10 @@
       var text = codeEl ? codeEl.textContent || "" : "";
       copyText(text).then(
         function () {
-          flashButton(btn, "已複製", true);
+          flashButton(btn, "Copied", true);
         },
         function () {
-          flashButton(btn, "複製失敗", false);
+          flashButton(btn, "Copy failed", false);
         }
       );
     });
@@ -147,13 +147,13 @@
 
     var title = document.createElement("div");
     title.className = "mermaid-error-title";
-    title.textContent = "Mermaid 圖表渲染失敗";
+    title.textContent = "Couldn’t render the Mermaid diagram";
     box.appendChild(title);
 
     var msg = document.createElement("p");
     msg.className = "mermaid-error-message";
     msg.textContent =
-      err && err.message ? err.message : String(err || "未知錯誤");
+      err && err.message ? err.message : String(err || "Unknown error");
     box.appendChild(msg);
 
     if (source.trim()) {
@@ -195,12 +195,12 @@
           resolve(window.mermaid);
         } else {
           mermaidLoadPromise = null;
-          reject(new Error("無法初始化 Mermaid 函式庫"));
+          reject(new Error("Couldn’t initialize Mermaid"));
         }
       };
       script.onerror = function () {
         mermaidLoadPromise = null;
-        reject(new Error("無法載入 mermaid.min.js"));
+        reject(new Error("Couldn’t load Mermaid"));
       };
       document.head.appendChild(script);
     });

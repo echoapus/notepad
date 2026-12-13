@@ -27,7 +27,7 @@ struct NoteScreen: View {
     }
 
     private var noteTitle: String {
-        model.summary(id: noteID)?.title ?? controller.summary?.title ?? "筆記"
+        model.summary(id: noteID)?.title ?? controller.summary?.title ?? "Note"
     }
 
     private var isKanbanNote: Bool {
@@ -38,17 +38,17 @@ struct NoteScreen: View {
         ZStack {
             if let loadError = controller.loadError, !controller.isLoaded {
                 ContentUnavailableView {
-                    Label("無法開啟筆記", systemImage: "exclamationmark.triangle")
+                    Label("Couldn’t open the note", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(loadError)
                 } actions: {
-                    Button("重試") {
+                    Button("Try Again") {
                         controller.loadIfNeeded()
                     }
                     .buttonStyle(.borderedProminent)
                 }
             } else if !controller.isLoaded {
-                ProgressView("載入中…")
+                ProgressView("Loading…")
             } else if isPreview {
                 PreviewView(
                     markdown: controller.text,
@@ -67,7 +67,7 @@ struct NoteScreen: View {
         // iOS 沒有狀態列，同步鎖定編輯時在上方提示
         .overlay(alignment: .top) {
             if model.sync.status == .syncing, !isPreview, controller.isLoaded {
-                Label("同步中，暫時無法編輯", systemImage: "arrow.triangle.2.circlepath")
+                Label("Editing is paused during sync", systemImage: "arrow.triangle.2.circlepath")
                     .font(.footnote)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -85,7 +85,7 @@ struct NoteScreen: View {
                 } label: {
                     Image(systemName: isPreview ? "pencil" : "eye")
                 }
-                .accessibilityLabel(isPreview ? "編輯" : "預覽")
+                .accessibilityLabel(isPreview ? "Edit" : "Preview")
                 .disabled(!controller.isLoaded)
 
                 NoteMoreMenu(
@@ -97,15 +97,15 @@ struct NoteScreen: View {
                 )
             }
         }
-        .alert("筆記已在其他位置修改", isPresented: $controller.hasSaveConflict) {
-            Button("載入新版本", role: .destructive) {
+        .alert("This note changed on disk", isPresented: $controller.hasSaveConflict) {
+            Button("Load New Version", role: .destructive) {
                 controller.resolveConflictLoadDisk()
             }
-            Button("保留我的版本") {
+            Button("Keep My Version") {
                 controller.resolveConflictKeepLocal()
             }
         } message: {
-            Text("這篇筆記的檔案已在其他位置更新，請選擇要載入新版本或保留目前編輯的內容。")
+            Text("Load the updated note or keep your current edits.")
         }
         .onChange(of: coreIdentity, initial: true) { _, _ in
             configureControllerIfReady()
@@ -184,7 +184,7 @@ private struct NoteMoreMenu: View {
 
     private static let numberFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "zh_Hant_TW")
+        formatter.locale = Locale(identifier: "en_US")
         formatter.numberStyle = .decimal
         return formatter
     }()
@@ -196,17 +196,17 @@ private struct NoteMoreMenu: View {
     var body: some View {
         Menu {
             Section {
-                Text("字數：\(formattedWordCount) 字")
-                Text("同步狀態：\(sync.statusText)")
+                Text("Word count: \(formattedWordCount)")
+                Text("Sync status: \(sync.statusText)")
             }
 
             ShareLink(item: shareText, subject: Text(noteTitle)) {
-                Label("分享", systemImage: "square.and.arrow.up")
+                Label("Share", systemImage: "square.and.arrow.up")
             }
             .disabled(!isLoaded)
         } label: {
             Image(systemName: "ellipsis.circle")
         }
-        .accessibilityLabel("更多")
+        .accessibilityLabel("More Actions")
     }
 }

@@ -24,6 +24,7 @@ notepad-merge = { version = "0.1.0", path = "../crates/merge" }
 notepad-stats = { version = "0.1.0", path = "../crates/stats" }
 notepad-sync = { version = "0.1.0", path = "../crates/sync" }
 notepad-theme = { version = "0.1.0", path = "../crates/theme" }
+notepad-todo = { version = "0.1.0", path = "../crates/todo" }
 notepad-vault = { version = "0.1.0", path = "../crates/vault" }
 percent-encoding = "2.3.2"
 thiserror.workspace = true

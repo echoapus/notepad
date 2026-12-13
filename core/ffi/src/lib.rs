@@ -7,6 +7,7 @@ mod preview;
 mod sync;
 #[cfg(test)]
 mod tests;
+mod todo;
 mod watch;
 
 pub use editor::*;
@@ -14,6 +15,7 @@ pub use kanban::*;
 pub use notes::*;
 pub use preview::*;
 pub use sync::*;
+pub use todo::*;
 pub use watch::VaultListener;
 
 #[derive(uniffi::Error, thiserror::Error, Debug)]
@@ -69,10 +71,11 @@ impl From<notepad_vault::Error> for CoreError {
             Error::Missing(_) => Self::NotFound { message },
             Error::InvalidPath(_) | Error::Exists(_) => Self::InvalidInput { message },
             Error::InvalidName(_) => Self::InvalidInput {
-                message: "筆記本名稱不可空白、不可含換行，也不可與其他筆記本重複".into(),
+                message: "Notebook name cannot be empty, contain line breaks, or already exist."
+                    .into(),
             },
             Error::NotEmpty(_) => Self::InvalidInput {
-                message: "筆記本裡還有筆記，請先移走或刪除".into(),
+                message: "This notebook still has notes. Move or delete them first.".into(),
             },
             Error::Utf8(_) | Error::Watch(_) | Error::InvalidTrash(_) => Self::Io { message },
         }

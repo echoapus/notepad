@@ -115,7 +115,18 @@ impl Vault {
         notebook: Option<NoteId>,
         body: &str,
     ) -> Result<NoteId> {
-        let _guard = self.lock()?;
+        let guard = self.lock()?;
+        self.create_note_with_text_locked(title, notebook, body, &guard)
+    }
+
+    #[doc(hidden)]
+    pub fn create_note_with_text_locked(
+        &self,
+        title: &str,
+        notebook: Option<NoteId>,
+        body: &str,
+        _lock: &disk::File,
+    ) -> Result<NoteId> {
         if let Some(notebook) = notebook {
             self.read_notebook(notebook)?;
         }
@@ -216,7 +227,10 @@ impl Vault {
         let _guard = self.lock()?;
         let note = self.read_note(id)?;
         if note.text != normalize(expected) {
-            return Err(io::Error::other("筆記已在其他位置修改，請先保留並合併編輯內容").into());
+            return Err(io::Error::other(
+                "This note was modified elsewhere. Keep and merge your edits before saving.",
+            )
+            .into());
         }
         self.save_note_from(&note, text)?;
         self.read_note(id)

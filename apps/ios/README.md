@@ -1,10 +1,10 @@
-# 筆記（iOS／iPadOS）
+# Notepad (iOS and iPadOS)
 
-同一個 App 支援 iOS／iPadOS 17 以上。筆記存放在 App 的 `Documents/Notes`，可從「檔案」App 的「我的 iPhone」或「我的 iPad」開啟。WebDAV 同步在 App 前景執行。
+Notepad runs on iOS and iPadOS 17 or later. Notes live in the app’s `Documents/Notes` folder, accessible in Files under **On My iPhone** or **On My iPad**. WebDAV sync runs while the app is in the foreground. The interface and built-in labels are in English, including **Unfiled** and **Todo**.
 
-## 在 Apple Silicon Mac 建置
+## Build on an Apple Silicon Mac
 
-準備 Xcode 15.3 以上、對應的 iOS SDK／模擬器執行環境、Rust（rustup）及 XcodeGen（`brew install xcodegen`）。專案使用 Swift 5 語言模式（`SWIFT_VERSION: "5.0"`）。從儲存庫根目錄執行：
+Install Xcode 15.3 or later, the matching iOS SDK and simulator runtime, Rust via rustup, and XcodeGen (`brew install xcodegen`). The project uses Swift 5 language mode (`SWIFT_VERSION: "5.0"`). Run these commands from the repository root.
 
 ```sh
 ./apps/macos/scripts/build-core.sh
@@ -12,27 +12,45 @@ cd apps/ios && xcodegen
 open Notepad.xcodeproj
 ```
 
-共用腳本會補裝缺少的 Rust 目標、產生 Swift 綁定，並建立包含 macOS、iOS 真機和 iOS 模擬器的 ARM64 XCFramework。
+The shared script installs any missing Rust targets, generates the Swift bindings, and builds an ARM64 XCFramework for macOS, iOS devices, and the iOS Simulator.
 
-在 Xcode 可選 Apple Silicon 模擬器執行。GitHub Actions 只為模擬器編譯 App 與 `NotepadTests`，不執行測試，CI 產物無法安裝到 iPhone 或 iPad。
+Select an Apple Silicon simulator in Xcode to run the app. The GitHub Actions workflow builds `Notepad` with its embedded `NotepadWidget` extension and builds `NotepadTests` for the simulator. Only the macOS workflow artifact is uploaded. The earlier iOS CI build predates the English interface and M9. Simulator tests have yet to run.
 
-## 安裝到 iPhone／iPad
+## Install on an iPhone or iPad
 
-1. 在 Mac 的 **Xcode → Settings → Accounts** 登入免費 Apple ID。
-2. 在 `Notepad` target 的 **Signing & Capabilities** 勾選 **Automatically manage signing**，將 **Team** 選為自己的 **Personal Team**。重新執行 XcodeGen 後，部署前請重新選擇 Team。
-3. 連接 iPhone 或 iPad 並與 Mac 配對，在裝置的「設定 → 隱私權與安全性」開啟「開發者模式」，依畫面指示重新啟動並確認。[Apple 開發者模式說明](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
-4. 在 Xcode 選取該裝置並按 `⌘R` 建置安裝。Personal Team 的簽署描述檔 7 天後到期，屆時從 Xcode 重新建置並安裝。[Apple 帳號與 Personal Team 說明](https://developer.apple.com/help/account/basics/about-your-developer-account)
+1. On the Mac, sign in with a free Apple ID in **Xcode → Settings → Accounts**.
+2. In **Signing & Capabilities**, enable **Automatically manage signing** and select the same **Personal Team** for both `Notepad` and `NotepadWidget`. Personal Team signing requires unique bundle identifiers. If `com.local.notepad.ios` is taken, set a unique `PRODUCT_BUNDLE_IDENTIFIER` for the app in `project.yml` and use `<app-bundle-id>.widget` for the widget. Repeat the team selection after each XcodeGen run.
+3. Under **App Groups** on both targets, verify that `group.com.local.notepad.ios` is selected. Add the capability if it is missing and select the same group on both targets. App Group IDs are registered to one team. If the ID is taken, register a unique group and update both entitlements files and `groupID` in `Shared/TodoWidgetStore.swift`. If Xcode cannot provision App Groups for your Personal Team, use a team that can provision the group for real-device verification. [Apple’s App Groups guide](https://developer.apple.com/documentation/xcode/configuring-app-groups) · [Apple’s team registration guidance](https://developer.apple.com/forums/thread/831282)
+4. Connect and pair the device with the Mac. On the device, open **Settings → Privacy & Security → Developer Mode** and follow the prompts to restart and confirm. [Apple’s Developer Mode guide](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
+5. Run the `Notepad` scheme on the device. Personal Team provisioning profiles expire after 7 days. Rebuild and reinstall from Xcode when they expire. [Apple’s developer account guide](https://developer.apple.com/help/account/basics/about-your-developer-account)
 
-App Store 與 TestFlight 發佈需加入 Apple Developer Program（US$99／年）。[Apple Developer Program](https://developer.apple.com/programs/)
+App Store and TestFlight distribution require Apple Developer Program membership (US$99 per year). [Apple Developer Program](https://developer.apple.com/programs/)
 
-## 筆記本（M7）
+## Notebooks (M7)
 
-筆記依 App 內的筆記本分組。新筆記建在 `Documents/Notes` 根目錄。每台裝置首次用新版開啟 Vault 時會移轉舊資料夾，筆記檔案留在原位。
+Notepad groups notes into notebooks. New notes are created at the root of `Documents/Notes`. When each device first opens a vault in the updated app, it migrates the old folders and leaves the note files in place.
 
-手動驗收：
+### Manual verification
 
-1. 用「+」新增筆記本與筆記，確認筆記本依名稱排序、可展開／收合，沒有筆記本的筆記顯示在最後的「未分類」。
-2. 長按筆記本重新命名；以空白或只差大小寫的重複名稱改名，確認顯示錯誤。
-3. 長按或滑動筆記選「移到筆記本…」，確認出現在新筆記本。在 iPad 上開著該筆記時移動並立即打字，確認不會出現儲存衝突。
-4. 刪除有筆記的筆記本，確認對話框顯示筆記數量，確認後筆記全部進入垃圾桶。
-5. 與 Mac 同步：一台改筆記本名稱、另一台同時移動筆記，確認兩邊結果一致且沒有衝突副本。
+1. Use **Add** (+) to create notebooks and notes. Check that notebooks are sorted by name and expand and collapse individually. Notes without a notebook appear in **Unfiled** at the end.
+2. Touch and hold a notebook to rename it. Check that a blank name disables **Save**. Enter the name of another notebook with different capitalization and check that saving shows an error.
+3. Touch and hold a note and choose **Move to Notebook…**, or swipe and choose **Move**. Check that the note appears in the destination. On iPad, move an open note and immediately type in it. Check that saving succeeds without a conflict.
+4. Delete a notebook containing notes. Check that the confirmation shows the note count and that confirming moves all its notes to Trash.
+5. Sync with a Mac. Rename a notebook on one device while moving a note on the other. Check that both devices agree and that no conflict copy appears.
+
+## Todo screen and widget (M9)
+
+The English interface, Todo screen, and interactive WidgetKit widget have been implemented and cross-reviewed. They have yet to be built or tested.
+
+**Todo** shows items from all Markdown notes with `todo: true`. Use `- [ ] text 📅 YYYY-MM-DD` to enter an item with a due date in Markdown. The widget reads open items from an App Group snapshot and queues completions there. The widget uses only the shared App Group files. Notepad applies pending changes to the vault on launch or return to the foreground, before starting sync. Tapping the widget outside a checkbox opens **Todo**.
+
+### Manual verification
+
+1. With sync off and no todo notes, open **Todo** from the top of **Notes**. Check that it opens on iPhone and iPad and creates a `Todo` note under **Unfiled**. With sync enabled on a fresh vault, open **Todo** while the first sync is running. Check that it waits and uses a downloaded list if one exists.
+2. Add items to multiple notes with `todo: true`. Check that the screen shows all lists, includes source titles when there are multiple lists, and adds new items to the oldest list. Complete and reopen an item, edit its text, set and clear its due date, and toggle **Hide Completed**.
+3. Swipe left to delete an item and tap **Undo**. Check that its original Markdown is restored. Repeat the deletion, change that note in Files, then tap **Undo** and check that an error appears, the stale undo entry is removed, and the changed file is preserved. Repeat and edit, complete, or add a todo in the same note. Check that these changes clear its earlier undo entry. Delete an item and tap **Dismiss** to hide the bar while keeping the deletion.
+4. Add the **Todo** widget to the Home Screen in all three sizes. Add open items due yesterday, today, on a later date, and with no due date. Check that the widget orders them by due date with undated items last, shows English date labels and only open items, and shows **No todos** when empty. Verify that editing a todo in Markdown and receiving one from sync both update the widget.
+5. With Notepad in the background, tap a widget checkbox. Check that the row disappears and the app stays in the background. In Files, check that the Markdown has not changed yet. Tap the widget title or text to open **Todo**. Check that the item is now complete in the vault and the completion syncs to another device.
+6. Queue a completion with the app in the background, then insert a different Markdown item above it in Files. On returning to Notepad, check that the uniquely matching item completes. Repeat with two matching texts away from the original index and verify that neither is completed. Try several widget checkboxes in quick succession and verify that all queued changes apply.
+7. To verify retry behavior, use a disposable vault and make the note unwritable or change it between the app’s read and conditional save. Confirm that the app leaves the change pending, restore write access, and reactivate the app to verify that it retries.
+8. With the widget configured, save a non-todo note and check that the App Group’s `todo.json` keeps its modification time. Remove the snapshot file and refresh Notes. Check that the app recreates it even if there are no open todos.

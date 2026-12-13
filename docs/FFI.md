@@ -30,7 +30,7 @@ pub enum CoreError {
 }
 ```
 
-所有可能失敗的函式回傳 `Result<T, CoreError>`（Swift：`throws`）。
+所有可能失敗的函式回傳 `Result<T, CoreError>`（Swift：`throws`）。核心內建錯誤訊息使用英文。
 
 未確認的刪除範圍同時達到 `DeletionLimit` 的檔案數與比例門檻時，核心回傳 `MassDeletion`。`total` 是已同步檔案數（排除 `.trash/`），`deleted` 是其中任一端缺少的檔案數（排除移動）。`local_missing` 與 `remote_missing` 分別計算僅本機或僅遠端缺少的檔案，兩端都缺少的路徑只計入 `deleted`。Swift 對應為 `CoreError.MassDeletion(message:deleted:total:localMissing:remoteMissing:fingerprint:)`，其中 `fingerprint` 為 `UInt64`。
 
@@ -46,7 +46,7 @@ impl NotepadCore {
     pub fn open(vault_path: String) -> Result<Arc<Self>, CoreError>;   // 不存在的資料夾會建立；會先執行一次性的資料夾移轉（ARCHITECTURE 5.4）
     pub fn vault_path(&self) -> String;
 
-    // 筆記本（ARCHITECTURE 5.3）。notebook 參數一律是筆記本 ULID；"" = 未分類
+    // 筆記本（ARCHITECTURE 5.3）。notebook 參數一律是筆記本 ULID；"" = Unfiled（未分類）
     pub fn list_vault(&self, order: TreeOrder) -> Result<VaultListing, CoreError>;               // 同一次快照的筆記本（依名稱）與所有筆記（依 order）；Swift 依 notebook 分組
     pub fn create_notebook(&self, title: String) -> Result<NotebookInfo, CoreError>;              // 名稱重複（不分大小寫）或空白時 InvalidInput
     pub fn rename_notebook(&self, id: String, title: String) -> Result<NotebookInfo, CoreError>;  // 只改 .notebooks/<id>.md 的 title
@@ -57,7 +57,7 @@ impl NotepadCore {
     pub fn create_note(&self, title: String, notebook: String) -> Result<NoteSummary, CoreError>;  // 檔案一律建在根目錄
     pub fn read_note(&self, id: String) -> Result<NoteDocument, CoreError>;
     pub fn save_note(&self, id: String, text: String) -> Result<NoteSummary, CoreError>;        // 寫入並更新索引、標記待同步
-    pub fn save_note_if_unchanged(&self, id: String, text: String, expected: String) -> Result<NoteDocument, CoreError>; // 僅在磁碟內容符合 expected 時寫入，回傳實際儲存內容
+    pub fn save_note_if_unchanged(&self, id: String, text: String, expected: String) -> Result<NoteDocument, CoreError>; // 僅在磁碟內容符合 expected 時寫入，回傳實際儲存內容；內容已變更時回 Io，訊息以 "This note was modified elsewhere." 開頭
     pub fn rename_note(&self, id: String, title: String) -> Result<NoteSummary, CoreError>;     // 只改 front matter 的 title
     pub fn move_note(&self, id: String, notebook: String) -> Result<NoteSummary, CoreError>;    // 只改 front matter 的 notebook；檔案不動；筆記本不存在時 NotFound
     pub fn delete_note(&self, id: String) -> Result<(), CoreError>;                              // 移到垃圾桶（連同圖片）
@@ -74,7 +74,7 @@ impl NotepadCore {
     pub fn empty_trash(&self) -> Result<u32, CoreError>;
     pub fn purge_trash(&self) -> Result<u32, CoreError>;                                         // 清掉超過 30 天的；App 啟動時呼叫
 
-    // 衝突副本（標題含「(衝突 YYYY-MM-DD)」的筆記）
+    // 衝突副本（標題以「(conflict YYYY-MM-DD)」結尾的筆記；亦相容舊版標題含「(衝突 YYYY-MM-DD)」）
     pub fn conflicts(&self) -> Result<Vec<ConflictInfo>, CoreError>;
 
     // 檔案監看：外部程式修改 Vault 時通知（例如其他編輯器）
@@ -84,10 +84,10 @@ impl NotepadCore {
 
 #[derive(uniffi::Record)] pub struct NotebookInfo { pub id: String, pub title: String, pub created: String, pub note_count: u32 }
 #[derive(uniffi::Record)] pub struct VaultListing { pub notebooks: Vec<NotebookInfo>, pub notes: Vec<NoteSummary> }
-#[derive(uniffi::Record)] pub struct NoteSummary { pub id: String, pub title: String, pub notebook: String, pub path: String, pub created: String, pub modified_unix: i64, pub is_kanban: bool }   // notebook：筆記本 ULID；沒有或指向不存在的筆記本時為 ""（未分類）；is_kanban：front matter 有 `kanban: true`；path：相對 Vault 的檔案路徑（外部建立的 .md 不一定是 <id>.md）
+#[derive(uniffi::Record)] pub struct NoteSummary { pub id: String, pub title: String, pub notebook: String, pub path: String, pub created: String, pub modified_unix: i64, pub is_kanban: bool, pub is_todo: bool, pub daily: String }   // is_todo：front matter 有 `todo: true`；daily：front matter `daily` 的 YYYY-MM-DD，不是每日筆記或格式不對時為 ""；notebook：筆記本 ULID；沒有或指向不存在的筆記本時為 ""（Unfiled）；is_kanban：front matter 有 `kanban: true`；path：相對 Vault 的檔案路徑（外部建立的 .md 不一定是 <id>.md）
 #[derive(uniffi::Record)] pub struct NoteDocument { pub summary: NoteSummary, pub text: String }   // text：完整檔案內容（含 front matter）
 #[derive(uniffi::Enum)]   pub enum TreeOrder { Title, Created, Modified }
-#[derive(uniffi::Record)] pub struct TrashEntry { pub id: String, pub title: String, pub original_notebook: String, pub deleted_unix: i64 }   // original_notebook：筆記本 ULID，"" = 未分類或已刪除
+#[derive(uniffi::Record)] pub struct TrashEntry { pub id: String, pub title: String, pub original_notebook: String, pub deleted_unix: i64 }   // original_notebook：筆記本 ULID，"" = Unfiled 或已刪除
 #[derive(uniffi::Record)] pub struct ConflictInfo { pub copy: NoteSummary, pub original: Option<NoteSummary> }
 
 #[uniffi::export(callback_interface)]
@@ -100,7 +100,7 @@ pub trait VaultListener: Send + Sync { fn on_vault_changed(&self, paths: Vec<Str
 #[derive(uniffi::Enum)]
 pub enum SyncTarget {
     None,
-    LocalDir { path: String },                       // 測試用
+    LocalDir { path: String },                       // macOS 的 Local Folder
     WebDav { url: String, username: String },         // 密碼從鑰匙圈讀取（account = "webdav:<username>@<url>"）
 }
 
@@ -136,7 +136,7 @@ impl NotepadCore {
 #[uniffi::export] pub fn store_webdav_password(url: String, username: String, password: String) -> Result<(), CoreError>;
 #[uniffi::export] pub fn has_webdav_password(url: String, username: String) -> bool;
 #[uniffi::export] pub fn remove_webdav_password(url: String, username: String) -> Result<(), CoreError>;
-#[uniffi::export] pub fn test_webdav(url: String, username: String, password: String) -> Result<(), CoreError>;   // 設定頁「測試連線」
+#[uniffi::export] pub fn test_webdav(url: String, username: String, password: String) -> Result<(), CoreError>;   // 設定頁 Test Connection
 ```
 
 Swift 預設傳入 `DeletionLimit(percent: 30, minFiles: 1)`。核心將 `percent` 限制在 1–100，`min_files` 至少為 1。缺少的檔案數須同時滿足 `deleted >= min_files` 與 `deleted * 100 >= total * percent` 才達門檻。
@@ -265,7 +265,38 @@ impl NotepadCore {
 }
 ```
 
-`columns` 為空陣列時使用預設的待辦、進行中、完成三欄。自訂欄名會去除首尾空白，空白或含換行的欄名會回傳 `InvalidInput`。
+`columns` 為空陣列時使用預設的 `To Do`、`In Progress`、`Done` 三欄。自訂欄名會去除首尾空白，空白或含換行的欄名會回傳 `InvalidInput`。
+
+## 9. 待辦清單與每日筆記
+
+格式見 `docs/ARCHITECTURE.md` 5.7（待辦清單筆記）與 3.8（每日筆記、行事曆）。與看板相同：純函式輸入整篇筆記文字、回傳修改後的整篇文字（front matter 不動），由 Swift 走一般的條件儲存。沒有修改的部分逐位元組保留。
+
+```rust
+#[derive(uniffi::Record)] pub struct TodoItem { pub text: String, pub done: bool, pub due: String }
+// text：項目第一行去掉勾選標記與結尾最後一個合法的「 📅 YYYY-MM-DD」（📅 前須為 ASCII 空白）；due：YYYY-MM-DD，沒有為 ""
+
+// index：項目索引，依出現順序從 0 起算；超出範圍回 InvalidInput。
+// item_text：去除首尾空白後不可空白、不可含換行，結尾也不可帶有「 📅 YYYY-MM-DD」到期日標記（請改用到期日欄位設定），否則回 InvalidInput。
+// due："" 或合法的 YYYY-MM-DD 日期（例如 2026-02-30 不合法），否則回 InvalidInput。
+#[uniffi::export] pub fn todo_parse(text: String) -> Option<Vec<TodoItem>>;   // 不是待辦清單筆記（沒有頂層 `todo: true`）回 None；沒有項目回空陣列
+#[uniffi::export] pub fn todo_add(text: String, item_text: String, due: String) -> Result<String, CoreError>;   // 未完成；加在最後一個項目之後，沒有項目時加在本文最後，必要時以空行分隔 HTML 區塊。無法插入有效項目時回 InvalidInput
+#[uniffi::export] pub fn todo_edit(text: String, index: u32, item_text: String) -> Result<String, CoreError>;  // 只換文字，保留勾選、到期日與清單項目的後續行
+#[uniffi::export] pub fn todo_set_done(text: String, index: u32, done: bool) -> Result<String, CoreError>;
+#[uniffi::export] pub fn todo_set_due(text: String, index: u32, due: String) -> Result<String, CoreError>;     // 只替換最後一個到期日標記（原本沒有則加在行尾）；"" 只移除最後一個標記，若剩餘第一行仍以「 📅 YYYY-MM-DD」結尾則將該 📅 前的 ASCII 空白轉成 U+00A0 以保留項目文字
+#[uniffi::export] pub fn todo_delete(text: String, index: u32) -> Result<String, CoreError>;                   // 連同該清單項目的後續行（不影響項目外的獨立程式碼區塊）
+
+#[uniffi::export]
+impl NotepadCore {
+    pub fn create_todo_list(&self, title: String, notebook: String) -> Result<NoteSummary, CoreError>;  // front matter 加 `todo: true`，本文空白
+    pub fn open_daily_note(&self, date: String, notebook: String) -> Result<NoteSummary, CoreError>;
+    // date：YYYY-MM-DD，不合法回 InvalidInput。已有 `daily: <date>` 的筆記時回傳建立時間最早的那篇（不改動任何檔案）；
+    // 沒有時建立標題為 date、front matter 加 `daily: <date>` 的筆記，放在 notebook（"" = Unfiled）。
+}
+```
+
+- 待辦清單筆記與每日筆記都是一般筆記：出現在 `list_vault`、可搬到任何筆記本、可在一般分頁編輯。
+- macOS 和 iOS App 用 `list_vault` 的 `is_todo` 找出所有待辦清單筆記、`read_note` 取全文再 `todo_parse`，需要自動建立清單時傳入標題 `Todo` 和筆記本 `""`（Unfiled）。
+- macOS 行事曆用 `NoteSummary.created`、`modified_unix`、`daily` 與待辦的 `due` 在本機時區分組。iOS App 在前景用 `todo_set_done` 與 `save_note_if_unchanged` 套用 Widget 的待處理操作，Widget 只讀寫 App Group。
 
 ## 變更紀錄
 
@@ -283,3 +314,6 @@ impl NotepadCore {
 | 2026-12-12 | 筆記本改為 App 內分類（M7）：移除 `tree`、`FolderNode` 與 `create_folder`／`rename_folder`／`delete_folder`／`move_folder`；新增 `NotebookInfo`、`list_notebooks`、`list_notes`、`create_notebook`、`rename_notebook`、`delete_notebook`、`merge_notebook`；`create_note`、`move_note`、`create_board` 的 `folder` 改為 `notebook`（筆記本 ULID，"" = 未分類）；`NoteSummary.folder` → `notebook`；`TrashEntry.original_folder` → `original_notebook`。 |
 | 2026-12-12 | 審查修正：`list_notebooks`＋`list_notes` 合併為 `list_vault`（回傳 `VaultListing`，一次索引更新、同一份快照）；`delete_notebook` 新增 `notes`（確認過的筆記 ID），在核心內一次完成移到垃圾桶與刪除。 |
 | 2026-12-13 | 升級至 UniFFI 0.33；API 不變。 |
+| 2026-12-13 | 新增第 9 節：`TodoItem`、`todo_parse`／`todo_add`／`todo_edit`／`todo_set_done`／`todo_set_due`／`todo_delete`、`create_todo_list`、`open_daily_note`；`NoteSummary` 新增 `is_todo`、`daily`。 |
+| 2026-12-13 | 介面與核心錯誤訊息改為全英文：看板預設欄名改為 `To Do`、`In Progress`、`Done`；衝突副本標題改為 `<title> (conflict YYYY-MM-DD)`（`conflicts()` 亦相容舊版 `(衝突 YYYY-MM-DD)`）；未分類群組改為 `Unfiled`。 |
+| 2026-12-13 | 補充 iOS App 使用待辦 API 套用 Widget 佇列的方式，以及條件儲存衝突的英文錯誤訊息。 |

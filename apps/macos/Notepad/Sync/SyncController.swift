@@ -104,17 +104,22 @@ final class SyncController: ObservableObject {
     private var pendingDeletion: PendingDeletion?
     private var dismissedDeletionFingerprints: Set<UInt64> = []
 
+    func canPrepareTodoList(for core: NotepadCore?) -> Bool {
+        guard let core, self.core === core, status == .idle else { return false }
+        return !isEnabled || lastSyncDate != nil
+    }
+
     var statusText: String {
         switch status {
         case .idle:
-            if !isEnabled { return "未啟用同步" }
-            return lastSyncDate == nil ? "尚未同步" : "已同步"
+            if !isEnabled { return "Sync is off" }
+            return lastSyncDate == nil ? "Never synced" : "Synced"
         case .syncing:
-            return "同步中"
+            return "Syncing"
         case .offline:
-            return "離線"
+            return "Offline"
         case .pausedForDeletion:
-            return "同步已暫停（大量刪除待確認）"
+            return "Sync paused. Review pending deletions."
         case .error(let message):
             return message
         }
@@ -327,7 +332,7 @@ final class SyncController: ObservableObject {
         if let coreError = error as? CoreError {
             switch coreError {
             case .Auth:
-                return .error("WebDAV 驗證失敗，請確認帳號、密碼與存取權限。")
+                return .error("WebDAV authentication failed. Check your username, password, and permissions.")
             case .Sync(let message):
                 // shortcut: FFI 只回傳錯誤字串，提供結構化網路錯誤後改用錯誤類別。
                 let detail = message.lowercased()
@@ -339,22 +344,22 @@ final class SyncController: ObservableObject {
                 }
                 if detail.contains("expected an http(s) webdav collection url") ||
                     detail.hasPrefix("webdav: relative url without a base") {
-                    return .error("WebDAV 伺服器網址無效。")
+                    return .error("The WebDAV server URL is invalid.")
                 }
                 if detail.contains("vault and remote folders overlap") {
-                    return .error("同步資料夾與筆記資料夾不可位於彼此的路徑內。")
+                    return .error("The sync folder and notes folder must be separate, with neither inside the other.")
                 }
-                return .error("同步失敗，請確認同步設定與遠端資料夾。")
+                return .error("Sync failed. Check your sync settings and remote folder.")
             case .MassDeletion:
                 return .pausedForDeletion
             case .Io:
-                return .error("無法讀寫同步所需的資料，請確認存取權限。")
+                return .error("Sync couldn’t access the files it needs. Check folder permissions.")
             case .InvalidInput:
-                return .error("同步設定有誤，請確認輸入的資料。")
+                return .error("Sync settings are invalid. Check the values you entered.")
             case .NotFound:
-                return .error("找不到同步所需的項目。")
+                return .error("An item needed for sync couldn’t be found.")
             case .Unsupported:
-                return .error("目前的系統不支援這項同步操作。")
+                return .error("This sync operation is unsupported on this platform.")
             }
         }
         if let networkError = error as? URLError {
@@ -366,7 +371,7 @@ final class SyncController: ObservableObject {
                 break
             }
         }
-        return .error("同步失敗，請稍後再試。")
+        return .error("Sync failed. Try again later.")
     }
 
     private func stopScheduler() {

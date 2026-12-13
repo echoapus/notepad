@@ -26,7 +26,7 @@ final class DraftTests: XCTestCase {
         editor.preserveUnsavedDraft()
 
         let notes = try core.listVault(order: .title).notes
-        let draft = try XCTUnwrap(notes.first { $0.title == "Test（未儲存的編輯）" })
+        let draft = try XCTUnwrap(notes.first { $0.title == "Test (Unsaved Edits)" })
         XCTAssertEqual(draft.notebook, "")
         XCTAssertTrue(try core.readNote(id: draft.id).text.contains("unsaved draft"))
         XCTAssertFalse(editor.isDirty)

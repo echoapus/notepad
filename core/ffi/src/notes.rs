@@ -31,6 +31,8 @@ pub struct NoteSummary {
     pub created: String,
     pub modified_unix: i64,
     pub is_kanban: bool,
+    pub is_todo: bool,
+    pub daily: String,
 }
 
 #[derive(uniffi::Record)]
@@ -262,7 +264,7 @@ impl NotepadCore {
             .extension()
             .and_then(|ext| ext.to_str())
             .ok_or_else(|| CoreError::InvalidInput {
-                message: format!("找不到圖片的副檔名：{path}"),
+                message: format!("Could not determine image file extension: {path}"),
             })?;
         Ok(self
             .lock()?
@@ -382,8 +384,36 @@ impl NotepadCore {
         validate_title(&title)?;
         let notebook = parse_notebook(&notebook)?;
         let state = self.lock()?;
-        let id = state.vault.create_note_with_text(&title, notebook, text)?;
-        state.update_note(id)
+        let guard = state.vault.lock()?;
+        let id = state
+            .vault
+            .create_note_with_text_locked(&title, notebook, text, &guard)?;
+        state.update_note_locked(id, &guard)
+    }
+
+    pub(crate) fn open_or_create_daily_note(
+        &self,
+        date: &str,
+        notebook: &str,
+        template: &str,
+    ) -> Result<NoteSummary, CoreError> {
+        let mut state = self.lock()?;
+        let guard = state.vault.lock()?;
+        state.refresh_index()?;
+        if let Some(entry) = state
+            .index
+            .list(notepad_index::TreeOrder::Created)?
+            .into_iter()
+            .find(|entry| entry.daily == date)
+        {
+            let known = state.notebook_ids()?;
+            return Ok(entry_summary(&entry, &known));
+        }
+        let notebook = parse_notebook(notebook)?;
+        let id = state
+            .vault
+            .create_note_with_text_locked(date, notebook, template, &guard)?;
+        state.update_note_locked(id, &guard)
     }
 
     pub(crate) fn vault(&self) -> Result<Vault, CoreError> {
@@ -410,7 +440,15 @@ impl State {
     }
 
     fn update_note(&self, id: NoteId) -> Result<NoteSummary, CoreError> {
-        let _guard = self.vault.lock()?;
+        let guard = self.vault.lock()?;
+        self.update_note_locked(id, &guard)
+    }
+
+    fn update_note_locked(
+        &self,
+        id: NoteId,
+        _lock: &std::fs::File,
+    ) -> Result<NoteSummary, CoreError> {
         let note = self.vault.read_note(id)?;
         self.index
             .upsert(&Entry::from_note(&note, SyncState::Modified))?;
@@ -454,7 +492,7 @@ fn parse_notebook(id: &str) -> Result<Option<NoteId>, CoreError> {
     canonical_id(id)
         .map(Some)
         .ok_or_else(|| CoreError::InvalidInput {
-            message: format!("無效的筆記本 ID：{id}"),
+            message: format!("Invalid notebook ID: {id}"),
         })
 }
 
@@ -467,14 +505,14 @@ fn known_notebook(vault: &Vault, raw: &str) -> String {
 
 fn parse_id(id: &str) -> Result<NoteId, CoreError> {
     canonical_id(id).ok_or_else(|| CoreError::InvalidInput {
-        message: format!("無效的筆記 ID：{id}"),
+        message: format!("Invalid note ID: {id}"),
     })
 }
 
 fn validate_title(title: &str) -> Result<(), CoreError> {
     if title.trim().is_empty() || title.chars().any(char::is_control) {
         return Err(CoreError::InvalidInput {
-            message: "筆記標題必須包含文字，且不能含控制字元".into(),
+            message: "Note title cannot be empty or contain control characters.".into(),
         });
     }
     Ok(())
@@ -500,6 +538,8 @@ fn note_summary(vault: &Vault, note: &Note) -> NoteSummary {
         created: note.created.clone(),
         modified_unix: unix_seconds(note.modified),
         is_kanban: notepad_kanban::is_board(&note.text),
+        is_todo: notepad_todo::is_todo_list(&note.text),
+        daily: notepad_todo::daily_date(&note.text).unwrap_or_default(),
     }
 }
 
@@ -517,18 +557,37 @@ fn entry_summary(entry: &Entry, known: &BTreeSet<String>) -> NoteSummary {
         created: entry.created.clone(),
         modified_unix: entry.modified.div_euclid(1_000),
         is_kanban: entry.is_kanban,
+        is_todo: entry.is_todo,
+        daily: entry.daily.clone(),
     }
 }
 
+fn is_conflict_date(date: &[u8]) -> bool {
+    date.len() == 10
+        && date.iter().enumerate().all(|(index, byte)| match index {
+            4 | 7 => *byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
+}
+
+fn strip_english_conflict(title: &str) -> Option<&str> {
+    let prefix = title.strip_suffix(')')?;
+    let date_start = prefix.len().checked_sub(10)?;
+    let date = prefix.as_bytes().get(date_start..)?;
+    if !is_conflict_date(date) {
+        return None;
+    }
+    let before_marker = prefix.get(..date_start)?.strip_suffix("(conflict ")?;
+    Some(before_marker.strip_suffix(' ').unwrap_or(before_marker))
+}
+
 fn conflict_original_title(title: &str) -> Option<&str> {
-    title.rmatch_indices("(衝突 ").find_map(|(start, marker)| {
-        let suffix = &title.as_bytes()[start + marker.len()..];
-        let date = suffix.get(..10)?;
-        (suffix.get(10) == Some(&b')')
-            && date.iter().enumerate().all(|(index, byte)| match index {
-                4 | 7 => *byte == b'-',
-                _ => byte.is_ascii_digit(),
-            }))
-        .then(|| title[..start].strip_suffix(' ').unwrap_or(&title[..start]))
+    strip_english_conflict(title).or_else(|| {
+        title.rmatch_indices("(衝突 ").find_map(|(start, marker)| {
+            let suffix = &title.as_bytes()[start + marker.len()..];
+            let date = suffix.get(..10)?;
+            (suffix.get(10) == Some(&b')') && is_conflict_date(date))
+                .then(|| title[..start].strip_suffix(' ').unwrap_or(&title[..start]))
+        })
     })
 }

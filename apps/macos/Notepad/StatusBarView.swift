@@ -14,18 +14,19 @@ struct StatusBarView: View {
     @State private var isShowingConflicts: Bool = false
 
     private static let timelineAnchor = Date()
-    private static let zhHantLocale = Locale(identifier: "zh_Hant_TW")
+    private static let englishLocale = Locale(identifier: "en_US")
 
     private static let numberFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
-        formatter.locale = zhHantLocale
+        formatter.locale = englishLocale
         formatter.numberStyle = .decimal
         return formatter
     }()
 
     private static let relativeDateFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
-        formatter.locale = zhHantLocale
+        formatter.locale = englishLocale
+        formatter.calendar = Calendar(identifier: .gregorian)
         formatter.unitsStyle = .full
         formatter.dateTimeStyle = .named
         return formatter
@@ -33,7 +34,8 @@ struct StatusBarView: View {
 
     private static let exactDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.locale = zhHantLocale
+        formatter.locale = englishLocale
+        formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
         return formatter
@@ -62,11 +64,11 @@ struct StatusBarView: View {
     var body: some View {
         HStack(spacing: 6) {
             if let selectionWords {
-                Text("選取 \(Self.formatCount(selectionWords)) 字")
+                Text("\(Self.formatCount(selectionWords)) selected")
                     .monospacedDigit()
                     .help(selectionWordHelpText(selectionWords: selectionWords))
             } else if let words {
-                Text("\(Self.formatCount(words)) 字")
+                Text("\(Self.formatCount(words)) \(words == 1 ? "word" : "words")")
                     .monospacedDigit()
             }
 
@@ -118,11 +120,11 @@ struct StatusBarView: View {
             Button {
                 isShowingConflicts.toggle()
             } label: {
-                Text("⚠ \(syncController.conflicts.count) 個衝突")
+                Text("⚠ \(syncController.conflicts.count) \(syncController.conflicts.count == 1 ? "conflict" : "conflicts")")
                     .foregroundStyle(.orange)
             }
             .buttonStyle(.plain)
-            .help("檢視並處理同步衝突")
+            .help("Review sync conflicts")
             .popover(isPresented: $isShowingConflicts, arrowEdge: .top) {
                 ConflictPopover(
                     conflicts: syncController.conflicts,
@@ -165,7 +167,7 @@ struct StatusBarView: View {
         case .error:
             HStack(spacing: 4) {
                 Image(systemName: "exclamationmark.circle.fill")
-                Text("同步失敗")
+                Text("Sync failed")
             }
             .foregroundStyle(.red)
         case .idle:
@@ -182,29 +184,29 @@ struct StatusBarView: View {
     private var syncHelpText: String {
         switch syncController.status {
         case .syncing:
-            return "正在同步…"
+            return "Syncing…"
         case .offline:
-            return "目前離線，點一下重試同步"
+            return "Offline. Click to retry sync."
         case .pausedForDeletion:
-            return "檢視大量刪除的確認選項"
+            return "Review pending deletions"
         case .error(let message):
-            return "\(message)（點一下重試）"
+            return "\(message) Click to retry."
         case .idle:
             guard syncController.isEnabled else {
-                return "尚未啟用同步，可在設定中設定同步帳號"
+                return "Sync is off. Set it up in Settings."
             }
             if let lastSyncDate = syncController.lastSyncDate {
-                return "上次同步：\(Self.exactDateString(for: lastSyncDate))（點一下立即同步）"
+                return "Last sync: \(Self.exactDateString(for: lastSyncDate)). Click to sync now."
             }
-            return "點一下立即同步"
+            return "Click to sync now"
         }
     }
 
     private func selectionWordHelpText(selectionWords: UInt32) -> String {
         if let words {
-            return "已選取 \(Self.formatCount(selectionWords)) 字，全文共 \(Self.formatCount(words)) 字"
+            return "Selected words: \(Self.formatCount(selectionWords)) of \(Self.formatCount(words))"
         }
-        return "已選取 \(Self.formatCount(selectionWords)) 字"
+        return "Selected words: \(Self.formatCount(selectionWords))"
     }
 
     private static func formatCount(_ count: UInt32) -> String {
@@ -214,10 +216,10 @@ struct StatusBarView: View {
     fileprivate static func savedTimeText(for date: Date, relativeTo now: Date) -> String {
         let elapsed = now.timeIntervalSince(date)
         if elapsed < 60 && elapsed > -60 {
-            return "已儲存 · 剛剛"
+            return "Saved · just now"
         }
         let relative = relativeDateFormatter.localizedString(for: date, relativeTo: now)
-        return "已儲存 · \(relative)"
+        return "Saved · \(relative)"
     }
 
     fileprivate static func exactDateString(for date: Date) -> String {
@@ -232,6 +234,6 @@ private struct SavedTimeText: View {
     var body: some View {
         Text(StatusBarView.savedTimeText(for: lastSaved, relativeTo: referenceDate))
             .monospacedDigit()
-            .help("上次儲存：\(StatusBarView.exactDateString(for: lastSaved))")
+            .help("Last saved: \(StatusBarView.exactDateString(for: lastSaved))")
     }
 }

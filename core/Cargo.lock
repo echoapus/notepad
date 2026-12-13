@@ -1424,6 +1424,7 @@ dependencies = [
  "notepad-stats",
  "notepad-sync",
  "notepad-theme",
+ "notepad-todo",
  "notepad-vault",
  "percent-encoding",
  "thiserror",
@@ -1451,6 +1452,7 @@ name = "notepad-index"
 version = "0.1.0"
 dependencies = [
  "notepad-kanban",
+ "notepad-todo",
  "notepad-vault",
  "rusqlite",
  "tempfile",
@@ -1518,6 +1520,14 @@ dependencies = [
  "notepad-codehl",
  "serde",
  "toml",
+]
+
+[[package]]
+name = "notepad-todo"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+ "thiserror",
 ]
 
 [[package]]

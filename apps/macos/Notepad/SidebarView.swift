@@ -26,11 +26,11 @@ private enum SidebarPrompt: Identifiable {
     var textFields: TextFields? {
         switch self {
         case .newNotebook:
-            return ("新增筆記本", "輸入筆記本名稱", "", "建立", false)
+            return ("New Notebook", "Notebook Name", "", "Create", false)
         case .renameNote(let note):
-            return ("重新命名筆記", "輸入新標題", note.title, "重新命名", true)
+            return ("Rename Note", "New Title", note.title, "Rename", true)
         case .renameNotebook(let notebook):
-            return ("重新命名筆記本", "輸入新筆記本名稱", notebook.title, "重新命名", false)
+            return ("Rename Notebook", "New Notebook Name", notebook.title, "Rename", false)
         case .moveNote:
             return nil
         }
@@ -44,14 +44,19 @@ private enum NotebookConfirmation {
     var title: String {
         switch self {
         case .delete(let notebook, _):
-            return "刪除「\(notebook.title)」？"
+            return "Delete “\(notebook.title)”?"
         case .merge(let source, let destination):
-            return "合併「\(source.title)」到「\(destination.title)」？"
+            return "Merge “\(source.title)” into “\(destination.title)”?"
         }
     }
 }
 
 struct SidebarView: View {
+    private enum FlatList: Equatable {
+        case allNotes
+        case kanban
+    }
+
     @EnvironmentObject private var appState: AppState
 
     @State private var filterText: String = ""
@@ -59,27 +64,26 @@ struct SidebarView: View {
     @State private var notebookConfirmation: NotebookConfirmation?
     @State private var isRootDropTargeted: Bool = false
     @State private var collapsedNotebooks: Set<String> = []
+    @State private var flatList: FlatList?
     @FocusState private var isTreeFocused: Bool
 
     private var trimmedFilter: String {
         filterText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var notesByNotebook: [String: [NoteSummary]] {
+    private var filteredNotes: [NoteSummary] {
         let query = trimmedFilter
-        let notebookIDs = Set(appState.notebooks.map(\.id))
-        let notes = appState.notes.filter { note in
-            let title = note.title.isEmpty ? "未命名筆記" : note.title
+        return appState.notes.filter { note in
+            let title = note.title.isEmpty ? "Untitled Note" : note.title
             return query.isEmpty || title.localizedCaseInsensitiveContains(query)
-        }
-        return Dictionary(grouping: notes) { note in
-            notebookIDs.contains(note.notebook) ? note.notebook : ""
         }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             headerBar
+            Divider()
+            shortcuts
             Divider()
             treeContent
             Divider()
@@ -104,24 +108,25 @@ struct SidebarView: View {
             ),
             presenting: notebookConfirmation
         ) { confirmation in
-            Button("取消", role: .cancel) {}
+            Button("Cancel", role: .cancel) {}
             switch confirmation {
             case .delete(let notebook, let noteIDs):
-                Button("刪除筆記本", role: .destructive) {
+                Button("Delete Notebook", role: .destructive) {
                     appState.deleteNotebook(id: notebook.id, noteIDs: noteIDs)
                 }
             case .merge(let source, let destination):
-                Button("合併") {
+                Button("Merge") {
                     appState.mergeNotebook(from: source.id, into: destination.id)
                 }
             }
         } message: { confirmation in
             if case .delete(_, let noteIDs) = confirmation {
-                Text("其中的 \(noteIDs.count) 則筆記將移到垃圾桶。")
+                Text("\(noteIDs.count) \(noteIDs.count == 1 ? "note" : "notes") will move to Trash.")
             }
         }
         .onChange(of: appState.vaultPath) {
             collapsedNotebooks.removeAll()
+            flatList = nil
             activePrompt = nil
             notebookConfirmation = nil
         }
@@ -136,7 +141,7 @@ struct SidebarView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                TextField("篩選標題…", text: $filterText)
+                TextField("Filter by title…", text: $filterText)
                     .textFieldStyle(.plain)
                     .font(.callout)
 
@@ -149,8 +154,8 @@ struct SidebarView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("清除篩選")
-                    .accessibilityLabel("清除篩選")
+                    .help("Clear Filter")
+                    .accessibilityLabel("Clear Filter")
                 }
             }
             .padding(.horizontal, 7)
@@ -169,9 +174,9 @@ struct SidebarView: View {
                     appState.setTreeOrder(.title)
                 } label: {
                     if appState.treeOrder == .title {
-                        Label("依標題排序", systemImage: "checkmark")
+                        Label("Sort by Title", systemImage: "checkmark")
                     } else {
-                        Text("依標題排序")
+                        Text("Sort by Title")
                     }
                 }
 
@@ -179,9 +184,9 @@ struct SidebarView: View {
                     appState.setTreeOrder(.created)
                 } label: {
                     if appState.treeOrder == .created {
-                        Label("依建立時間排序", systemImage: "checkmark")
+                        Label("Sort by Date Created", systemImage: "checkmark")
                     } else {
-                        Text("依建立時間排序")
+                        Text("Sort by Date Created")
                     }
                 }
 
@@ -189,9 +194,9 @@ struct SidebarView: View {
                     appState.setTreeOrder(.modified)
                 } label: {
                     if appState.treeOrder == .modified {
-                        Label("依修改時間排序", systemImage: "checkmark")
+                        Label("Sort by Date Modified", systemImage: "checkmark")
                     } else {
-                        Text("依修改時間排序")
+                        Text("Sort by Date Modified")
                     }
                 }
             } label: {
@@ -200,8 +205,9 @@ struct SidebarView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("排序方式")
-            .accessibilityLabel("排序方式")
+            .disabled(flatList != nil)
+            .help("Sort Options")
+            .accessibilityLabel("Sort Options")
 
             Button {
                 activePrompt = .newNotebook
@@ -210,8 +216,8 @@ struct SidebarView: View {
                     .font(.callout)
             }
             .buttonStyle(.borderless)
-            .help("新增筆記本")
-            .accessibilityLabel("新增筆記本")
+            .help("New Notebook")
+            .accessibilityLabel("New Notebook")
 
             Button {
                 appState.createNote()
@@ -220,8 +226,8 @@ struct SidebarView: View {
                     .font(.callout)
             }
             .buttonStyle(.borderless)
-            .help("新增筆記 (⌘N)")
-            .accessibilityLabel("新增筆記")
+            .help("New Note (⌘N)")
+            .accessibilityLabel("New Note")
 
             Button {
                 appState.createBoard()
@@ -230,8 +236,8 @@ struct SidebarView: View {
                     .font(.callout)
             }
             .buttonStyle(.borderless)
-            .help("新增看板 (⌘⇧N)")
-            .accessibilityLabel("新增看板")
+            .help("New Kanban Board (⌘⇧N)")
+            .accessibilityLabel("New Kanban Board")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -239,16 +245,80 @@ struct SidebarView: View {
 
     // MARK: - Tree Content
 
+    private var shortcuts: some View {
+        VStack(spacing: 2) {
+            shortcutRow("All Notes", icon: "doc.on.doc", isSelected: flatList == .allNotes) {
+                flatList = flatList == .allNotes ? nil : .allNotes
+            }
+            shortcutRow("Kanban", icon: "rectangle.split.3x1", isSelected: flatList == .kanban) {
+                flatList = flatList == .kanban ? nil : .kanban
+            }
+            ForEach([TabMode.todo, .calendar], id: \.self) { mode in
+                shortcutRow(
+                    mode.shortcutTitle ?? "", icon: mode.shortcutIcon ?? "",
+                    isSelected: appState.selectedTab?.mode == mode
+                ) {
+                    appState.openShortcut(mode)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Shortcuts")
+    }
+
+    private func shortcutRow(_ title: String, icon: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .accessibilityHidden(true)
+                Text(title)
+                Spacer(minLength: 0)
+            }
+            .font(.callout)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+            .background(
+                isSelected ? Color.accentColor.opacity(0.18) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
     private var treeContent: some View {
-        let groups = notesByNotebook
-        let notebooks = appState.notebooks.filter { trimmedFilter.isEmpty || groups[$0.id] != nil }
+        let filtered = filteredNotes
+        let notebookIDs = Set(appState.notebooks.map(\.id))
+        let groups = Dictionary(grouping: filtered) { notebookIDs.contains($0.notebook) ? $0.notebook : "" }
+        let notebooks = appState.notebooks.filter { flatList != nil || trimmedFilter.isEmpty || groups[$0.id] != nil }
+        let flatNotes = flatList.map { mode in
+            filtered.filter { mode == .allNotes || $0.isKanban }
+                .sorted {
+                    if $0.modifiedUnix != $1.modifiedUnix { return $0.modifiedUnix > $1.modifiedUnix }
+                    if $0.title != $1.title { return $0.title < $1.title }
+                    return $0.id < $1.id
+                }
+        }
 
         return GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            if notebooks.isEmpty && groups.isEmpty {
+                            if let flatNotes {
+                                if flatNotes.isEmpty {
+                                    emptyTreePlaceholder
+                                }
+                                ForEach(flatNotes, id: \.id) { note in
+                                    NoteRowView(note: note, onPrompt: { activePrompt = $0 }, onOpenNote: selectNote)
+                                        .id(note.id)
+                                }
+                                Divider().padding(.vertical, 4)
+                            } else if notebooks.isEmpty && groups.isEmpty {
                                 if appState.isLoadingTree && appState.notes.isEmpty && appState.notebooks.isEmpty {
                                     ProgressView()
                                         .frame(maxWidth: .infinity)
@@ -260,8 +330,8 @@ struct SidebarView: View {
                             ForEach(notebooks, id: \.id) { notebook in
                                 notebookSection(notebook, notes: groups[notebook.id] ?? [])
                             }
-                            if let uncategorized = groups[""] {
-                                notebookSection(nil, notes: uncategorized)
+                            if groups[""] != nil || flatList != nil {
+                                notebookSection(nil, notes: groups[""] ?? [])
                             }
                         }
                         .padding(.top, 6)
@@ -274,7 +344,7 @@ struct SidebarView: View {
                 .focused($isTreeFocused)
                 .onMoveCommand { direction in
                     let sectionIDs = notebooks.map(\.id) + [""]
-                    let visibleNotes = sectionIDs
+                    let visibleNotes = flatNotes ?? sectionIDs
                         .filter { !trimmedFilter.isEmpty || !collapsedNotebooks.contains($0) }
                         .flatMap { groups[$0] ?? [] }
                     if let note = adjacentVisibleNote(direction, notes: visibleNotes) {
@@ -286,17 +356,17 @@ struct SidebarView: View {
         }
         .contentShape(Rectangle())
         .contextMenu {
-            Button("新增筆記") {
+            Button("New Note") {
                 appState.createNote(in: "")
             }
-            Button("新增看板") {
+            Button("New Kanban Board") {
                 appState.createBoard(in: "")
             }
-            Button("新增筆記本") {
+            Button("New Notebook") {
                 activePrompt = .newNotebook
             }
             Divider()
-            Button("在 Finder 中顯示") {
+            Button("Show in Finder") {
                 appState.revealVaultInFinder()
             }
         }
@@ -321,22 +391,24 @@ struct SidebarView: View {
     private var emptyTreePlaceholder: some View {
         VStack(spacing: 8) {
             if trimmedFilter.isEmpty {
-                Text("尚無筆記")
+                Text(flatList == .kanban ? "No kanban boards" : "No notes")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                Button("新增第一則筆記") {
-                    appState.createNote()
+                if flatList != .kanban {
+                    Button("New Note") {
+                        appState.createNote()
+                    }
+                    .buttonStyle(.link)
+                    .font(.callout)
                 }
-                .buttonStyle(.link)
-                .font(.callout)
 
-                Button("新增看板") {
+                Button("New Kanban Board") {
                     appState.createBoard()
                 }
                 .buttonStyle(.link)
                 .font(.callout)
             } else {
-                Text("找不到符合「\(trimmedFilter)」的筆記")
+                Text("No notes match “\(trimmedFilter)”")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -353,12 +425,12 @@ struct SidebarView: View {
             Button {
                 appState.isShowingTrash = true
             } label: {
-                Label("垃圾桶", systemImage: "trash")
+                Label("Trash", systemImage: "trash")
                     .font(.callout)
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
-            .help("檢視已刪除的筆記")
+            .help("View deleted notes")
 
             Spacer()
         }
@@ -387,6 +459,10 @@ struct SidebarView: View {
             notebook: notebook,
             notes: notes,
             forceExpanded: !trimmedFilter.isEmpty,
+            onReturnToGrouped: flatList == nil ? nil : {
+                collapsedNotebooks.remove(notebook?.id ?? "")
+                flatList = nil
+            },
             collapsedNotebooks: $collapsedNotebooks,
             onPrompt: { activePrompt = $0 },
             onConfirm: { notebookConfirmation = $0 },
@@ -416,6 +492,7 @@ private struct NotebookSectionView: View {
     let notebook: NotebookInfo?
     let notes: [NoteSummary]
     let forceExpanded: Bool
+    let onReturnToGrouped: (() -> Void)?
     @Binding var collapsedNotebooks: Set<String>
     let onPrompt: (SidebarPrompt) -> Void
     let onConfirm: (NotebookConfirmation) -> Void
@@ -427,8 +504,12 @@ private struct NotebookSectionView: View {
 
     private var expandedBinding: Binding<Bool> {
         Binding(
-            get: { forceExpanded || !collapsedNotebooks.contains(notebookID) },
+            get: { onReturnToGrouped == nil && (forceExpanded || !collapsedNotebooks.contains(notebookID)) },
             set: { isExpanded in
+                if let onReturnToGrouped {
+                    onReturnToGrouped()
+                    return
+                }
                 guard !forceExpanded else { return }
                 if isExpanded {
                     collapsedNotebooks.remove(notebookID)
@@ -462,18 +543,18 @@ private struct NotebookSectionView: View {
                 }
             }
             .contextMenu {
-                Button("新增筆記") {
+                Button("New Note") {
                     appState.createNote(in: notebookID)
                 }
-                Button("新增看板") {
+                Button("New Kanban Board") {
                     appState.createBoard(in: notebookID)
                 }
                 if let notebook {
                     Divider()
-                    Button("重新命名筆記本") {
+                    Button("Rename Notebook") {
                         onPrompt(.renameNotebook(notebook))
                     }
-                    Button("刪除筆記本…", role: .destructive) {
+                    Button("Delete Notebook…", role: .destructive) {
                         let noteIDs = Set(appState.notes.lazy.filter { $0.notebook == notebook.id }.map(\.id))
                         onConfirm(.delete(notebook, noteIDs))
                     }
@@ -501,13 +582,14 @@ private struct NotebookSectionView: View {
         }
     }
 
+    @ViewBuilder
     private var header: some View {
-        HStack(spacing: 6) {
+        let label = HStack(spacing: 6) {
             Image(systemName: expandedBinding.wrappedValue ? "book.fill" : "book.closed")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
-            Text(notebook?.title ?? "未分類")
+            Text(notebook?.title ?? "Unfiled")
                 .font(.callout)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -528,6 +610,16 @@ private struct NotebookSectionView: View {
                     lineWidth: 1
                 )
         )
+
+        if let onReturnToGrouped {
+            label
+                .onTapGesture { onReturnToGrouped() }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { onReturnToGrouped() }
+        } else {
+            label
+        }
     }
 }
 
@@ -541,7 +633,7 @@ private struct NoteRowView: View {
     let onOpenNote: (NoteSummary) -> Void
 
     private var displayTitle: String {
-        note.title.isEmpty ? "未命名筆記" : note.title
+        note.title.isEmpty ? "Untitled Note" : note.title
     }
 
     private var isSelected: Bool {
@@ -549,7 +641,11 @@ private struct NoteRowView: View {
     }
 
     private var isConflictCopy: Bool {
-        note.title.contains("(衝突 ")
+        // \z 確保英文標記位於標題的絕對結尾。
+        note.title.range(
+            of: #"\(conflict [0-9]{4}-[0-9]{2}-[0-9]{2}\)\z|\(衝突 [0-9]{4}-[0-9]{2}-[0-9]{2}\)"#,
+            options: .regularExpression
+        ) != nil
     }
 
     private var iconName: String {
@@ -601,7 +697,7 @@ private struct NoteRowView: View {
         .accessibilityAction {
             onOpenNote(note)
         }
-        .help(isConflictCopy ? "同步衝突副本：\(displayTitle)" : displayTitle)
+        .help(isConflictCopy ? "Sync conflict copy: \(displayTitle)" : displayTitle)
         .draggable(DragPayload.note(note.id)) {
             Label(displayTitle, systemImage: note.isKanban ? "rectangle.split.3x1" : "doc.text")
                 .padding(.horizontal, 10)
@@ -609,24 +705,24 @@ private struct NoteRowView: View {
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .contextMenu {
-            Button("新增筆記") {
+            Button("New Note") {
                 appState.createNote(in: note.notebook)
             }
-            Button("新增看板") {
+            Button("New Kanban Board") {
                 appState.createBoard(in: note.notebook)
             }
-            Button("重新命名") {
+            Button("Rename") {
                 onPrompt(.renameNote(note))
             }
-            Button("移至筆記本…") {
+            Button("Move to Notebook…") {
                 onPrompt(.moveNote(note))
             }
             Divider()
-            Button("在 Finder 中顯示") {
+            Button("Show in Finder") {
                 appState.revealNoteInFinder(note)
             }
             Divider()
-            Button("刪除（移到垃圾桶）", role: .destructive) {
+            Button("Move to Trash", role: .destructive) {
                 appState.deleteNote(id: note.id)
             }
         }
@@ -642,10 +738,10 @@ private struct NotebookPickerSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("移至筆記本")
+            Text("Move to Notebook")
                 .font(.headline)
             List {
-                destination("未分類", id: "")
+                destination("Unfiled", id: "")
                 ForEach(notebooks, id: \.id) { notebook in
                     destination(notebook.title, id: notebook.id)
                 }
@@ -653,7 +749,7 @@ private struct NotebookPickerSheet: View {
 
             HStack {
                 Spacer()
-                Button("取消", role: .cancel) {
+                Button("Cancel", role: .cancel) {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -706,7 +802,7 @@ private struct SidebarTextPromptSheet: View {
 
             HStack {
                 Spacer()
-                Button("取消", role: .cancel) {
+                Button("Cancel", role: .cancel) {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)

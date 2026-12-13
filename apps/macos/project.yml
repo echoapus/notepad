@@ -60,7 +60,7 @@ targets:
     info:
       path: Notepad/Info.plist
       properties:
-        CFBundleDisplayName: 筆記
+        CFBundleDisplayName: Notepad
         CFBundleName: $(PRODUCT_NAME)
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"

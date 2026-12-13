@@ -34,7 +34,7 @@ pub enum Error {
     Busy,
     #[error("file changed during sync: {0}")]
     Changed(String),
-    #[error("請確認同步刪除範圍（{total} 個已同步檔案中有 {deleted} 個缺少）。")]
+    #[error("Confirm sync deletions ({deleted} of {total} synced files are missing).")]
     MassDeletion {
         deleted: usize,
         total: usize,

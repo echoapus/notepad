@@ -169,7 +169,7 @@ fn format_bold_round_trip_and_additional_commands() {
         .arg("table")
         .arg("2x3");
     let table_out = run_ok(&mut table_cmd);
-    assert!(table_out.contains("| 欄 1 | 欄 2 | 欄 3 |"));
+    assert!(table_out.contains("| Column 1 | Column 2 | Column 3 |"));
 
     let mut cb_cmd = notepad_cmd();
     cb_cmd

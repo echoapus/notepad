@@ -45,7 +45,7 @@ private struct IndexedKanbanCard: Identifiable {
 
 private struct KanbanStaleContentError: LocalizedError {
     var errorDescription: String? {
-        "看板內容已變更，請再試一次。"
+        "The board changed. Try again."
     }
 }
 
@@ -118,11 +118,11 @@ struct KanbanBoardView: View {
                 boardContent(board)
             } else {
                 ContentUnavailableView {
-                    Label("此筆記目前不是看板格式", systemImage: "rectangle.split.3x1")
+                    Label("This note isn’t a kanban board", systemImage: "rectangle.split.3x1")
                 } description: {
-                    Text("請在 front matter 中保留「kanban: true」，或切換至 Markdown 編輯模式檢視原文。")
+                    Text("Keep “kanban: true” in the front matter or switch to the editor to view the Markdown.")
                 } actions: {
-                    Button("切換至編輯") {
+                    Button("Switch to Editor") {
                         appState.updateTabMode(id: tabID, mode: .edit)
                     }
                     .buttonStyle(.borderedProminent)
@@ -138,23 +138,23 @@ struct KanbanBoardView: View {
             }
         }
         .alert(
-            "刪除欄位「\(pendingColumnDeletion?.title ?? "")」？",
+            "Delete the “\(pendingColumnDeletion?.title ?? "")” column?",
             isPresented: Binding(
                 get: { pendingColumnDeletion != nil },
                 set: { if !$0 { pendingColumnDeletion = nil } }
             ),
             presenting: pendingColumnDeletion
         ) { deletion in
-            Button("取消", role: .cancel) {
+            Button("Cancel", role: .cancel) {
                 pendingColumnDeletion = nil
             }
-            Button("刪除", role: .destructive) {
+            Button("Delete", role: .destructive) {
                 pendingColumnDeletion = nil
                 deleteColumn(at: deletion.index, expectedTitle: deletion.title)
             }
             .disabled(controller.isNotebookChangeLocked)
         } message: { deletion in
-            Text("確定要刪除欄位「\(deletion.title)」（共有 \(deletion.cardCount) 張卡片）嗎？欄位內的所有文字（包含非卡片內容）也會一併刪除，可使用 ⌘Z 復原。")
+            Text("Deleting “\(deletion.title)” removes all its text and cards (\(deletion.cardCount)). Press ⌘Z to undo.")
         }
     }
 
@@ -381,7 +381,7 @@ struct KanbanBoardView: View {
     private func addCard(to columnIndex: Int, text rawText: String) {
         let sanitized = sanitizeSingleLine(rawText)
         guard !sanitized.isEmpty else { return }
-        applyKanbanMutation(actionName: "新增卡片") { current in
+        applyKanbanMutation(actionName: "Add Card") { current in
             try kanbanAddCard(
                 text: current,
                 column: UInt32(clamping: columnIndex),
@@ -402,7 +402,7 @@ struct KanbanBoardView: View {
             appState.presentError(KanbanStaleContentError())
             return
         }
-        applyKanbanMutation(actionName: "編輯卡片") { current in
+        applyKanbanMutation(actionName: "Edit Card") { current in
             try kanbanEditCard(
                 text: current,
                 column: UInt32(clamping: target.column),
@@ -413,7 +413,7 @@ struct KanbanBoardView: View {
     }
 
     private func deleteCard(column columnIndex: Int, index cardIndex: Int) {
-        applyKanbanMutation(actionName: "刪除卡片") { current in
+        applyKanbanMutation(actionName: "Delete Card") { current in
             try kanbanDeleteCard(
                 text: current,
                 column: UInt32(clamping: columnIndex),
@@ -423,7 +423,7 @@ struct KanbanBoardView: View {
     }
 
     private func setCardDone(column columnIndex: Int, index cardIndex: Int, done: Bool) {
-        applyKanbanMutation(actionName: done ? "標記卡片完成" : "取消卡片完成") { current in
+        applyKanbanMutation(actionName: done ? "Mark Card Complete" : "Mark Card Incomplete") { current in
             try kanbanSetCardDone(
                 text: current,
                 column: UInt32(clamping: columnIndex),
@@ -473,7 +473,7 @@ struct KanbanBoardView: View {
         }
 
         let autoDone = appState.kanbanAutoDone
-        applyKanbanMutation(actionName: "移動卡片") { current in
+        applyKanbanMutation(actionName: "Move Card") { current in
             try kanbanMoveCard(
                 text: current,
                 fromColumn: UInt32(clamping: source.column),
@@ -501,7 +501,7 @@ struct KanbanBoardView: View {
         }
 
         let autoDone = appState.kanbanAutoDone
-        applyKanbanMutation(actionName: "移動卡片") { current in
+        applyKanbanMutation(actionName: "Move Card") { current in
             try kanbanMoveCard(
                 text: current,
                 fromColumn: UInt32(clamping: target.column),
@@ -531,7 +531,7 @@ struct KanbanBoardView: View {
 
         let destinationIndex = board.columns[targetColumn].cards.count
         let autoDone = appState.kanbanAutoDone
-        applyKanbanMutation(actionName: "移動卡片") { current in
+        applyKanbanMutation(actionName: "Move Card") { current in
             try kanbanMoveCard(
                 text: current,
                 fromColumn: UInt32(clamping: target.column),
@@ -546,7 +546,7 @@ struct KanbanBoardView: View {
     private func addColumn(title rawTitle: String) {
         let sanitized = sanitizeSingleLine(rawTitle)
         guard !sanitized.isEmpty else { return }
-        applyKanbanMutation(actionName: "新增欄位") { current in
+        applyKanbanMutation(actionName: "Add Column") { current in
             try kanbanAddColumn(text: current, title: sanitized)
         }
     }
@@ -554,7 +554,7 @@ struct KanbanBoardView: View {
     private func renameColumn(at columnIndex: Int, to rawTitle: String) {
         let sanitized = sanitizeSingleLine(rawTitle)
         guard !sanitized.isEmpty else { return }
-        applyKanbanMutation(actionName: "重新命名欄位") { current in
+        applyKanbanMutation(actionName: "Rename Column") { current in
             try kanbanRenameColumn(
                 text: current,
                 column: UInt32(clamping: columnIndex),
@@ -572,14 +572,14 @@ struct KanbanBoardView: View {
             appState.presentError(KanbanStaleContentError())
             return
         }
-        applyKanbanMutation(actionName: "刪除欄位") { current in
+        applyKanbanMutation(actionName: "Delete Column") { current in
             try kanbanDeleteColumn(text: current, column: UInt32(clamping: columnIndex))
         }
     }
 
     private func moveColumn(from fromIndex: Int, to toIndex: Int) {
         guard fromIndex != toIndex, fromIndex >= 0, toIndex >= 0 else { return }
-        applyKanbanMutation(actionName: "移動欄位") { current in
+        applyKanbanMutation(actionName: "Move Column") { current in
             try kanbanMoveColumn(
                 text: current,
                 from: UInt32(clamping: fromIndex),
@@ -595,7 +595,7 @@ struct KanbanBoardView: View {
                 let link = try await Task.detached(priority: .userInitiated) {
                     try core.noteLink(noteId: droppedNoteID)
                 }.value
-                applyKanbanMutation(actionName: "新增筆記卡片") { current in
+                applyKanbanMutation(actionName: "Add Note Card") { current in
                     let added = try kanbanAddCard(
                         text: current,
                         column: UInt32(clamping: columnIndex),
@@ -654,7 +654,7 @@ struct KanbanBoardView: View {
                     return
                 }
                 let updatedCardText = target.originalText.isEmpty ? link : "\(target.originalText) \(link)"
-                applyKanbanMutation(actionName: "新增連結筆記") { current in
+                applyKanbanMutation(actionName: "Add Linked Note") { current in
                     try kanbanEditCard(
                         text: current,
                         column: UInt32(clamping: target.column),
@@ -869,7 +869,7 @@ private struct KanbanColumnView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         dropIndicator(visible: shouldShowDropIndicator(forSlot: column.cards.count))
                         if column.cards.isEmpty {
-                            Text("拖曳卡片到這裡")
+                            Text("Drag cards here")
                                 .font(.callout)
                                 .foregroundStyle(.tertiary)
                                 .frame(maxWidth: .infinity, minHeight: 72, alignment: .center)
@@ -946,7 +946,7 @@ private struct KanbanColumnView: View {
     private var headerView: some View {
         HStack(spacing: 6) {
             if isRenaming {
-                TextField("欄位名稱", text: $draftTitle)
+                TextField("Column Name", text: $draftTitle)
                     .textFieldStyle(.roundedBorder)
                     .font(.headline)
                     .focused($isRenameFocused)
@@ -991,8 +991,8 @@ private struct KanbanColumnView: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("欄位選項")
-            .accessibilityLabel("欄位選項")
+            .help("Column Options")
+            .accessibilityLabel("Column Options")
         }
         .padding(.horizontal, 2)
         .contentShape(Rectangle())
@@ -1003,29 +1003,29 @@ private struct KanbanColumnView: View {
 
     @ViewBuilder
     private var columnMenuItems: some View {
-        Button("重新命名") {
+        Button("Rename") {
             onBeginRename()
         }
-        Button("向左移") {
+        Button("Move Left") {
             onMoveColumn(columnIndex, columnIndex - 1)
         }
         .disabled(columnIndex == 0)
 
-        Button("向右移") {
+        Button("Move Right") {
             onMoveColumn(columnIndex, columnIndex + 1)
         }
         .disabled(columnIndex >= columnCount - 1)
 
         Divider()
 
-        Button("刪除欄位", role: .destructive) {
+        Button("Delete Column", role: .destructive) {
             onRequestDeleteColumn()
         }
     }
 
     private var addCardFooter: some View {
         HStack(spacing: 6) {
-            TextField("＋ 新增卡片", text: $newCardText)
+            TextField("Add a card", text: $newCardText)
                 .textFieldStyle(.plain)
                 .font(.system(size: cardFontSize))
                 .focused($isNewCardFocused)
@@ -1046,8 +1046,8 @@ private struct KanbanColumnView: View {
                         .foregroundStyle(Color.accentColor)
                 }
                 .buttonStyle(.plain)
-                .help("新增卡片")
-                .accessibilityLabel("新增卡片")
+                .help("Add Card")
+                .accessibilityLabel("Add Card")
             }
         }
         .padding(.horizontal, 8)
@@ -1185,7 +1185,7 @@ private struct KanbanCardView: View {
                     .padding(.top, 1)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(card.done ? "將「\(card.text)」標記為未完成" : "將「\(card.text)」標記為完成")
+            .accessibilityLabel(card.done ? "Mark “\(card.text)” incomplete" : "Mark “\(card.text)” complete")
 
             Text(KanbanCardMarkdown.attributedString(from: card.text))
                 .font(.system(size: cardFontSize))
@@ -1212,19 +1212,19 @@ private struct KanbanCardView: View {
         )
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(card.text)，\(card.done ? "已完成" : "未完成")")
-        .accessibilityAction(named: "編輯", onBeginEdit)
-        .accessibilityAction(named: "新增連結筆記", onAddLinkedNote)
-        .accessibilityAction(named: "刪除", onDelete)
+        .accessibilityLabel("\(card.text), \(card.done ? "complete" : "incomplete")")
+        .accessibilityAction(named: "Edit", onBeginEdit)
+        .accessibilityAction(named: "Add Linked Note", onAddLinkedNote)
+        .accessibilityAction(named: "Delete", onDelete)
         .accessibilityActions {
             if cardIndex > 0 {
-                Button("上移", action: onMoveUp)
+                Button("Move Up", action: onMoveUp)
             }
             if cardIndex < cardCountInColumn - 1 {
-                Button("下移", action: onMoveDown)
+                Button("Move Down", action: onMoveDown)
             }
             ForEach(otherColumns) { target in
-                Button("移至欄位：\(target.title)") {
+                Button("Move to “\(target.title)”") {
                     onMoveToColumn(target.index)
                 }
             }
@@ -1233,23 +1233,23 @@ private struct KanbanCardView: View {
             onBeginEdit()
         }
         .contextMenu {
-            Button("編輯") {
+            Button("Edit") {
                 onBeginEdit()
             }
-            Button("新增連結筆記…") {
+            Button("Add Linked Note…") {
                 onAddLinkedNote()
             }
             Divider()
-            Button("上移") {
+            Button("Move Up") {
                 onMoveUp()
             }
             .disabled(cardIndex == 0)
-            Button("下移") {
+            Button("Move Down") {
                 onMoveDown()
             }
             .disabled(cardIndex >= cardCountInColumn - 1)
             if !otherColumns.isEmpty {
-                Menu("移至欄位") {
+                Menu("Move to Column") {
                     ForEach(otherColumns) { target in
                         Button(target.title) {
                             onMoveToColumn(target.index)
@@ -1260,13 +1260,13 @@ private struct KanbanCardView: View {
             if !card.links.isEmpty {
                 Divider()
                 ForEach(Array(card.links.enumerated()), id: \.offset) { _, href in
-                    Button("開啟連結：\(KanbanCardMarkdown.displayLabel(for: href))") {
+                    Button("Open Link: \(KanbanCardMarkdown.displayLabel(for: href))") {
                         onOpenLink(href)
                     }
                 }
             }
             Divider()
-            Button("刪除", role: .destructive) {
+            Button("Delete", role: .destructive) {
                 onDelete()
             }
         }
@@ -1274,7 +1274,7 @@ private struct KanbanCardView: View {
 
     private var editingCardBody: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("卡片內容", text: $editingDraft, axis: .vertical)
+            TextField("Card text", text: $editingDraft, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: cardFontSize))
                 .lineLimit(1...6)
@@ -1288,12 +1288,12 @@ private struct KanbanCardView: View {
 
             HStack(spacing: 6) {
                 Spacer()
-                Button("取消") {
+                Button("Cancel") {
                     onCancelEdit()
                 }
                 .controlSize(.small)
 
-                Button("儲存") {
+                Button("Save") {
                     onCommitEdit()
                 }
                 .buttonStyle(.borderedProminent)
@@ -1330,7 +1330,7 @@ private struct KanbanAddColumnView: View {
         Group {
             if isAdding {
                 VStack(alignment: .leading, spacing: 8) {
-                    TextField("輸入欄位名稱", text: $title)
+                    TextField("Column Name", text: $title)
                         .textFieldStyle(.roundedBorder)
                         .font(.callout)
                         .focused($isFocused)
@@ -1343,12 +1343,12 @@ private struct KanbanAddColumnView: View {
 
                     HStack(spacing: 6) {
                         Spacer()
-                        Button("取消") {
+                        Button("Cancel") {
                             cancel()
                         }
                         .controlSize(.small)
 
-                        Button("新增") {
+                        Button("Add") {
                             submit()
                         }
                         .buttonStyle(.borderedProminent)
@@ -1376,7 +1376,7 @@ private struct KanbanAddColumnView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "plus")
                             .font(.callout.weight(.medium))
-                        Text("新增欄位")
+                        Text("Add Column")
                             .font(.callout.weight(.medium))
                     }
                     .foregroundStyle(.secondary)
@@ -1430,10 +1430,10 @@ private struct KanbanLinkedNoteSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("新增連結筆記")
+            Text("Add Linked Note")
                 .font(.headline)
 
-            TextField("輸入筆記標題", text: $title)
+            TextField("Note Title", text: $title)
                 .textFieldStyle(.roundedBorder)
                 .focused($isFocused)
                 .onSubmit {
@@ -1442,12 +1442,12 @@ private struct KanbanLinkedNoteSheet: View {
 
             HStack {
                 Spacer()
-                Button("取消", role: .cancel) {
+                Button("Cancel", role: .cancel) {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
 
-                Button("建立") {
+                Button("Create") {
                     submitIfValid()
                 }
                 .buttonStyle(.borderedProminent)

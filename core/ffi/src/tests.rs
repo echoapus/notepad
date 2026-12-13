@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Barrier};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -585,21 +585,30 @@ fn conflicts_match_the_date_pattern_and_find_the_original() {
     let folder = String::new();
     let original = core.create_note("會議".into(), folder.clone()).unwrap();
     let copy = core
-        .create_note("會議 (衝突 2026-12-02)".into(), folder.clone())
+        .create_note("會議 (conflict 2026-12-02)".into(), folder.clone())
+        .unwrap();
+    let legacy_copy = core
+        .create_note("會議 (衝突 2026-12-03)".into(), folder.clone())
         .unwrap();
     let orphan = core
-        .create_note("已刪除 (衝突 2026-12-02)".into(), folder.clone())
+        .create_note("已刪除 (conflict 2026-12-02)".into(), folder.clone())
         .unwrap();
+    core.create_note("會議 (conflict 2026-1-2)".into(), folder.clone())
+        .unwrap();
+    core.create_note(
+        "Release notes (conflict 2026-12-02) follow-up".into(),
+        folder.clone(),
+    )
+    .unwrap();
     core.create_note("會議 (衝突 2026-1-2)".into(), folder)
         .unwrap();
 
     let conflicts = core.conflicts().unwrap();
-    assert_eq!(conflicts.len(), 2);
-    let conflict = conflicts
-        .iter()
-        .find(|item| item.copy.id == copy.id)
-        .unwrap();
-    assert_eq!(conflict.original.as_ref().unwrap().id, original.id);
+    assert_eq!(conflicts.len(), 3);
+    for id in [&copy.id, &legacy_copy.id] {
+        let conflict = conflicts.iter().find(|item| &item.copy.id == id).unwrap();
+        assert_eq!(conflict.original.as_ref().unwrap().id, original.id);
+    }
     let conflict = conflicts
         .iter()
         .find(|item| item.copy.id == orphan.id)
@@ -743,7 +752,7 @@ fn boards_create_resolve_note_links_and_appear_in_the_tree() {
         .iter()
         .map(|column| column.title.as_str())
         .collect();
-    assert_eq!(columns, ["待辦", "進行中", "完成"]);
+    assert_eq!(columns, ["To Do", "In Progress", "Done"]);
 
     // Notes created elsewhere may still sit in a folder; links keep the path.
     let note = core
@@ -817,4 +826,176 @@ fn boards_create_custom_columns_and_reject_invalid_titles() {
         .collect();
     assert_eq!(titles, ["排程", "已發佈"]);
     assert_eq!(core.list_vault(TreeOrder::Title).unwrap().notes.len(), 1);
+}
+
+#[test]
+fn todo_list_creates_edits_and_sets_summary_flags() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let list = core.create_todo_list("待辦".into(), String::new()).unwrap();
+    assert!(list.is_todo);
+    assert!(!list.is_kanban);
+    assert!(list.daily.is_empty());
+
+    let document = core.read_note(list.id.clone()).unwrap();
+    assert!(document.summary.is_todo);
+    assert!(document.text.contains("todo: true\n"));
+    assert!(todo_parse(document.text.clone()).unwrap().is_empty());
+
+    let text = todo_add(document.text, "買牛奶".into(), "2026-12-20".into()).unwrap();
+    let text = todo_add(text, "繳電話費".into(), String::new()).unwrap();
+    let text = todo_edit(text, 0, "買豆漿".into()).unwrap();
+    let text = todo_set_done(text, 1, true).unwrap();
+    let text = todo_set_due(text, 0, String::new()).unwrap();
+    let text = todo_set_due(text, 1, "2026-12-25".into()).unwrap();
+    let items = todo_parse(text.clone()).unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        (items[0].text.as_str(), items[0].done, items[0].due.as_str()),
+        ("買豆漿", false, "")
+    );
+    assert_eq!(
+        (items[1].text.as_str(), items[1].done, items[1].due.as_str()),
+        ("繳電話費", true, "2026-12-25")
+    );
+
+    let text = todo_delete(text, 0).unwrap();
+    assert_eq!(todo_parse(text.clone()).unwrap().len(), 1);
+    assert!(matches!(
+        todo_add(text.clone(), "無效".into(), "2026-02-30".into()),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        todo_add(text.clone(), "買牛奶 📅 2026-12-20".into(), String::new()),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        todo_edit(text.clone(), 0, "買牛奶 📅 2026-12-20".into()),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        todo_edit(text.clone(), 5, "超出".into()),
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    core.save_note(list.id.clone(), text).unwrap();
+    let regular = core.create_note("一般".into(), String::new()).unwrap();
+    assert!(!regular.is_todo);
+    assert!(regular.daily.is_empty());
+    assert!(todo_parse(core.read_note(regular.id.clone()).unwrap().text).is_none());
+
+    let notes = core.list_vault(TreeOrder::Title).unwrap().notes;
+    assert!(notes
+        .iter()
+        .any(|n| n.id == list.id && n.is_todo && !n.is_kanban && n.daily.is_empty()));
+    assert!(notes
+        .iter()
+        .any(|n| n.id == regular.id && !n.is_todo && n.daily.is_empty()));
+}
+
+#[test]
+fn daily_note_reuses_earliest_existing_and_rejects_invalid_dates() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    for bad in ["", "2026-02-30", "2026-13-01"] {
+        assert!(matches!(
+            core.open_daily_note(bad.into(), String::new()),
+            Err(CoreError::InvalidInput { .. })
+        ));
+    }
+    assert!(core.list_vault(TreeOrder::Title).unwrap().notes.is_empty());
+
+    let notebook = core.create_notebook("日記".into()).unwrap();
+    let first = core
+        .open_daily_note("2026-12-13".into(), String::new())
+        .unwrap();
+    assert_eq!(first.title, "2026-12-13");
+    assert_eq!(first.daily, "2026-12-13");
+    assert!(!first.is_todo);
+    assert!(!first.is_kanban);
+    assert!(first.notebook.is_empty());
+    let first_doc = core.read_note(first.id.clone()).unwrap();
+    assert!(first_doc.text.contains("daily: 2026-12-13\n"));
+
+    let again = core
+        .open_daily_note("2026-12-13".into(), notebook.id.clone())
+        .unwrap();
+    assert_eq!(again.id, first.id);
+    assert!(again.notebook.is_empty());
+    assert_eq!(core.read_note(first.id.clone()).unwrap().text, first_doc.text);
+    assert_eq!(core.list_vault(TreeOrder::Title).unwrap().notes.len(), 1);
+
+    // Nested daily keys must be ignored while top-level keys with trailing comments match.
+    let nested_id = NoteId::generate();
+    let nested_text =
+        "---\ntitle: 巢狀\ncreated: 1999-01-01T00:00:00Z\nmeta:\n  daily: 2026-12-13\n---\n";
+    fs::write(
+        PathBuf::from(core.vault_path()).join(format!("{nested_id}.md")),
+        nested_text,
+    )
+    .unwrap();
+
+    // An existing daily note with an earlier created timestamp wins without being modified.
+    let earlier_id = NoteId::generate();
+    let earlier_text =
+        "---\ntitle: 較早日記\ncreated: 2000-01-01T00:00:00Z\ndaily: 2026-12-13 # 日記\n---\n原文\n";
+    let earlier_path = PathBuf::from(core.vault_path()).join(format!("{earlier_id}.md"));
+    fs::write(&earlier_path, earlier_text).unwrap();
+    let picked = core
+        .open_daily_note("2026-12-13".into(), String::new())
+        .unwrap();
+    assert_eq!(picked.id, earlier_id.to_string());
+    assert_eq!(picked.daily, "2026-12-13");
+    assert_eq!(fs::read_to_string(&earlier_path).unwrap(), earlier_text);
+
+    let leap = core
+        .open_daily_note("2024-02-29".into(), notebook.id.clone())
+        .unwrap();
+    assert_eq!(leap.title, "2024-02-29");
+    assert_eq!(leap.daily, "2024-02-29");
+    assert_eq!(leap.notebook, notebook.id);
+    let notes = core.list_vault(TreeOrder::Title).unwrap().notes;
+    assert!(notes
+        .iter()
+        .any(|n| n.id == leap.id && n.daily == "2024-02-29" && n.notebook == notebook.id));
+}
+
+#[test]
+fn concurrent_open_daily_note_across_two_cores_creates_single_note() {
+    let scratch = Scratch::new();
+    let core_a = scratch.open();
+    let core_b = scratch.open();
+
+    for day in 1..=5 {
+        let date = format!("2026-12-{day:02}");
+        let barrier = Arc::new(Barrier::new(2));
+        let a = Arc::clone(&core_a);
+        let b = Arc::clone(&core_b);
+        let barrier_a = Arc::clone(&barrier);
+        let barrier_b = Arc::clone(&barrier);
+        let date_a = date.clone();
+        let date_b = date.clone();
+
+        let thread_a = thread::spawn(move || {
+            barrier_a.wait();
+            a.open_daily_note(date_a, String::new()).unwrap()
+        });
+        let thread_b = thread::spawn(move || {
+            barrier_b.wait();
+            b.open_daily_note(date_b, String::new()).unwrap()
+        });
+
+        let first = thread_a.join().unwrap();
+        let second = thread_b.join().unwrap();
+        assert_eq!(first.id, second.id);
+        assert_eq!(first.daily, date);
+        let matching = core_a
+            .list_vault(TreeOrder::Title)
+            .unwrap()
+            .notes
+            .into_iter()
+            .filter(|note| note.daily == date)
+            .count();
+        assert_eq!(matching, 1);
+    }
 }

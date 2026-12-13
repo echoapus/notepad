@@ -167,8 +167,8 @@ pub enum ThemeError {
 impl fmt::Display for ThemeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ThemeError::Io(msg) => write!(f, "主題檔案讀取失敗：{msg}"),
-            ThemeError::Parse(msg) => write!(f, "主題 TOML 解析失敗：{msg}"),
+            ThemeError::Io(msg) => write!(f, "Failed to read theme file: {msg}"),
+            ThemeError::Parse(msg) => write!(f, "Failed to parse theme TOML: {msg}"),
         }
     }
 }
@@ -193,7 +193,7 @@ pub struct ThemeRegistry {
 impl ThemeRegistry {
     /// 載入打包在核心中的內建主題。
     pub fn load_builtin() -> Self {
-        Self::from_toml_slices(BUILTIN_TOMLS).expect("內建主題 TOML 格式必須正確")
+        Self::from_toml_slices(BUILTIN_TOMLS).expect("built-in theme TOML must be valid")
     }
 
     /// 從多個 TOML 字串載入主題集合。

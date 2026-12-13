@@ -5,6 +5,8 @@ import SwiftUI
 struct NoteListView: View {
     @EnvironmentObject private var model: AppModel
     @Binding var isShowingSettings: Bool
+    @Binding var selection: String?
+    let openTodo: () -> Void
     @State private var nameRequest: NameRequest?
     @State private var name = ""
     @State private var isNaming = false
@@ -16,7 +18,10 @@ struct NoteListView: View {
 
     var body: some View {
         let groups = groupedNotes
-        List(selection: $model.selectedNoteID) {
+        List(selection: $selection) {
+            Button(action: openTodo) {
+                Label("Todo", systemImage: "checklist")
+            }
             ForEach(model.notebooks, id: \.id) { notebook in
                 let notebookNotes = groups.byNotebook[notebook.id] ?? []
                 DisclosureGroup(isExpanded: isExpandedBinding(for: notebook.id)) {
@@ -27,15 +32,15 @@ struct NoteListView: View {
                     Label(notebook.title, systemImage: "book.closed")
                         .contextMenu {
                             Button { prompt(.newNote(notebook.id)) } label: {
-                                Label("新增筆記", systemImage: "plus")
+                                Label("New Note", systemImage: "plus")
                             }
                             Button { prompt(.renameNotebook(notebook)) } label: {
-                                Label("重新命名", systemImage: "pencil")
+                                Label("Rename", systemImage: "pencil")
                             }
                             Button(role: .destructive) {
                                 confirm(.notebook(notebook, noteIDs: notebookNotes.map(\.id)))
                             } label: {
-                                Label("刪除", systemImage: "trash")
+                                Label("Delete", systemImage: "trash")
                             }
                         }
                 }
@@ -43,10 +48,10 @@ struct NoteListView: View {
                     Button(role: .destructive) {
                         confirm(.notebook(notebook, noteIDs: notebookNotes.map(\.id)))
                     } label: {
-                        Label("刪除", systemImage: "trash")
+                        Label("Delete", systemImage: "trash")
                     }
                     Button { prompt(.renameNotebook(notebook)) } label: {
-                        Label("重新命名", systemImage: "pencil")
+                        Label("Rename", systemImage: "pencil")
                     }
                     .tint(.blue)
                 }
@@ -58,30 +63,30 @@ struct NoteListView: View {
                         noteRow(note)
                     }
                 } label: {
-                    Label("未分類", systemImage: "tray")
+                    Label("Unfiled", systemImage: "tray")
                         .contextMenu {
                             Button { prompt(.newNote("")) } label: {
-                                Label("新增筆記", systemImage: "plus")
+                                Label("New Note", systemImage: "plus")
                             }
                         }
                 }
             }
         }
-        .navigationTitle("筆記")
+        .navigationTitle("Notes")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
                     Button { prompt(.newNote("")) } label: {
-                        Label("新增筆記", systemImage: "note.text")
+                        Label("New Note", systemImage: "note.text")
                     }
                     Button { prompt(.newNotebook) } label: {
-                        Label("新增筆記本", systemImage: "book.closed")
+                        Label("New Notebook", systemImage: "book.closed")
                     }
                 } label: {
-                    Label("新增", systemImage: "plus")
+                    Label("Add", systemImage: "plus")
                 }
                 Button { isShowingSettings = true } label: {
-                    Label("設定", systemImage: "gearshape")
+                    Label("Settings", systemImage: "gearshape")
                 }
             }
         }
@@ -95,9 +100,9 @@ struct NoteListView: View {
                 .background(.bar)
         }
         .alert(nameRequest?.title ?? "", isPresented: $isNaming, presenting: nameRequest) { request in
-            TextField("名稱", text: $name)
-            Button("取消", role: .cancel) {}
-            Button("儲存") {
+            TextField("Name", text: $name)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
                 let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
                 switch request {
                 case .newNote(let notebook):
@@ -118,9 +123,9 @@ struct NoteListView: View {
             // 在提示框裡再跳錯誤提示會被系統略過，所以空白名稱直接不能按
             .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .alert("確認刪除", isPresented: $isConfirmingDeletion, presenting: deletion) { item in
-            Button("取消", role: .cancel) {}
-            Button("刪除", role: .destructive) {
+        .alert("Delete this item?", isPresented: $isConfirmingDeletion, presenting: deletion) { item in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
                 switch item {
                 case .note(let note): model.deleteNote(note.id)
                 case .notebook(let notebook, let noteIDs):
@@ -130,12 +135,12 @@ struct NoteListView: View {
         } message: { item in
             switch item {
             case .note(let note):
-                Text("要將「\(note.title)」移到垃圾桶嗎？")
+                Text("Move “\(note.title)” to Trash?")
             case .notebook(let notebook, let noteIDs):
                 if !noteIDs.isEmpty {
-                    Text("要刪除筆記本「\(notebook.title)」嗎？裡面的 \(noteIDs.count) 篇筆記會移到垃圾桶。")
+                    Text("Delete “\(notebook.title)”? \(noteIDs.count) \(noteIDs.count == 1 ? "note" : "notes") will move to Trash.")
                 } else {
-                    Text("要刪除筆記本「\(notebook.title)」嗎？")
+                    Text("Delete “\(notebook.title)”?")
                 }
             }
         }
@@ -195,25 +200,25 @@ struct NoteListView: View {
         }
         .contextMenu {
             Button { movingNote = note } label: {
-                Label("移到筆記本…", systemImage: "book.closed")
+                Label("Move to Notebook…", systemImage: "book.closed")
             }
             Button { prompt(.renameNote(note)) } label: {
-                Label("重新命名", systemImage: "pencil")
+                Label("Rename", systemImage: "pencil")
             }
             Button(role: .destructive) { confirm(.note(note)) } label: {
-                Label("刪除", systemImage: "trash")
+                Label("Delete", systemImage: "trash")
             }
         }
         .swipeActions(allowsFullSwipe: false) {
             Button(role: .destructive) { confirm(.note(note)) } label: {
-                Label("刪除", systemImage: "trash")
+                Label("Delete", systemImage: "trash")
             }
             Button { prompt(.renameNote(note)) } label: {
-                Label("重新命名", systemImage: "pencil")
+                Label("Rename", systemImage: "pencil")
             }
             .tint(.blue)
             Button { movingNote = note } label: {
-                Label("移動", systemImage: "book.closed")
+                Label("Move", systemImage: "book.closed")
             }
             .tint(.indigo)
         }
@@ -240,10 +245,10 @@ private enum NameRequest {
 
     var title: String {
         switch self {
-        case .newNote: "新增筆記"
-        case .newNotebook: "新增筆記本"
-        case .renameNote: "重新命名筆記"
-        case .renameNotebook: "重新命名筆記本"
+        case .newNote: "New Note"
+        case .newNotebook: "New Notebook"
+        case .renameNote: "Rename Note"
+        case .renameNotebook: "Rename Notebook"
         }
     }
 }
@@ -285,7 +290,7 @@ private struct MoveNoteSheet: View {
                     onSelect("")
                 } label: {
                     HStack {
-                        Label("未分類", systemImage: "tray")
+                        Label("Unfiled", systemImage: "tray")
                         Spacer()
                         if isUncategorized {
                             Image(systemName: "checkmark")
@@ -295,11 +300,11 @@ private struct MoveNoteSheet: View {
                 }
                 .foregroundStyle(.primary)
             }
-            .navigationTitle("移到筆記本")
+            .navigationTitle("Move to Notebook")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", action: onCancel)
+                    Button("Cancel", action: onCancel)
                 }
             }
         }

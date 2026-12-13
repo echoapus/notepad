@@ -227,7 +227,7 @@ fn render_code_block(lang: &str, code: &str, syntect_theme: &str) -> String {
     out.push_str(&escaped_lang);
     out.push_str("\"><div class=\"codebox-header\"><span class=\"codebox-lang\">");
     out.push_str(&escaped_lang);
-    out.push_str("</span><button class=\"codebox-copy\" type=\"button\">複製</button>");
+    out.push_str("</span><button class=\"codebox-copy\" type=\"button\">Copy</button>");
     out.push_str("</div><pre><code>");
     out.push_str(&highlighted);
     out.push_str("</code></pre></div>\n");
@@ -434,7 +434,7 @@ fn main() {
         assert!(html.contains("<div class=\"codebox\" data-lang=\"rust\">"));
         assert!(html.contains("<div class=\"codebox-header\">"));
         assert!(html.contains("<span class=\"codebox-lang\">rust</span>"));
-        assert!(html.contains("<button class=\"codebox-copy\" type=\"button\">複製</button>"));
+        assert!(html.contains("<button class=\"codebox-copy\" type=\"button\">Copy</button>"));
         assert!(html.contains("<pre><code>"));
         assert!(html.contains("<span style=\"color:#"));
         assert!(html.contains("</code></pre></div>"));

@@ -574,13 +574,13 @@ final class EditorController: ObservableObject {
         if let coreError = error as? CoreError {
             switch coreError {
             case .NotFound(let message):
-                return "找不到筆記：\(message)"
+                return "Note not found: \(message)"
             case .InvalidInput(let message):
-                return "無法讀取筆記：\(message)"
+                return "Couldn’t read the note: \(message)"
             case .Io(let message):
-                return "檔案讀取錯誤：\(message)"
+                return "Couldn’t read the file: \(message)"
             case .Unsupported(let message):
-                return "目前平台不支援：\(message)"
+                return "Unsupported on this platform: \(message)"
             case .Sync(let message), .Auth(let message):
                 return message
             default:

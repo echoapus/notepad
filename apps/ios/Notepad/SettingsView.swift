@@ -17,41 +17,41 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("外觀") {
-                    Picker("配色主題", selection: $model.themeFamily) {
+                Section("Appearance") {
+                    Picker("Theme", selection: $model.themeFamily) {
                         ForEach(Self.themes.keys.sorted(), id: \.self) { family in
                             Text(Self.themeName(family)).tag(family)
                         }
                     }
                     Stepper(value: $model.editorFontSize, in: 12...32, step: 1) {
-                        Text("編輯器字級：\(Int(model.editorFontSize))")
+                        Text("Editor font size: \(Int(model.editorFontSize)) pt")
                     }
                 }
-                Section("同步") {
-                    Toggle("啟用 WebDAV 同步", isOn: Binding(
+                Section("Sync") {
+                    Toggle("Enable WebDAV Sync", isOn: Binding(
                         get: { draft.kind == .webdav },
                         set: { draft.kind = $0 ? .webdav : .none }
                     ))
                     if draft.kind == .webdav {
-                        TextField("伺服器網址", text: $draft.webdavURL)
+                        TextField("Server URL", text: $draft.webdavURL)
                             .keyboardType(.URL)
                             .textContentType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        TextField("帳號", text: $draft.webdavUsername)
+                        TextField("Username", text: $draft.webdavUsername)
                             .textContentType(.username)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        SecureField(hasStoredPassword ? "密碼已儲存" : "密碼", text: $password)
+                        SecureField(hasStoredPassword ? "Password saved" : "Password", text: $password)
                             .textContentType(.password)
-                        Button("測試連線", action: testConnection)
-                        Picker("同步間隔", selection: $sync.intervalMinutes) {
+                        Button("Test Connection", action: testConnection)
+                        Picker("Sync Interval", selection: $sync.intervalMinutes) {
                             ForEach(SyncController.intervalChoices, id: \.self) { minutes in
-                                Text("\(minutes) 分鐘").tag(minutes)
+                                Text("\(minutes) min").tag(minutes)
                             }
                         }
                     }
-                    Button("儲存同步設定", action: saveSettings)
+                    Button("Save Sync Settings", action: saveSettings)
                     if isWorking {
                         ProgressView()
                     }
@@ -62,10 +62,10 @@ struct SettingsView: View {
                 }
             }
             .disabled(isWorking)
-            .navigationTitle("設定")
+            .navigationTitle("Settings")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button("Done") { dismiss() }
                         .disabled(isWorking)
                 }
             }
@@ -84,7 +84,7 @@ struct SettingsView: View {
     }
 
     private static func themeName(_ family: String) -> String {
-        if family == "default" { return "預設" }
+        if family == "default" { return "Default" }
         guard let theme = themes[family]?.first(where: { !$0.dark }) ?? themes[family]?.first else {
             return family
         }
@@ -115,11 +115,11 @@ struct SettingsView: View {
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
               scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host))
         else {
-            message = "請輸入有效的 HTTPS 伺服器網址。本機 localhost 可使用 HTTP。"
+            message = "Enter a valid HTTPS server URL. HTTP is allowed for localhost."
             return false
         }
         guard !settings.webdavUsername.isEmpty else {
-            message = "請輸入 WebDAV 帳號。"
+            message = "Enter your WebDAV username."
             return false
         }
         return true
@@ -130,14 +130,14 @@ struct SettingsView: View {
         let password = self.password
         guard validateWebDAV(settings) else { return }
         guard !password.isEmpty else {
-            message = "請輸入 WebDAV 密碼以測試連線。"
+            message = "Enter your WebDAV password to test the connection."
             return
         }
         perform {
             try await Task.detached(priority: .userInitiated) {
                 try testWebdav(url: settings.webdavURL, username: settings.webdavUsername, password: password)
             }.value
-            return "連線成功。"
+            return "Connection successful."
         }
     }
 
@@ -154,14 +154,14 @@ struct SettingsView: View {
                     try storeWebdavPassword(url: settings.webdavURL, username: settings.webdavUsername, password: password)
                     return true
                 }.value
-                guard available else { return "請輸入 WebDAV 密碼。" }
+                guard available else { return "Enter your WebDAV password." }
                 hasStoredPassword = true
             }
             try settings.save()
             draft = settings
             self.password = ""
             model.restartSync()
-            return "已儲存同步設定。"
+            return "Sync settings saved."
         }
     }
 
@@ -175,9 +175,9 @@ struct SettingsView: View {
                 message = try await action()
             } catch {
                 switch SyncController.failureStatus(error) {
-                case .offline: message = "無法連線，請確認網路連線。"
+                case .offline: message = "Couldn’t connect. Check your network connection."
                 case .error(let detail): message = detail
-                default: message = "操作失敗，請稍後再試。"
+                default: message = "The operation failed. Try again later."
                 }
             }
         }

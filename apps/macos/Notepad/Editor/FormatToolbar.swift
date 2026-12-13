@@ -79,8 +79,8 @@ struct FormatToolbar: View {
                     HStack(spacing: 2) {
                         FormatIconButton(
                             systemImage: "bold",
-                            accessibilityLabel: "粗體",
-                            helpText: "粗體 (⌘B)",
+                            accessibilityLabel: "Bold",
+                            helpText: "Bold (⌘B)",
                             isActive: controller.formatState.bold,
                             isDisabled: isDisabled
                         ) {
@@ -89,8 +89,8 @@ struct FormatToolbar: View {
 
                         FormatIconButton(
                             systemImage: "italic",
-                            accessibilityLabel: "斜體",
-                            helpText: "斜體 (⌘I)",
+                            accessibilityLabel: "Italic",
+                            helpText: "Italic (⌘I)",
                             isActive: controller.formatState.italic,
                             isDisabled: isDisabled
                         ) {
@@ -99,8 +99,8 @@ struct FormatToolbar: View {
 
                         FormatIconButton(
                             systemImage: "strikethrough",
-                            accessibilityLabel: "刪除線",
-                            helpText: "刪除線 (⌘⇧X)",
+                            accessibilityLabel: "Strikethrough",
+                            helpText: "Strikethrough (⌘⇧X)",
                             isActive: controller.formatState.strikethrough,
                             isDisabled: isDisabled
                         ) {
@@ -109,8 +109,8 @@ struct FormatToolbar: View {
 
                         FormatIconButton(
                             systemImage: "chevron.left.forwardslash.chevron.right",
-                            accessibilityLabel: "行內程式碼",
-                            helpText: "行內程式碼 (⌘⇧E)",
+                            accessibilityLabel: "Inline Code",
+                            helpText: "Inline Code (⌘⇧E)",
                             isActive: controller.formatState.inlineCode,
                             isDisabled: isDisabled
                         ) {
@@ -134,8 +134,8 @@ struct FormatToolbar: View {
                     HStack(spacing: 2) {
                         FormatIconButton(
                             systemImage: "list.bullet",
-                            accessibilityLabel: "項目清單",
-                            helpText: "項目清單",
+                            accessibilityLabel: "Bulleted List",
+                            helpText: "Bulleted List",
                             isActive: controller.formatState.list == .bullet,
                             isDisabled: isDisabled
                         ) {
@@ -144,8 +144,8 @@ struct FormatToolbar: View {
 
                         FormatIconButton(
                             systemImage: "list.number",
-                            accessibilityLabel: "編號清單",
-                            helpText: "編號清單",
+                            accessibilityLabel: "Numbered List",
+                            helpText: "Numbered List",
                             isActive: controller.formatState.list == .numbered,
                             isDisabled: isDisabled
                         ) {
@@ -154,8 +154,8 @@ struct FormatToolbar: View {
 
                         FormatIconButton(
                             systemImage: "checklist",
-                            accessibilityLabel: "待辦清單",
-                            helpText: "待辦清單",
+                            accessibilityLabel: "Todo List",
+                            helpText: "Todo List",
                             isActive: controller.formatState.list == .task,
                             isDisabled: isDisabled
                         ) {
@@ -164,8 +164,8 @@ struct FormatToolbar: View {
 
                         FormatIconButton(
                             systemImage: "text.quote",
-                            accessibilityLabel: "引用",
-                            helpText: "引用",
+                            accessibilityLabel: "Block Quote",
+                            helpText: "Block Quote",
                             isActive: controller.formatState.quote,
                             isDisabled: isDisabled
                         ) {
@@ -179,8 +179,8 @@ struct FormatToolbar: View {
                     HStack(spacing: 2) {
                         FormatIconButton(
                             systemImage: "link",
-                            accessibilityLabel: "插入連結",
-                            helpText: "插入連結 (⌘K)",
+                            accessibilityLabel: "Insert Link",
+                            helpText: "Insert Link (⌘K)",
                             isActive: false,
                             isDisabled: isDisabled
                         ) {
@@ -189,8 +189,8 @@ struct FormatToolbar: View {
 
                         FormatIconButton(
                             systemImage: "photo",
-                            accessibilityLabel: "插入圖片",
-                            helpText: "插入圖片",
+                            accessibilityLabel: "Insert Image",
+                            helpText: "Insert Image",
                             isActive: false,
                             isDisabled: isDisabled
                         ) {
@@ -199,8 +199,8 @@ struct FormatToolbar: View {
 
                         FormatIconButton(
                             systemImage: "tablecells",
-                            accessibilityLabel: "插入表格",
-                            helpText: "插入表格",
+                            accessibilityLabel: "Insert Table",
+                            helpText: "Insert Table",
                             isActive: isShowingTablePopover,
                             isDisabled: isDisabled
                         ) {
@@ -224,8 +224,8 @@ struct FormatToolbar: View {
 
                         FormatIconButton(
                             systemImage: "curlybraces",
-                            accessibilityLabel: "插入程式碼區塊",
-                            helpText: "插入程式碼區塊 (⌘⇧C)",
+                            accessibilityLabel: "Insert Code Block",
+                            helpText: "Insert Code Block (⌘⇧C)",
                             isActive: isShowingCodeLanguagePopover,
                             isDisabled: isDisabled
                         ) {
@@ -243,8 +243,8 @@ struct FormatToolbar: View {
 
                         FormatIconButton(
                             systemImage: "flowchart",
-                            accessibilityLabel: "插入 Mermaid 流程圖",
-                            helpText: "插入 Mermaid 流程圖",
+                            accessibilityLabel: "Insert Mermaid Flowchart",
+                            helpText: "Insert Mermaid Flowchart",
                             isActive: false,
                             isDisabled: isDisabled
                         ) {
@@ -261,9 +261,9 @@ struct FormatToolbar: View {
                     .fixedSize()
             } else {
                 ModeToggleButton(
-                    title: "預覽",
+                    title: "Preview",
                     systemImage: "eye",
-                    helpText: "切換至預覽 (⌘⇧P)",
+                    helpText: "Switch to Preview (⌘⇧P)",
                     action: { onSelectMode(.preview) }
                 )
                 .fixedSize()
@@ -280,8 +280,8 @@ struct FormatToolbar: View {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.image]
-        panel.title = "選擇圖片"
-        panel.prompt = "插入"
+        panel.title = "Choose Image"
+        panel.prompt = "Insert"
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
         controller.insertImage(fromPath: url.path)
@@ -309,9 +309,9 @@ struct PreviewToolbar: View {
                 KanbanModeSwitcher(activeMode: .preview, onSelectMode: onSelectMode)
             } else {
                 ModeToggleButton(
-                    title: "編輯",
+                    title: "Edit",
                     systemImage: "pencil",
-                    helpText: "切換至編輯 (⌘⇧P)",
+                    helpText: "Switch to Editor (⌘⇧P)",
                     action: { onSelectMode(.edit) }
                 )
             }
@@ -409,11 +409,11 @@ private struct HeadingMenuButton: View {
 
     var body: some View {
         Menu {
-            Toggle("標題 1", isOn: headingBinding(1))
-            Toggle("標題 2", isOn: headingBinding(2))
-            Toggle("標題 3", isOn: headingBinding(3))
+            Toggle("Heading 1", isOn: headingBinding(1))
+            Toggle("Heading 2", isOn: headingBinding(2))
+            Toggle("Heading 3", isOn: headingBinding(3))
             Divider()
-            Toggle("內文", isOn: headingBinding(0))
+            Toggle("Body", isOn: headingBinding(0))
         } label: {
             HStack(spacing: 2) {
                 Text(labelText)
@@ -438,8 +438,8 @@ private struct HeadingMenuButton: View {
         .onHover { hovering in
             isHovered = hovering
         }
-        .help("標題 (⌘1–⌘3 / 內文 ⌘⌥0)")
-        .accessibilityLabel("標題")
+        .help("Headings (⌘1–⌘3), Body (⌘⌥0)")
+        .accessibilityLabel("Headings")
         .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
@@ -477,17 +477,17 @@ private struct KanbanModeSwitcher: View {
     }
 
     var body: some View {
-        Picker("檢視模式", selection: selection) {
-            Text("看板").tag(TabMode.board)
-            Text("編輯").tag(TabMode.edit)
-            Text("預覽").tag(TabMode.preview)
+        Picker("View Mode", selection: selection) {
+            Text("Kanban").tag(TabMode.board)
+            Text("Edit").tag(TabMode.edit)
+            Text("Preview").tag(TabMode.preview)
         }
         .pickerStyle(.segmented)
         .labelsHidden()
         .controlSize(.small)
         .fixedSize()
-        .help("切換檢視模式 (⌘⇧P)")
-        .accessibilityLabel("檢視模式")
+        .help("Switch View Mode (⌘⇧P)")
+        .accessibilityLabel("View Mode")
     }
 }
 
@@ -538,13 +538,13 @@ private struct TableInsertPopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("插入表格")
+            Text("Insert Table")
                 .font(.headline)
 
             VStack(spacing: 8) {
                 Stepper(value: $rows, in: 1...20) {
                     HStack {
-                        Text("列數")
+                        Text("Rows")
                         Spacer()
                         Text("\(rows)")
                             .monospacedDigit()
@@ -554,7 +554,7 @@ private struct TableInsertPopover: View {
 
                 Stepper(value: $cols, in: 1...20) {
                     HStack {
-                        Text("欄數")
+                        Text("Columns")
                         Spacer()
                         Text("\(cols)")
                             .monospacedDigit()
@@ -563,15 +563,15 @@ private struct TableInsertPopover: View {
                 }
             }
 
-            Text("\(rows) 列 × \(cols) 欄（另含表頭）")
+            Text("\(rows) × \(cols), plus a header row")
                 .font(.caption)
                 .foregroundStyle(Color.secondary)
 
             HStack {
                 Spacer()
-                Button("取消", action: onCancel)
+                Button("Cancel", action: onCancel)
                     .keyboardShortcut(.cancelAction)
-                Button("插入") {
+                Button("Insert") {
                     onInsert(rows, cols)
                 }
                 .buttonStyle(.borderedProminent)
@@ -625,7 +625,7 @@ struct CodeLanguagePopover: View {
         if query.isEmpty {
             return true
         }
-        return "純文字".localizedCaseInsensitiveContains(query)
+        return "Plain Text".localizedCaseInsensitiveContains(query)
             || "plain".localizedCaseInsensitiveContains(query)
             || "text".localizedCaseInsensitiveContains(query)
     }
@@ -652,10 +652,10 @@ struct CodeLanguagePopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("選擇程式語言")
+            Text("Choose a Language")
                 .font(.headline)
 
-            TextField("搜尋語言或代碼…", text: $searchText)
+            TextField("Search languages or codes…", text: $searchText)
                 .textFieldStyle(.roundedBorder)
                 .focused($isSearchFocused)
                 .onSubmit {
@@ -669,7 +669,7 @@ struct CodeLanguagePopover: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         if trimmedSearch.isEmpty, let recent = lastUsedOption {
-                            Text("上次使用")
+                            Text("Last Used")
                                 .font(.caption2)
                                 .foregroundStyle(Color.secondary)
                                 .padding(.horizontal, 6)
@@ -689,7 +689,7 @@ struct CodeLanguagePopover: View {
 
                         if showPlainTextOption {
                             LanguageRowButton(
-                                name: "純文字（無語言）",
+                                name: "Plain Text (No Language)",
                                 token: "",
                                 isSelected: selectedLanguage.isEmpty
                             ) {
@@ -714,7 +714,7 @@ struct CodeLanguagePopover: View {
                                     .padding(.vertical, 4)
                             }
                             LanguageRowButton(
-                                name: "使用「\(custom)」",
+                                name: "Use “\(custom)”",
                                 token: custom,
                                 isSelected: false
                             ) {
@@ -723,7 +723,7 @@ struct CodeLanguagePopover: View {
                         }
 
                         if filteredLanguages.isEmpty && !showPlainTextOption && customTokenCandidate == nil {
-                            Text("找不到符合的語言")
+                            Text("No matching languages")
                                 .font(.callout)
                                 .foregroundStyle(Color.secondary)
                                 .frame(maxWidth: .infinity, alignment: .center)

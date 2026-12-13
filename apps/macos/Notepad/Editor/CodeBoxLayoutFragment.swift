@@ -194,7 +194,7 @@ enum CodeBoxRenderer {
         if let lang = codeBox.language?.trimmingCharacters(in: .whitespacesAndNewlines), !lang.isEmpty {
             return lang
         }
-        return "純文字"
+        return "Plain Text"
     }
 
     /// 繪製程式碼區塊圓角底色與邊框（應於 `NSTextView.drawBackground(in:)` 呼叫）

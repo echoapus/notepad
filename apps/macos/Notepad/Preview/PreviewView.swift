@@ -91,11 +91,11 @@ private enum PreviewHTMLBuilder {
     private static func fallbackHTML(content: PreviewContent, dataTheme: String) -> String {
         """
         <!DOCTYPE html>
-        <html lang="zh-Hant" data-theme="\(dataTheme)">
+        <html lang="en" data-theme="\(dataTheme)">
         <head>
           <meta charset="utf-8" />
           <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src vault: data:;" />
-          <title>筆記預覽</title>
+          <title>Note Preview</title>
           <style>
             \(content.themeCss)
             body {

@@ -136,7 +136,7 @@ fn conflicting_edits_create_a_dated_copy() {
     };
     let date = copy
         .title
-        .strip_prefix(&format!("{TITLE} (衝突 "))
+        .strip_prefix(&format!("{TITLE} (conflict "))
         .and_then(|suffix| suffix.strip_suffix(')'))
         .expect("dated conflict title");
     assert!([&before[..10], &after[..10]].contains(&date));

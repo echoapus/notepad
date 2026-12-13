@@ -388,7 +388,7 @@ fn concurrent_note_edits_keep_local_and_copy_remote_with_new_id() {
     assert_ne!(copy_id, id);
     assert!(pair.a.read_note(id).unwrap().text.ends_with("local\n"));
     let copy = pair.a.read_note(copy_id).unwrap();
-    assert!(copy.title.starts_with("Example (衝突 "));
+    assert!(copy.title.starts_with("Example (conflict "));
     assert!(copy.title.ends_with(')'));
     assert!(copy.text.ends_with("remote\n"));
     sync(&pair.b, &pair.remote).unwrap();
@@ -412,7 +412,7 @@ fn independent_new_notes_at_the_same_path_conflict() {
         .a
         .read_note(canonical_id(stem(&report.conflicts[0])).unwrap())
         .unwrap();
-    assert!(copy.title.starts_with("New in B (衝突 "));
+    assert!(copy.title.starts_with("New in B (conflict "));
     assert!(copy.text.ends_with("# New in B\n"));
 }
 

@@ -24,31 +24,35 @@ struct ContentView: View {
             appState.bindSyncController(syncController)
             appState.restoreSavedVaultIfNeeded()
         }
-        .alert("發生錯誤", isPresented: $appState.isShowingError) {
-            Button("確定", role: .cancel) {
+        .alert("Error", isPresented: $appState.isShowingError) {
+            Button("OK", role: .cancel) {
                 appState.errorMessage = nil
             }
         } message: {
             Text(appState.errorMessage ?? "")
         }
         .alert(
-            "同步會刪除大量檔案",
+            "Sync will delete many files",
             isPresented: Binding(
                 get: { syncController.deletionAlert != nil },
                 set: { if !$0 { syncController.dismissDeletion() } }
             ),
             presenting: syncController.deletionAlert
         ) { pending in
-            Button("這次先不同步", role: .cancel) { syncController.dismissDeletion() }
+            Button("Later", role: .cancel) { syncController.dismissDeletion() }
                 .keyboardShortcut(.defaultAction)
-            Button("從另一端還原") {
+            Button("Restore Files") {
                 syncController.resolveDeletion(.restore(fingerprint: pending.fingerprint))
             }
-            Button("把刪除同步到另一端", role: .destructive) {
+            Button("Sync Deletions", role: .destructive) {
                 syncController.resolveDeletion(.allow(fingerprint: pending.fingerprint))
             }
         } message: { pending in
-            Text("本機少了 \(pending.localMissing) 個、遠端少了 \(pending.remoteMissing) 個（共 \(pending.total) 個已同步檔案）。")
+            Text("""
+                Of the \(pending.total) synced \(pending.total == 1 ? "file" : "files"), \
+                this device is missing \(pending.localMissing) \(pending.localMissing == 1 ? "file" : "files") \
+                and the sync destination is missing \(pending.remoteMissing) \(pending.remoteMissing == 1 ? "file" : "files").
+                """)
         }
         .sheet(isPresented: $appState.isShowingTrash) {
             TrashView {
@@ -69,10 +73,10 @@ private struct WelcomeView: View {
                 .foregroundStyle(.tint)
 
             VStack(spacing: 8) {
-                Text("筆記")
+                Text("Notepad")
                     .font(.largeTitle.weight(.semibold))
 
-                Text("選擇一個資料夾存放您的 Markdown 筆記。\n所有資料皆以純文字 .md 檔案保存在本機。")
+                Text("Choose a folder for your Markdown notes.\nYour notes are stored locally as plain text .md files.")
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -80,13 +84,13 @@ private struct WelcomeView: View {
             }
 
             if appState.isLoadingTree {
-                ProgressView("正在開啟筆記資料夾…")
+                ProgressView("Opening notes folder…")
                     .padding(.top, 4)
             } else {
                 Button {
                     appState.chooseVault()
                 } label: {
-                    Label("選擇筆記資料夾", systemImage: "folder.badge.plus")
+                    Label("Choose Notes Folder", systemImage: "folder.badge.plus")
                         .frame(minWidth: 160)
                 }
                 .buttonStyle(.borderedProminent)

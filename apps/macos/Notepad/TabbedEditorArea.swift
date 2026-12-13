@@ -5,6 +5,7 @@ struct TabbedEditorArea: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var trackedControllers: [String: EditorController] = [:]
+    @State private var calendarDate = Date()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,7 +22,7 @@ struct TabbedEditorArea: View {
                             .id(selectedTab.id)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ProgressView("載入中…")
+                        ProgressView("Loading…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 case .preview:
@@ -36,7 +37,7 @@ struct TabbedEditorArea: View {
                         .id(selectedTab.id)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ProgressView("載入中…")
+                        ProgressView("Loading…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 case .board:
@@ -51,23 +52,29 @@ struct TabbedEditorArea: View {
                         .id(selectedTab.id)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ProgressView("載入中…")
+                        ProgressView("Loading…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                case .todo:
+                    TodoListView()
+                        .id(appState.vaultPath)
+                case .calendar:
+                    CalendarView(selectedDate: $calendarDate)
+                        .id(appState.vaultPath)
                 }
             } else {
                 ContentUnavailableView {
-                    Label("沒有開啟的筆記", systemImage: "doc.text")
+                    Label("No notes open", systemImage: "doc.text")
                 } description: {
-                    Text("從左側列表選擇筆記，或按下 ⌘N 建立新筆記。")
+                    Text("Select a note in the sidebar or press ⌘N to create one.")
                 } actions: {
                     HStack(spacing: 10) {
-                        Button("新增筆記") {
+                        Button("New Note") {
                             appState.createNote()
                         }
                         .buttonStyle(.borderedProminent)
 
-                        Button("新增看板") {
+                        Button("New Kanban Board") {
                             appState.createBoard()
                         }
                     }
@@ -78,7 +85,7 @@ struct TabbedEditorArea: View {
             Divider()
 
             if let selectedTab = appState.selectedTab,
-               let controller = appState.editorController(for: selectedTab.noteID)
+               let controller = appState.activeEditorController
             {
                 TabStatusBarView(
                     controller: controller,
@@ -107,6 +114,7 @@ struct TabbedEditorArea: View {
         }
         .onChange(of: appState.vaultPath) { _, _ in
             clearAllTrackedBoardUndoActions()
+            calendarDate = Date()
         }
         .onDisappear {
             clearAllTrackedBoardUndoActions()
@@ -159,7 +167,7 @@ private struct EditorTabContentView: View {
                     )
 
                     if controller.isLoading && !controller.isLoaded {
-                        ProgressView("載入中…")
+                        ProgressView("Loading…")
                             .padding(16)
                             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
@@ -213,7 +221,7 @@ private struct PreviewTabContentView: View {
                         controller.loadIfNeeded()
                     }
                 } else {
-                    ProgressView("載入中…")
+                    ProgressView("Loading…")
                         .padding(16)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
@@ -254,7 +262,7 @@ private struct BoardTabContentView: View {
                         controller.loadIfNeeded()
                     }
                 } else {
-                    ProgressView("載入中…")
+                    ProgressView("Loading…")
                         .padding(16)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
@@ -276,11 +284,11 @@ private struct NoteLoadErrorView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label("無法開啟筆記", systemImage: "exclamationmark.triangle")
+            Label("Couldn’t open the note", systemImage: "exclamationmark.triangle")
         } description: {
             Text(message)
         } actions: {
-            Button("重試", action: onRetry)
+            Button("Try Again", action: onRetry)
                 .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

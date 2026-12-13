@@ -48,11 +48,13 @@ A note-taking app
 - 個人自用
 - 在 Mac 上開發，使用手動觸發的 GitHub Actions 驗證建置
 - 單一私人 GitHub 儲存庫 `echoapus/notepad`
-- macOS 以 ad-hoc 簽章的 Apple Silicon CI 建置提供安裝，iOS／iPadOS 真機以免費 Personal Team 透過 Xcode 安裝（見 `ARCHITECTURE.md` 11.4）
+- macOS 以 ad-hoc 簽章的 Apple Silicon CI 建置提供安裝。iOS／iPadOS 真機透過 Xcode 安裝，App 與 Widget 選擇同一個 Personal Team，Widget 需要團隊能配置共用 App Group（見 `ARCHITECTURE.md` 11.4）。
 
 ### 進度（2026-12-13）
 
-- ✅ M1、M2：Rust 核心（儲存、Markdown 轉換、語法上色、格式工具列、主題、字數、索引、三方合併、同步引擎、WebDAV）與測試用 CLI；目前全工作區測試、Clippy 與格式檢查已通過。
+既有 CI、編譯及測試結果均為本批變更前的紀錄。
+
+- ✅ M1、M2：Rust 核心（儲存、Markdown 轉換、語法上色、格式工具列、主題、字數、索引、三方合併、同步引擎、WebDAV）與測試用 CLI；全工作區測試、Clippy 與格式檢查已通過。
 - ✅ Mermaid 11.17.2 已加入預覽資源
 - 🟡 M3 macOS App：Apple Silicon Release 已通過 CI 建置並提供下載。編輯器換行、捲動位置與拖曳修正待實機驗收。
 - ✅ WebDAV 本機實測通過（中文路徑、圖片、合併、衝突、垃圾桶、錯誤處理）
@@ -61,4 +63,7 @@ A note-taking app
 - ⛔ M5（OneDrive、Dropbox、Google Drive）已取消。
 - 🟡 M6 iOS／iPadOS App：CI 已編譯模擬器版 App 與 `NotepadTests`，測試尚未執行，待實機驗收。
 - 🟡 M7 筆記本：Rust 核心完成並通過測試，macOS 與 iOS 已通過 CI 編譯，待實機驗收移轉、筆記本操作與跨裝置同步。
+- 🟡 M8 macOS 左欄捷徑、待辦清單與每日筆記已實作並交叉審查，尚未建置或測試。
+- 🟡 macOS、iOS、核心錯誤訊息與 CLI 的英文介面已實作並交叉審查，尚未建置或測試。
+- 🟡 M9 iOS／iPadOS Todo 畫面與互動 Widget 已實作並交叉審查，尚未建置或測試。
 - 詳見 `ARCHITECTURE.md` 第 9 章與 `WORKPLAN.md`

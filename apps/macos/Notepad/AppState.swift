@@ -6,6 +6,26 @@ enum TabMode: String, Codable, Equatable, Sendable {
     case edit
     case preview
     case board
+    case todo
+    case calendar
+
+    var shortcutTitle: String? {
+        switch self {
+        case .todo: return "Todo"
+        case .calendar: return "Calendar"
+        default: return nil
+        }
+    }
+
+    var shortcutIcon: String? {
+        switch self {
+        case .todo: return "checklist"
+        case .calendar: return "calendar"
+        default: return nil
+        }
+    }
+
+    var isShortcut: Bool { shortcutTitle != nil }
 }
 
 /// 拖曳傳遞的純文字負載格式，避免筆記、筆記本、分頁與看板卡片拖曳互相干擾
@@ -120,6 +140,8 @@ final class AppState: ObservableObject {
     @Published var vaultPath: String?
     @Published private(set) var notebooks: [NotebookInfo] = []
     @Published private(set) var notes: [NoteSummary] = []
+    @Published private(set) var vaultRevision = 0
+    @Published private(set) var isWritingTodo = false
     @Published var treeOrder: TreeOrder = .title
     @Published var tabs: [NoteTab] = []
     @Published var selectedTabID: String?
@@ -323,8 +345,8 @@ final class AppState: ObservableObject {
     }
 
     var activeEditorController: EditorController? {
-        guard let selectedTabID else { return nil }
-        return editorController(for: selectedTabID)
+        guard let tab = selectedTab, !tab.mode.isShortcut else { return nil }
+        return editorController(for: tab.noteID)
     }
 
     @Published private var isEditorFocused = false
@@ -385,6 +407,8 @@ final class AppState: ObservableObject {
     private var editorControllers: [String: EditorController] = [:]
     private var notebookChangeTask: Task<Void, Never>?
     private var notebookChangeIncludesNote: ((String) -> Bool)?
+    private let todoUndoManagers = NSHashTable<UndoManager>.weakObjects()
+    private var todoUndoGeneration = 0
     private var pendingPrintTabID: String?
     private var activePreviewPrintHandler: (tabID: String, trigger: @MainActor () -> Bool)?
 
@@ -441,8 +465,8 @@ final class AppState: ObservableObject {
         #if DEBUG
         assert(Self.parseKanbanColumns("").isEmpty)
         assert(Self.parseKanbanColumns(" , ， ").isEmpty)
-        assert(Self.parseKanbanColumns("待辦, 進行中，完成, ") == ["待辦", "進行中", "完成"])
-        assert(Self.parseKanbanColumns("待辦\n進行中") == ["待辦", "進行中"])
+        assert(Self.parseKanbanColumns("To Do, In Progress，Done, ") == ["To Do", "In Progress", "Done"])
+        assert(Self.parseKanbanColumns("To Do\nIn Progress") == ["To Do", "In Progress"])
         #endif
 
         terminateObserver = NotificationCenter.default.addObserver(
@@ -519,9 +543,9 @@ final class AppState: ObservableObject {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.title = "選擇筆記資料夾"
-        panel.prompt = "選擇"
-        panel.message = "選擇存放 Markdown 筆記的資料夾（若為空資料夾將會自動初始化）"
+        panel.title = "Choose Notes Folder"
+        panel.prompt = "Choose"
+        panel.message = "Choose a folder for your Markdown notes. Empty folders are set up automatically."
 
         if let currentPath = vaultPath {
             panel.directoryURL = URL(fileURLWithPath: currentPath, isDirectory: true)
@@ -571,15 +595,16 @@ final class AppState: ObservableObject {
                 self.vaultPath = canonicalPath
                 self.notebooks = listing.notebooks
                 self.notes = listing.notes
+                self.vaultRevision &+= 1
                 self.kanbanOverrides.removeAll()
                 self.isLoadingTree = false
 
                 // 確保路徑備援與最新位置同步
                 UserDefaults.standard.set(canonicalPath, forKey: DefaultsKey.vaultPath)
 
+                self.syncController?.start(core: openedCore, settings: SyncSettings.load())
                 self.restoreTabs(forVaultPath: canonicalPath, using: listing.notes)
                 self.startWatchingVault(openedCore)
-                self.syncController?.start(core: openedCore, settings: SyncSettings.load())
             } catch {
                 guard openGeneration == self.vaultOpenGeneration else {
                     if accessedSecurityScope {
@@ -625,6 +650,7 @@ final class AppState: ObservableObject {
                 guard generation == self.treeReloadGeneration, self.core === core else { return }
                 self.notebooks = listing.notebooks
                 self.notes = listing.notes
+                self.vaultRevision &+= 1
                 self.kanbanOverrides.removeAll()
                 self.isLoadingTree = false
                 self.syncTabs(with: listing.notes)
@@ -878,8 +904,12 @@ final class AppState: ObservableObject {
     }
 
     private func handleNoteSaved(_ summary: NoteSummary) {
-        let latestTitle = summary.title.isEmpty ? "未命名筆記" : summary.title
+        let latestTitle = summary.title.isEmpty ? "Untitled Note" : summary.title
         let previous = findNote(id: summary.id)
+        if let index = notes.firstIndex(where: { $0.id == summary.id }) {
+            notes[index] = summary
+        }
+        vaultRevision &+= 1
         kanbanOverrides[summary.id] = summary.isKanban
 
         var tabsChanged = false
@@ -909,6 +939,15 @@ final class AppState: ObservableObject {
     }
 
     // MARK: - Tabs
+
+    func openShortcut(_ mode: TabMode) {
+        guard let title = mode.shortcutTitle, core != nil else { return }
+        let id = "shortcut:\(mode.rawValue)"
+        if !tabs.contains(where: { $0.id == id }) {
+            tabs.append(NoteTab(noteID: id, title: title, mode: mode))
+        }
+        selectTab(id: id)
+    }
 
     func isKanbanNote(id: String) -> Bool {
         if let override = kanbanOverrides[id] {
@@ -943,15 +982,16 @@ final class AppState: ObservableObject {
         if let title, !title.isEmpty {
             resolvedTitle = title
         } else if let existingSummary {
-            resolvedTitle = existingSummary.title.isEmpty ? "未命名筆記" : existingSummary.title
+            resolvedTitle = existingSummary.title.isEmpty ? "Untitled Note" : existingSummary.title
         } else {
-            resolvedTitle = "未命名筆記"
+            resolvedTitle = "Untitled Note"
         }
 
         let openAsBoard = isKanban ?? kanbanOverrides[id] ?? existingSummary?.isKanban ?? false
+        let noteMode: TabMode? = requestedMode.flatMap { $0.isShortcut ? nil : $0 }
         let initialMode: TabMode = openAsBoard
             ? .board
-            : requestedMode ?? (defaultOpenMode == TabMode.preview.rawValue ? .preview : .edit)
+            : noteMode ?? (defaultOpenMode == TabMode.preview.rawValue ? .preview : .edit)
 
         let tab = NoteTab(noteID: id, title: resolvedTitle, mode: initialMode, scrollPosition: 0)
         tabs.append(tab)
@@ -995,6 +1035,9 @@ final class AppState: ObservableObject {
             editorControllers.removeValue(forKey: id)
         }
         let removed = tabs.remove(at: index)
+        if removed.mode == .todo {
+            clearTodoUndoActions()
+        }
 
         recentlyClosedTabs.removeAll { $0.id == removed.id }
         recentlyClosedTabs.append(removed)
@@ -1022,9 +1065,13 @@ final class AppState: ObservableObject {
 
     func reopenClosedTab() {
         while let candidate = recentlyClosedTabs.popLast() {
+            if candidate.mode.isShortcut {
+                openShortcut(candidate.mode)
+                return
+            }
             if let existingSummary = findNote(id: candidate.noteID) {
                 var restored = candidate
-                restored.title = existingSummary.title.isEmpty ? "未命名筆記" : existingSummary.title
+                restored.title = existingSummary.title.isEmpty ? "Untitled Note" : existingSummary.title
                 if !existingSummary.isKanban && restored.mode == .board {
                     restored.mode = .edit
                 }
@@ -1057,7 +1104,8 @@ final class AppState: ObservableObject {
     }
 
     func updateTabMode(id: String, mode: TabMode) {
-        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        guard !mode.isShortcut, let index = tabs.firstIndex(where: { $0.id == id }),
+              !tabs[index].mode.isShortcut else { return }
         let targetMode = (mode == .board && !isKanbanNote(id: id)) ? .edit : mode
         if tabs[index].mode != targetMode {
             if tabs[index].mode == .edit || tabs[index].mode == .board {
@@ -1072,7 +1120,7 @@ final class AppState: ObservableObject {
     }
 
     func toggleSelectedTabMode() {
-        guard let tab = selectedTab else { return }
+        guard let tab = selectedTab, !tab.mode.isShortcut else { return }
         let isKanban = isKanbanNote(id: tab.id)
         let nextMode: TabMode
         if isKanban {
@@ -1083,6 +1131,8 @@ final class AppState: ObservableObject {
                 nextMode = .preview
             case .preview:
                 nextMode = .board
+            case .todo, .calendar:
+                return
             }
         } else {
             nextMode = tab.mode == .edit ? .preview : .edit
@@ -1093,7 +1143,7 @@ final class AppState: ObservableObject {
     // MARK: - Preview Printing
 
     func printSelectedTab() {
-        guard let tab = selectedTab else { return }
+        guard let tab = selectedTab, !tab.mode.isShortcut else { return }
         pendingPrintTabID = tab.id
 
         if tab.mode != .preview {
@@ -1160,7 +1210,135 @@ final class AppState: ObservableObject {
 
     // MARK: - Note & Notebook Operations
 
-    func createNote(in notebook: String? = nil, title: String = "未命名筆記") {
+    func loadTodos() async -> [TodoEntry]? {
+        guard let core else { return nil }
+        let revision = vaultRevision
+        let sources = notes.filter(\.isTodo)
+        do {
+            let entries = try await Task.detached(priority: .userInitiated) {
+                try TodoEntry.load(core: core, notes: sources)
+            }.value
+            guard !Task.isCancelled, self.core === core, vaultRevision == revision else { return nil }
+            return entries
+        } catch {
+            guard !Task.isCancelled, self.core === core, vaultRevision == revision else { return nil }
+            presentError(error)
+            return nil
+        }
+    }
+
+    func prepareTodoList() {
+        guard !notes.contains(where: \.isTodo) else { return }
+        performTodoWrite(noteIDs: [], canWrite: {
+            self.syncController?.canPrepareTodoList(for: self.core) == true
+        }) { core in
+            let listing = try core.listVault(order: .created)
+            if !listing.notes.contains(where: \.isTodo) {
+                _ = try core.createTodoList(title: "Todo", notebook: "")
+            }
+        }
+    }
+
+    func addTodo(_ text: String, due: String, onSaved: @escaping () -> Void) {
+        let target = VaultDates.inCreationOrder(notes.filter(\.isTodo)).first?.id
+        performTodoWrite(noteIDs: target.map { Set([$0]) }, onSuccess: { _ in onSaved() }) { core in
+            let id: String
+            if let target {
+                id = target
+            } else if let existing = try VaultDates.inCreationOrder(core.listVault(order: .created).notes.filter(\.isTodo)).first {
+                id = existing.id
+            } else {
+                id = try core.createTodoList(title: "Todo", notebook: "").id
+            }
+            _ = try saveTodoChange(core: core, noteID: id) { current in
+                try todoAdd(text: current, itemText: text, due: due)
+            }
+        }
+    }
+
+    func changeTodo(
+        _ entry: TodoEntry,
+        deleteUndoManager: UndoManager? = nil,
+        onSaved: @escaping () -> Void = {},
+        _ transform: @escaping @Sendable (String, UInt32) throws -> String
+    ) {
+        guard let core else { return }
+        let noteID = entry.note.id
+        let undoGeneration = todoUndoGeneration
+        performTodoWrite(noteIDs: [noteID], onSuccess: { [weak self] (change: (before: String, after: String)) in
+            onSaved()
+            guard let self, let manager = deleteUndoManager,
+                  self.core === core, self.selectedTab?.mode == .todo,
+                  self.todoUndoGeneration == undoGeneration else { return }
+            self.todoUndoManagers.add(manager)
+            manager.registerUndo(withTarget: self) { target in
+                MainActor.assumeIsolated {
+                    guard target.core === core, target.selectedTab?.mode == .todo else { return }
+                    target.restoreDeletedTodo(noteID: noteID, before: change.before, after: change.after)
+                }
+            }
+            manager.setActionName("Delete Todo")
+        }) { core in
+            try saveTodoChange(core: core, noteID: noteID) { current in
+                try transform(current, entry.index(in: current))
+            }
+        }
+    }
+
+    func clearTodoUndoActions() {
+        todoUndoGeneration &+= 1
+        for manager in todoUndoManagers.allObjects {
+            manager.removeAllActions(withTarget: self)
+        }
+        todoUndoManagers.removeAllObjects()
+    }
+
+    private func restoreDeletedTodo(noteID: String, before: String, after: String) {
+        performTodoWrite(noteIDs: [noteID]) { core in
+            _ = try saveTodoChange(core: core, noteID: noteID) { current in
+                guard current.utf8.elementsEqual(after.utf8) else {
+                    throw CoreError.InvalidInput(message: "Couldn’t undo the deletion because the todo note changed.")
+                }
+                return before
+            }
+        }
+    }
+
+    private func performTodoWrite<Value: Sendable>(
+        noteIDs: Set<String>?,
+        canWrite: @escaping @MainActor () -> Bool = { true },
+        onSuccess: @escaping (Value) -> Void = { _ in },
+        _ operation: @escaping @Sendable (NotepadCore) throws -> Value
+    ) {
+        let canWriteTodo: @MainActor () -> Bool = {
+            self.syncController?.status != .syncing && canWrite()
+        }
+        guard !isWritingTodo, canWriteTodo() else { return }
+        guard let task = performVaultChange(
+            noteIDs: noteIDs, refreshEditors: true, canWrite: canWriteTodo, onSuccess: onSuccess, operation
+        ) else { return }
+        isWritingTodo = true
+        Task {
+            await task.value
+            self.isWritingTodo = false
+        }
+    }
+
+    func createDailyNote(on date: String) async {
+        guard syncController?.status != .syncing else { return }
+        let task = performVaultChange(
+            noteIDs: [], refreshEditors: false, canWrite: { self.syncController?.status != .syncing },
+            onSuccess: { [weak self] summary in
+                guard let self, self.selectedTab?.mode == .calendar else { return }
+                self.openNote(summary, initialMode: .edit)
+            }
+        ) { core in
+            try core.openDailyNote(date: date, notebook: "")
+        }
+        await task?.value
+    }
+
+    func createNote(in notebook: String? = nil, title: String = "Untitled Note") {
         guard let core else { return }
         let targetNotebook = notebook ?? selectedNotebook
         Task {
@@ -1180,7 +1358,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    func createBoard(in notebook: String? = nil, title: String = "未命名看板") {
+    func createBoard(in notebook: String? = nil, title: String = "Untitled Kanban Board") {
         guard let core else { return }
         let targetNotebook = notebook ?? selectedNotebook
         let columns = Self.parseKanbanColumns(kanbanDefaultColumns)
@@ -1203,7 +1381,7 @@ final class AppState: ObservableObject {
 
     func createLinkedNote(title: String, in notebook: String) async throws -> String {
         guard let core else {
-            throw CoreError.InvalidInput(message: "尚未開啟筆記資料夾")
+            throw CoreError.InvalidInput(message: "No notes folder is open")
         }
         let link = try await Task.detached(priority: .userInitiated) {
             let summary = try core.createNote(title: title, notebook: notebook)
@@ -1239,7 +1417,7 @@ final class AppState: ObservableObject {
                 return
             }
 
-            self.presentError(message: "找不到連結的筆記，可能已移動或刪除。")
+            self.presentError(message: "The linked note couldn’t be found. It may have moved or been deleted.")
         }
     }
 
@@ -1306,7 +1484,7 @@ final class AppState: ObservableObject {
     func moveNote(id: String, toNotebook notebook: String) {
         // 已在目標筆記本時核心不會寫檔；這裡不能用側欄快照判斷，佇列中的移動還沒反映在快照上
         guard findNote(id: id) != nil else { return }
-        performNotebookChange(noteIDs: [id], refreshEditors: true) { core in
+        performVaultChange(noteIDs: [id], refreshEditors: true) { core in
             _ = try core.moveNote(id: id, notebook: notebook)
         }
     }
@@ -1330,7 +1508,7 @@ final class AppState: ObservableObject {
     }
 
     func deleteNotebook(id: String, noteIDs: Set<String>) {
-        performNotebookChange(noteIDs: noteIDs, refreshEditors: false) { core in
+        performVaultChange(noteIDs: noteIDs, refreshEditors: false) { core in
             try core.deleteNotebook(id: id, notes: noteIDs.sorted())
         }
     }
@@ -1338,21 +1516,26 @@ final class AppState: ObservableObject {
     func mergeNotebook(from sourceID: String, into destinationID: String) {
         guard sourceID != destinationID else { return }
         // 同步可能已改變筆記所屬的筆記本，側欄清單不能用來判斷哪些編輯器要更新。
-        performNotebookChange(noteIDs: nil, refreshEditors: true) { core in
+        performVaultChange(noteIDs: nil, refreshEditors: true) { core in
             _ = try core.mergeNotebook(from: sourceID, into: destinationID)
         }
     }
 
-    private func performNotebookChange(
+    @discardableResult
+    private func performVaultChange<Value: Sendable>(
         noteIDs: Set<String>?,
         refreshEditors: Bool,
-        _ operation: @escaping @Sendable (NotepadCore) throws -> Void
-    ) {
-        guard let core else { return }
+        canWrite: @escaping @MainActor () -> Bool = { true },
+        onSuccess: @escaping (Value) -> Void = { _ in },
+        _ operation: @escaping @Sendable (NotepadCore) throws -> Value
+    ) -> Task<Void, Never>? {
+        guard let core else { return nil }
+        let generation = vaultOpenGeneration
         let previousTask = notebookChangeTask
-        notebookChangeTask = Task {
+        let task = Task {
             await previousTask?.value
-            guard self.core === core else { return }
+            guard self.core === core, self.vaultOpenGeneration == generation else { return }
+            guard canWrite() else { return }
 
             let includesNote: (String) -> Bool = { noteIDs?.contains($0) ?? true }
             self.notebookChangeIncludesNote = includesNote
@@ -1371,25 +1554,28 @@ final class AppState: ObservableObject {
             for controller in controllers {
                 if !(await controller.flushSaveForNotebookChange()) { didSaveAll = false }
             }
-            guard didSaveAll else { return }
+            guard didSaveAll, canWrite() else { return }
 
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try operation(core) }
             }.value
             if refreshEditors {
-                for controller in controllers {
+                for controller in self.editorControllers.values.filter({ includesNote($0.noteID) }) {
                     await controller.reloadAfterNotebookChange()
                 }
             }
             switch result {
-            case .success:
+            case .success(let value):
                 await self.reloadTree()?.value
                 self.syncController?.noteEdited()
+                onSuccess(value)
             case .failure(let error):
                 self.presentError(error)
                 if refreshEditors { self.reloadTree() }
             }
         }
+        notebookChangeTask = task
+        return task
     }
 
     // MARK: - Finder Integration
@@ -1428,19 +1614,19 @@ final class AppState: ObservableObject {
         if let coreError = error as? CoreError {
             switch coreError {
             case .NotFound(let message):
-                return "找不到項目：\(message)"
+                return "Item not found: \(message)"
             case .InvalidInput(let message):
-                return "輸入無效：\(message)"
+                return "Invalid input: \(message)"
             case .Io(let message):
-                return "檔案讀寫錯誤：\(message)"
+                return "File error: \(message)"
             case .Sync(let message):
-                return "同步失敗：\(message)"
+                return "Sync failed: \(message)"
             case .Auth(let message):
-                return "驗證失敗：\(message)"
+                return "Authentication failed: \(message)"
             case .MassDeletion(let message, _, _, _, _, _):
-                return "同步已暫停：\(message)"
+                return "Sync paused: \(message)"
             case .Unsupported(let message):
-                return "目前平台不支援：\(message)"
+                return "Unsupported on this platform: \(message)"
             }
         }
         return error.localizedDescription
@@ -1464,6 +1650,7 @@ final class AppState: ObservableObject {
     @discardableResult
     private func stopActiveVaultResources() -> Bool {
         guard saveBeforeTermination() else { return false }
+        clearTodoUndoActions()
         syncController?.stop()
 
         for idx in tabs.indices {
@@ -1592,9 +1779,14 @@ final class AppState: ObservableObject {
         var seen = Set<String>()
 
         for var tab in payload.tabs {
-            guard !seen.contains(tab.noteID), let summary = notesByID[tab.noteID] else { continue }
-            seen.insert(tab.noteID)
-            tab.title = summary.title.isEmpty ? "未命名筆記" : summary.title
+            guard seen.insert(tab.noteID).inserted else { continue }
+            if let title = tab.mode.shortcutTitle {
+                tab.title = title
+                restored.append(tab)
+                continue
+            }
+            guard let summary = notesByID[tab.noteID] else { continue }
+            tab.title = summary.title.isEmpty ? "Untitled Note" : summary.title
             if !summary.isKanban && tab.mode == .board {
                 tab.mode = .edit
             }
@@ -1617,8 +1809,12 @@ final class AppState: ObservableObject {
 
         var updatedTabs: [NoteTab] = []
         for var tab in tabs {
+            if tab.mode.isShortcut {
+                updatedTabs.append(tab)
+                continue
+            }
             if let summary = notesByID[tab.noteID] {
-                let latestTitle = summary.title.isEmpty ? "未命名筆記" : summary.title
+                let latestTitle = summary.title.isEmpty ? "Untitled Note" : summary.title
                 if tab.title != latestTitle {
                     tab.title = latestTitle
                     changed = true

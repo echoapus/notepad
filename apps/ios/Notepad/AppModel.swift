@@ -23,6 +23,9 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var vaultRevision = 0
     @Published private(set) var isOpeningVault = false
+    @Published private(set) var todos: [TodoEntry] = []
+    @Published private(set) var isWritingTodo = false
+    @Published private(set) var isActivating = false
     @Published var errorMessage: String?
 
     let sync = SyncController()
@@ -32,7 +35,9 @@ final class AppModel: ObservableObject {
     private var lastSyncStatus: SyncController.Status = .idle
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var listRefresh: Task<Void, Never>?
-    private var isInForeground = false
+    private var todoWrite: Task<Void, Never>?
+    private var activationTask: Task<Void, Never>?
+    private var scenePhase: ScenePhase = .inactive
 
     init() {
         syncChanges = sync.objectWillChange.sink { [weak self] _ in
@@ -68,30 +73,36 @@ final class AppModel: ObservableObject {
                 self.selectedNoteID = nil
             }
             core = openedCore
-            restartSync()
+            activateVault()
         } catch {
             report(error)
         }
     }
 
     func scenePhaseChanged(_ phase: ScenePhase) {
+        guard scenePhase != phase else { return }
+        scenePhase = phase
         switch phase {
         case .active:
-            guard !isInForeground else { return }
-            isInForeground = true
             endBackgroundTask()
-            refreshList(incrementRevision: true)
-            restartSync()
+            activateVault()
         case .background:
-            isInForeground = false
+            endBackgroundTask()
             // 保留同步狀態（例如已按「稍後」的大量刪除），並向系統要時間讓進行中的同步安全結束
             let drain = sync.pause()
-            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "同步") { [weak self] in
+            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Sync and Todos") { [weak self] in
                 MainActor.assumeIsolated { self?.endBackgroundTask() }
             }
+            let backgroundTask = self.backgroundTask
+            let activation = activationTask
+            let write = todoWrite
             Task { [weak self] in
                 await drain?.value
-                self?.endBackgroundTask()
+                await activation?.value
+                await write?.value
+                guard let self, self.scenePhase == .background else { return }
+                await self.refreshList(incrementRevision: true)?.value
+                if self.backgroundTask == backgroundTask { self.endBackgroundTask() }
             }
         case .inactive:
             break
@@ -100,8 +111,30 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func activateVault() {
+        guard let core else { return }
+        isActivating = true
+        let previous = activationTask
+        previous?.cancel()
+        let drain = sync.pause()
+        let write = todoWrite
+        activationTask = Task {
+            await previous?.value
+            await drain?.value
+            await write?.value
+            guard !Task.isCancelled else { return }
+            await applyPendingTodoChanges(core: core)
+            guard !Task.isCancelled else { return }
+            await refreshList(incrementRevision: true)?.value
+            guard !Task.isCancelled else { return }
+            activationTask = nil
+            isActivating = false
+            restartSync()
+        }
+    }
+
     func restartSync() {
-        guard isInForeground, let core else { return }
+        guard scenePhase == .active, !isActivating, let core else { return }
         sync.start(core: core, settings: SyncSettings.load())
     }
 
@@ -112,6 +145,8 @@ final class AppModel: ObservableObject {
     }
 
     func refreshNotes() async {
+        while let activation = activationTask { await activation.value }
+        guard scenePhase == .active else { return }
         if sync.isEnabled {
             sync.syncNow()
             // 等這次同步跑完（最多約 60 秒），下拉的轉圈才收起；同步結束時會自動重新整理列表
@@ -123,6 +158,14 @@ final class AppModel: ObservableObject {
             }
         }
         await refreshList(incrementRevision: true)?.value
+    }
+
+    func resolveSyncDeletion(_ policy: DeletionPolicy) {
+        Task {
+            while let activation = activationTask { await activation.value }
+            guard scenePhase == .active else { return }
+            sync.resolveDeletion(policy)
+        }
     }
 
     func themeID(dark: Bool) -> String {
@@ -212,17 +255,17 @@ final class AppModel: ObservableObject {
 
     func report(_ error: Error) {
         guard let error = error as? CoreError else {
-            errorMessage = "操作失敗：\(error.localizedDescription)"
+            errorMessage = "The operation failed: \(error.localizedDescription)"
             return
         }
         switch error {
-        case .NotFound(let message): errorMessage = "找不到項目：\(message)"
-        case .InvalidInput(let message): errorMessage = "輸入無效：\(message)"
-        case .Io(let message): errorMessage = "檔案讀寫失敗：\(message)"
-        case .Auth(let message): errorMessage = "驗證失敗：\(message)"
-        case .Sync(let message): errorMessage = "同步失敗：\(message)"
+        case .NotFound(let message): errorMessage = "Item not found: \(message)"
+        case .InvalidInput(let message): errorMessage = "Invalid input: \(message)"
+        case .Io(let message): errorMessage = "File error: \(message)"
+        case .Auth(let message): errorMessage = "Authentication failed: \(message)"
+        case .Sync(let message): errorMessage = "Sync failed: \(message)"
         case .MassDeletion(let message, _, _, _, _, _): errorMessage = message
-        case .Unsupported(let message): errorMessage = "目前的系統不支援這項操作：\(message)"
+        case .Unsupported(let message): errorMessage = "Unsupported on this platform: \(message)"
         }
     }
 
@@ -230,6 +273,29 @@ final class AppModel: ObservableObject {
     private func flushOpenNoteIfNeeded(matching ids: Set<String>) async -> Bool {
         guard let editor = activeEditor, ids.contains(editor.noteID) else { return true }
         return await editor.flushSaveAsync()
+    }
+
+    func performTodoWrite<Value: Sendable>(
+        noteID: String? = nil,
+        onSuccess: @escaping (Value) -> Void = { _ in },
+        onFailure: @escaping (Error) -> Void = { _ in },
+        _ change: @escaping @Sendable (NotepadCore) throws -> Value
+    ) {
+        guard !isWritingTodo, !isActivating, sync.status != .syncing else { return }
+        isWritingTodo = true
+        todoWrite = Task {
+            defer {
+                isWritingTodo = false
+                todoWrite = nil
+            }
+            if let noteID, !(await flushOpenNoteIfNeeded(matching: [noteID])) { return }
+            guard !isActivating, sync.status != .syncing else { return }
+            await runVaultChange(
+                incrementRevision: true, refreshOnError: true, change,
+                onSuccess: onSuccess, onFailure: onFailure
+            )
+            await listRefresh?.value
+        }
     }
 
     private func mutateNote(
@@ -277,7 +343,8 @@ final class AppModel: ObservableObject {
         incrementRevision: Bool = false,
         refreshOnError: Bool = false,
         _ change: @escaping @Sendable (NotepadCore) throws -> Value,
-        onSuccess: @escaping (Value) -> Void = { _ in }
+        onSuccess: @escaping (Value) -> Void = { _ in },
+        onFailure: (Error) -> Void = { _ in }
     ) async {
         guard let core else { return }
         do {
@@ -288,6 +355,7 @@ final class AppModel: ObservableObject {
             refreshList(incrementRevision: incrementRevision)
             sync.noteEdited()
         } catch {
+            onFailure(error)
             if refreshOnError {
                 refreshList(incrementRevision: incrementRevision)
             }
@@ -302,12 +370,21 @@ final class AppModel: ObservableObject {
         let refresh = Task { [weak self] in
             await previous?.value
             do {
-                let listing = try await Task.detached(priority: .userInitiated) {
-                    try core.listVault(order: .title)
+                let (listing, todoResult) = try await Task.detached(priority: .userInitiated) {
+                    let listing = try core.listVault(order: .title)
+                    let todos = Result { try TodoEntry.load(core: core, notes: listing.notes.filter(\.isTodo)) }
+                    if case .success(let entries) = todos {
+                        Self.publishTodoWidgetSnapshot(entries)
+                    }
+                    return (listing, todos)
                 }.value
                 guard let self else { return }
                 self.notebooks = listing.notebooks
                 self.notes = listing.notes
+                switch todoResult {
+                case .success(let todos): self.todos = todos
+                case .failure(let error): self.report(error)
+                }
                 // 開著的筆記被同步刪除時關閉；畫面消失時會保留未存的草稿
                 if let selected = self.selectedNoteID, self.summary(id: selected) == nil {
                     self.selectedNoteID = nil

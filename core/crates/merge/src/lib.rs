@@ -21,7 +21,7 @@ pub fn merge(base: &str, local: &str, remote: &str) -> MergeResult {
 }
 
 pub fn conflict_title(original: &str, date: &str) -> String {
-    format!("{original} (衝突 {date})")
+    format!("{original} (conflict {date})")
 }
 
 pub fn conflict_text(text: &str, fallback_title: &str, at: SystemTime) -> String {
@@ -82,8 +82,8 @@ mod tests {
 
     #[test]
     fn adds_suffix_to_existing_title() {
-        assert_eq!(conflict_title("甲", "1970-01-01"), "甲 (衝突 1970-01-01)");
+        assert_eq!(conflict_title("甲", "1970-01-01"), "甲 (conflict 1970-01-01)");
         assert!(conflict_text("# 甲\n", "filename", std::time::UNIX_EPOCH)
-            .contains("title: 甲 (衝突 1970-01-01)\n"));
+            .contains("title: 甲 (conflict 1970-01-01)\n"));
     }
 }

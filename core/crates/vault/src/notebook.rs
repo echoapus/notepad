@@ -31,6 +31,7 @@ fn same_name(left: &str, right: &str) -> bool {
 fn folder_name(folder: &Path) -> String {
     let name = portable_path(folder).trim().to_owned();
     if name.is_empty() {
+        // Legacy migration fallback hashed into the persisted notebook ID; do not translate.
         "未命名".into()
     } else {
         name

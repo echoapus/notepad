@@ -781,7 +781,7 @@ fn apply_table(text: &str, sel_start: usize, sel_end: usize, rows: usize, cols: 
         if c == 1 {
             first_cell_start = out.len();
         }
-        let label = format!("欄 {c}");
+        let label = format!("Column {c}");
         out.push_str(&label);
         if c == 1 {
             first_cell_end = out.len();
@@ -858,7 +858,7 @@ fn apply_mermaid(text: &str, sel_start: usize, sel_end: usize) -> Edit {
     }
     out.push_str("```mermaid\n");
     let body_start = out.len();
-    out.push_str("flowchart TD\n    A[開始] --> B[結束]");
+    out.push_str("flowchart TD\n    A[Start] --> B[End]");
     let body_end = out.len();
     out.push_str("\n```");
     if need_trail_nl {
@@ -1485,9 +1485,10 @@ mod tests {
 
         // 2. Table 範本
         let (table, et) = run("", 0..0, Command::Table { rows: 2, cols: 3 });
-        let expected_table = "| 欄 1 | 欄 2 | 欄 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |";
+        let expected_table =
+            "| Column 1 | Column 2 | Column 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |";
         assert_eq!(table, expected_table);
-        assert_eq!(slice_utf16(&table, et.new_selection), "欄 1");
+        assert_eq!(slice_utf16(&table, et.new_selection), "Column 1");
 
         // 3. CodeBlock（獨立行圍欄）
         let (cb_full, ec1) = run(
@@ -1522,7 +1523,7 @@ mod tests {
 
         // 4. Mermaid 範本
         let (mm, em) = run("", 0..0, Command::Mermaid);
-        let mm_body = "flowchart TD\n    A[開始] --> B[結束]";
+        let mm_body = "flowchart TD\n    A[Start] --> B[End]";
         assert_eq!(mm, format!("```mermaid\n{mm_body}\n```"));
         assert_eq!(slice_utf16(&mm, em.new_selection), mm_body);
 

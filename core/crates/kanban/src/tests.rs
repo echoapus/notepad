@@ -5,7 +5,7 @@ const HEADER: &str = "---\nkanban: true\n---\n";
 #[test]
 fn template_uses_default_or_trimmed_custom_columns() {
     assert_eq!(template(&[]).unwrap(), TEMPLATE);
-    assert_eq!(template(&["待辦", "進行中", "完成"]).unwrap(), TEMPLATE);
+    assert_eq!(template(&["To Do", "In Progress", "Done"]).unwrap(), TEMPLATE);
     let text = template(&["  排程 ", "\t已發佈"]).unwrap();
     assert_eq!(text, format!("{HEADER}## 排程\n\n## 已發佈\n"));
     let board = Board::parse(&text).unwrap();

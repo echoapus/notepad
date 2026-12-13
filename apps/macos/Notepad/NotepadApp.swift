@@ -44,13 +44,13 @@ struct NotepadApp: App {
         .defaultSize(width: 1100, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("新增筆記") {
+                Button("New Note") {
                     appState.createNote()
                 }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(appState.core == nil)
 
-                Button("新增看板") {
+                Button("New Kanban Board") {
                     appState.createBoard()
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
@@ -60,15 +60,15 @@ struct NotepadApp: App {
             NotepadWindowCommands(appState: appState)
 
             CommandGroup(replacing: .printItem) {
-                Button("列印…") {
+                Button("Print…") {
                     appState.printSelectedTab()
                 }
                 .keyboardShortcut("p", modifiers: .command)
-                .disabled(appState.selectedTab == nil)
+                .disabled(appState.selectedTab?.mode.isShortcut != false)
             }
 
             CommandGroup(replacing: .sidebar) {
-                Button("側邊欄") {
+                Button("Sidebar") {
                     appState.toggleSidebar()
                 }
                 .keyboardShortcut("\\", modifiers: .command)
@@ -80,50 +80,50 @@ struct NotepadApp: App {
                     appState.toggleSelectedTabMode()
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
-                .disabled(appState.selectedTab == nil)
+                .disabled(appState.selectedTab?.mode.isShortcut != false)
 
                 Divider()
 
-                Button("放大字體") {
+                Button("Increase Text Size") {
                     appState.increaseEditorFontSize()
                 }
                 .keyboardShortcut("=", modifiers: .command)
                 .disabled(appState.editorFontSize >= AppState.maxEditorFontSize)
 
-                Button("縮小字體") {
+                Button("Decrease Text Size") {
                     appState.decreaseEditorFontSize()
                 }
                 .keyboardShortcut("-", modifiers: .command)
                 .disabled(appState.editorFontSize <= AppState.minEditorFontSize)
 
-                Button("實際大小") {
+                Button("Actual Size") {
                     appState.resetEditorFontSize()
                 }
                 .keyboardShortcut("0", modifiers: .command)
                 .disabled(abs(appState.editorFontSize - AppState.defaultEditorFontSize) < 0.01)
             }
 
-            CommandMenu("格式") {
+            CommandMenu("Format") {
                 Group {
-                    Button("粗體") {
+                    Button("Bold") {
                         appState.applyFormatToActiveEditor(.bold)
                     }
                     .keyboardShortcut("b", modifiers: .command)
                     .disabled(!appState.canFormatActiveEditor)
 
-                    Button("斜體") {
+                    Button("Italic") {
                         appState.applyFormatToActiveEditor(.italic)
                     }
                     .keyboardShortcut("i", modifiers: .command)
                     .disabled(!appState.canFormatActiveEditor)
 
-                    Button("刪除線") {
+                    Button("Strikethrough") {
                         appState.applyFormatToActiveEditor(.strikethrough)
                     }
                     .keyboardShortcut("x", modifiers: [.command, .shift])
                     .disabled(!appState.canFormatActiveEditor)
 
-                    Button("行內程式碼") {
+                    Button("Inline Code") {
                         appState.applyFormatToActiveEditor(.inlineCode)
                     }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
@@ -133,25 +133,25 @@ struct NotepadApp: App {
                 Divider()
 
                 Group {
-                    Button("標題 1") {
+                    Button("Heading 1") {
                         appState.applyFormatToActiveEditor(.heading(level: 1))
                     }
                     .keyboardShortcut("1", modifiers: .command)
                     .disabled(!appState.canFormatActiveEditor)
 
-                    Button("標題 2") {
+                    Button("Heading 2") {
                         appState.applyFormatToActiveEditor(.heading(level: 2))
                     }
                     .keyboardShortcut("2", modifiers: .command)
                     .disabled(!appState.canFormatActiveEditor)
 
-                    Button("標題 3") {
+                    Button("Heading 3") {
                         appState.applyFormatToActiveEditor(.heading(level: 3))
                     }
                     .keyboardShortcut("3", modifiers: .command)
                     .disabled(!appState.canFormatActiveEditor)
 
-                    Button("內文") {
+                    Button("Body") {
                         appState.applyFormatToActiveEditor(.heading(level: 0))
                     }
                     .keyboardShortcut("0", modifiers: [.command, .option])
@@ -161,13 +161,13 @@ struct NotepadApp: App {
                 Divider()
 
                 Group {
-                    Button("插入連結") {
+                    Button("Insert Link") {
                         appState.applyFormatToActiveEditor(.link)
                     }
                     .keyboardShortcut("k", modifiers: .command)
                     .disabled(!appState.canFormatActiveEditor)
 
-                    Button("插入程式碼區塊") {
+                    Button("Insert Code Block") {
                         appState.applyCodeBlockWithLastLanguage()
                     }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
@@ -185,15 +185,15 @@ struct NotepadApp: App {
     }
 
     private var modeToggleMenuTitle: String {
-        guard let tab = appState.selectedTab else { return "切換至預覽" }
+        guard let tab = appState.selectedTab else { return "Switch to Preview" }
         let isKanban = appState.isKanbanNote(id: tab.noteID)
         switch tab.mode {
         case .board:
-            return "切換至編輯"
-        case .edit:
-            return "切換至預覽"
+            return "Switch to Editor"
+        case .edit, .todo, .calendar:
+            return "Switch to Preview"
         case .preview:
-            return isKanban ? "切換至看板" : "切換至編輯"
+            return isKanban ? "Switch to Kanban" : "Switch to Editor"
         }
     }
 }
@@ -205,7 +205,7 @@ private struct NotepadWindowCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .saveItem) {
-            Button(closesTab ? "關閉分頁" : "關閉視窗") {
+            Button(closesTab ? "Close Tab" : "Close Window") {
                 if closesTab {
                     appState.closeSelectedTab()
                 } else {
@@ -215,7 +215,7 @@ private struct NotepadWindowCommands: Commands {
             .keyboardShortcut("w", modifiers: .command)
 
             Divider()
-            Button("重開分頁") {
+            Button("Reopen Closed Tab") {
                 appState.reopenClosedTab()
             }
             .keyboardShortcut("t", modifiers: [.command, .shift])
@@ -223,13 +223,13 @@ private struct NotepadWindowCommands: Commands {
         }
 
         CommandGroup(before: .windowArrangement) {
-            Button("選擇下一個分頁") {
+            Button("Show Next Tab") {
                 appState.selectAdjacentTab(forward: true)
             }
             .keyboardShortcut(.tab, modifiers: .control)
             .disabled(!closesTab || appState.tabs.count < 2)
 
-            Button("選擇上一個分頁") {
+            Button("Show Previous Tab") {
                 appState.selectAdjacentTab(forward: false)
             }
             .keyboardShortcut(.tab, modifiers: [.control, .shift])
