@@ -188,6 +188,17 @@ final class MarkdownNSTextView: NSTextView {
         }
     }
 
+    /// 可視區改變大小時呼叫（不論 autoresizingMask）：讓文字區至少與可視區一樣高，
+    /// 短筆記下方的空白仍可點擊、放游標與拖放圖片。不加 `.height` 遮罩，免得長筆記多出空白可捲動。
+    override func resize(withOldSuperviewSize oldSize: NSSize) {
+        super.resize(withOldSuperviewSize: oldSize)
+        guard let clipHeight = superview?.bounds.height else { return }
+        minSize.height = clipHeight
+        if frame.height < clipHeight {
+            setFrameSize(NSSize(width: frame.width, height: clipHeight))
+        }
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = abs(newSize.width - frame.size.width) >= 0.5
         super.setFrameSize(newSize)
@@ -622,6 +633,7 @@ struct MarkdownEditorView: NSViewRepresentable {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
+        scrollView.horizontalScrollElasticity = .none
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
@@ -631,6 +643,8 @@ struct MarkdownEditorView: NSViewRepresentable {
         textView.onEffectiveAppearanceChanged = onAppearanceChange
         textView.delegate = context.coordinator
 
+        // 起始寬度須等於可視寬度：autoresizing 只加減寬度差，起點不同會讓文字區比視窗寬而可左右捲動
+        textView.frame = NSRect(origin: .zero, size: scrollView.contentSize)
         scrollView.documentView = textView
 
         context.coordinator.attach(
@@ -691,8 +705,7 @@ struct MarkdownEditorView: NSViewRepresentable {
         textView.usesFindBar = true
         textView.isIncrementalSearchingEnabled = true
 
-        // 垂直自動延展、水平隨視窗換行
-        textView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        // 垂直自動延展、水平隨視窗換行（起始 frame 在 makeNSView 依可視寬度設定）
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(
             width: CGFloat.greatestFiniteMagnitude,

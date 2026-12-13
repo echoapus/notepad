@@ -190,9 +190,11 @@ final class EditorController: ObservableObject {
     private weak var textView: MarkdownNSTextView?
     private weak var scrollView: NSScrollView?
     private var savedScrollPosition: Double = 0
+    private var scrollRestoreTask: Task<Void, Never>?
 
     var currentScrollPosition: Double {
-        if let clipView = scrollView?.contentView {
+        // 還原尚未完成時畫面仍在頂端，回報要還原的位置，免得把它存成 0
+        if scrollRestoreTask == nil, let clipView = scrollView?.contentView {
             return Double(max(0, clipView.bounds.origin.y))
         }
         return savedScrollPosition
@@ -425,6 +427,8 @@ final class EditorController: ObservableObject {
     func detach() -> Double {
         let scrollY = currentScrollPosition
         savedScrollPosition = scrollY
+        scrollRestoreTask?.cancel()
+        scrollRestoreTask = nil
         textView?.dismissLanguagePopover()
         textView?.onSelectCodeBoxLanguage = nil
         textView?.onImportImageFiles = nil
@@ -1551,10 +1555,26 @@ final class EditorController: ObservableObject {
 
     private func restoreSelectionAndScroll() {
         syncSelectionToTextView()
+        scrollRestoreTask?.cancel()
+        scrollRestoreTask = nil
         guard let scrollView, savedScrollPosition > 0 else { return }
         let targetY = CGFloat(savedScrollPosition)
-        DispatchQueue.main.async { [weak scrollView] in
-            guard let scrollView else { return }
+        scrollRestoreTask = Task { @MainActor [weak self, weak scrollView] in
+            // 等 SwiftUI 給出可視寬度、文字依視窗換行後再捲動，否則位置會依未換行的版面計算（最多約 0.3 秒）
+            for _ in 0..<20 {
+                guard let scrollView, scrollView.contentSize.width <= 0 else { break }
+                try? await Task.sleep(nanoseconds: 16_000_000)
+            }
+            // 期間若已切換筆記或卸載，不要把舊位置套到別的畫面
+            guard !Task.isCancelled, let self, let scrollView, self.scrollView === scrollView else { return }
+            self.scrollRestoreTask = nil
+            // TextKit 2 只排版可視範圍；先排完整份，文件高度才夠捲到目標位置
+            if let textView = self.textView,
+               let layoutManager = textView.textLayoutManager,
+               let contentManager = layoutManager.textContentManager {
+                layoutManager.ensureLayout(for: contentManager.documentRange)
+                textView.sizeToFit()
+            }
             scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }

@@ -1304,6 +1304,7 @@ final class AppState: ObservableObject {
     }
 
     func moveNote(id: String, toNotebook notebook: String) {
+        // 已在目標筆記本時核心不會寫檔；這裡不能用側欄快照判斷，佇列中的移動還沒反映在快照上
         guard findNote(id: id) != nil else { return }
         performNotebookChange(noteIDs: [id], refreshEditors: true) { core in
             _ = try core.moveNote(id: id, notebook: notebook)

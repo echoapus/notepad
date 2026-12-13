@@ -451,7 +451,12 @@ private struct NotebookSectionView: View {
         } label: {
             Group {
                 if let notebook {
-                    header.draggable(DragPayload.notebook(notebook.id))
+                    header.draggable(DragPayload.notebook(notebook.id)) {
+                        Label(notebook.title, systemImage: "book.closed")
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
                 } else {
                     header
                 }
@@ -555,37 +560,47 @@ private struct NoteRowView: View {
     }
 
     var body: some View {
-        Button {
-            onOpenNote(note)
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: iconName)
-                    .font(.callout)
-                    .foregroundStyle(
-                        isConflictCopy
-                            ? Color.orange
-                            : (isSelected ? Color.accentColor : Color.secondary)
-                    )
+        // 不用 Button：macOS 的 Button 會吃掉滑鼠拖曳，.draggable 永遠拖不起來
+        HStack(spacing: 6) {
+            Image(systemName: iconName)
+                .font(.callout)
+                .accessibilityHidden(true)
+                .foregroundStyle(
+                    isConflictCopy
+                        ? Color.orange
+                        : (isSelected ? Color.accentColor : Color.secondary)
+                )
 
-                Text(displayTitle)
-                    .font(.callout)
-                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.9))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            Text(displayTitle)
+                .font(.callout)
+                .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.9))
+                .lineLimit(1)
+                .truncationMode(.tail)
 
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
-            )
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+        )
+        .onTapGesture {
+            onOpenNote(note)
+        }
+        // 開啟「鍵盤導覽」時可用 Tab 移到此列、空白鍵開啟（與原本 Button 相同）；平常點擊不會搶走列表焦點
+        .focusable(interactions: .activate)
+        .onKeyPress(.space) {
+            onOpenNote(note)
+            return .handled
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction {
+            onOpenNote(note)
+        }
         .help(isConflictCopy ? "同步衝突副本：\(displayTitle)" : displayTitle)
         .draggable(DragPayload.note(note.id)) {
             Label(displayTitle, systemImage: note.isKanban ? "rectangle.split.3x1" : "doc.text")

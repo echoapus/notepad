@@ -100,31 +100,40 @@ private struct TabItemView: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Button(action: onSelect) {
-                HStack(spacing: 6) {
-                    if tab.mode == .preview {
-                        Image(systemName: "eye")
-                            .font(.caption2)
-                            .foregroundStyle(Color.secondary)
-                    } else if tab.mode == .board {
-                        Image(systemName: "rectangle.split.3x1")
-                            .font(.caption2)
-                            .foregroundStyle(Color.secondary)
-                    }
-
-                    Text(displayTitle)
-                        .font(.callout)
-                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+            // 不用 Button：macOS 的 Button 會吃掉滑鼠拖曳，分頁拖不起來
+            HStack(spacing: 6) {
+                if tab.mode == .preview {
+                    Image(systemName: "eye")
+                        .font(.caption2)
+                        .accessibilityHidden(true)
+                        .foregroundStyle(Color.secondary)
+                } else if tab.mode == .board {
+                    Image(systemName: "rectangle.split.3x1")
+                        .font(.caption2)
+                        .accessibilityHidden(true)
+                        .foregroundStyle(Color.secondary)
                 }
-                .padding(.leading, 12)
-                .frame(minWidth: 62, maxHeight: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+
+                Text(displayTitle)
+                    .font(.callout)
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            .buttonStyle(.plain)
+            .padding(.leading, 12)
+            .frame(minWidth: 62, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onSelect)
+            // 開啟「鍵盤導覽」時可用 Tab 移到此分頁、空白鍵選取（與原本 Button 相同）
+            .focusable(interactions: .activate)
+            .onKeyPress(.space) {
+                onSelect()
+                return .handled
+            }
+            .accessibilityElement(children: .combine)
             .accessibilityLabel(displayTitle)
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { onSelect() }
 
             Button {
                 onClose()
