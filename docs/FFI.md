@@ -1,6 +1,6 @@
 # FFI 規格（Rust 核心 ↔ Swift）
 
-`core/ffi`（crate `notepad-ffi`，函式庫 `notepad_ffi`）用 **UniFFI 0.32 proc-macro**（`#[uniffi::export]`、`#[derive(uniffi::Record/Enum/Object/Error)]`，`uniffi::setup_scaffolding!()`）對外提供 API。Swift 綁定由 `uniffi-bindgen` 產生；**Swift 端只依賴本文件列出的名稱**。
+`core/ffi`（crate `notepad-ffi`，函式庫 `notepad_ffi`）用 **UniFFI 0.33 proc-macro**（`#[uniffi::export]`、`#[derive(uniffi::Record/Enum/Object/Error)]`，`uniffi::setup_scaffolding!()`）對外提供 API。Swift 綁定由 `uniffi-bindgen` 產生；**Swift 端只依賴本文件列出的名稱**。
 
 命名：Rust 用 snake_case，UniFFI 產生的 Swift 名稱為 lowerCamelCase（`create_note` → `createNote`，`sel_start` → `selStart`）；Record → `struct`，Enum → `enum`，Object → `class`，Error → `enum ...: Error`，callback interface → `protocol`。
 
@@ -214,7 +214,7 @@ Swift 端組預覽頁：讀 App bundle 內的 `preview.html`，把 `/*THEME_VARS
 - 會碰檔案或網路的函式（`sync_now`、`test_webdav`、`list_vault` 等）Swift 端在背景 `Task` 呼叫
 - callback（`VaultListener`、`SyncListener`）在背景執行緒觸發；Swift 端自行切回 `MainActor`
 
-## 7. 建置（Apple Silicon Mac）
+## 7. 建置（Apple Silicon Mac 與 CI）
 
 `apps/macos/scripts/build-core.sh` 建置下列 ARM64 目標，並在需要時補裝 Rust 工具鏈目標。
 
@@ -225,6 +225,8 @@ Swift 端組預覽頁：讀 App bundle 內的 `preview.html`，把 `/*THEME_VARS
 | iOS 模擬器 | `aarch64-apple-ios-sim` |
 
 腳本從 macOS 靜態函式庫執行一次 UniFFI Swift 綁定產生器。`apps/macos/` 與 `apps/ios/` 共用 `apps/macos/Notepad/Generated/notepad_ffi.swift`，並連結 `apps/macos/Frameworks/NotepadFFI.xcframework` 裡對應的 slice。每個 slice 含靜態函式庫、`notepad_ffiFFI.h` 與 `module.modulemap`。
+
+本機與 GitHub Actions 都使用這支腳本產生綁定及 XCFramework。兩個 App 以 Swift 5 語言模式編譯，需 Xcode 15.3 以上。CI 建置範圍見 [架構文件 11.3](ARCHITECTURE.md#113-github-actions-ci)。
 
 iOS 透過 `keyring-core` 和 `apple-native-keyring-store` 的受保護儲存區使用系統鑰匙圈。WebDAV 密碼函式與 macOS 使用相同 FFI 契約。
 
@@ -280,3 +282,4 @@ impl NotepadCore {
 | 2026-12-10 | 新增 iOS 鑰匙圈支援。macOS 與 iOS 共用 Swift 綁定及包含三個 ARM64 slices 的 XCFramework。 |
 | 2026-12-12 | 筆記本改為 App 內分類（M7）：移除 `tree`、`FolderNode` 與 `create_folder`／`rename_folder`／`delete_folder`／`move_folder`；新增 `NotebookInfo`、`list_notebooks`、`list_notes`、`create_notebook`、`rename_notebook`、`delete_notebook`、`merge_notebook`；`create_note`、`move_note`、`create_board` 的 `folder` 改為 `notebook`（筆記本 ULID，"" = 未分類）；`NoteSummary.folder` → `notebook`；`TrashEntry.original_folder` → `original_notebook`。 |
 | 2026-12-12 | 審查修正：`list_notebooks`＋`list_notes` 合併為 `list_vault`（回傳 `VaultListing`，一次索引更新、同一份快照）；`delete_notebook` 新增 `notes`（確認過的筆記 ID），在核心內一次完成移到垃圾桶與刪除。 |
+| 2026-12-13 | 升級至 UniFFI 0.33；API 不變。 |

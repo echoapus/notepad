@@ -16,7 +16,7 @@ jobs:
       run:
         working-directory: core
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -31,7 +31,7 @@ jobs:
     name: macOS and iOS apps
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
@@ -48,10 +48,11 @@ jobs:
             ARCHS=arm64 build
           # ditto keeps permissions and symlinks that upload-artifact would drop.
           ditto -c -k --keepParent build/Release/Notepad.app Notepad-macOS.zip
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
-          name: Notepad-macOS
+          # 直接上傳 zip，不再外包一層；下載後只需解壓一次
           path: apps/macos/Notepad-macOS.zip
+          archive: false
           retention-days: 14
       - name: Build iOS app and tests (simulator)
         working-directory: apps/ios

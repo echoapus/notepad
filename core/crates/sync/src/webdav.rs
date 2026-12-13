@@ -38,6 +38,9 @@ impl WebDavRemote {
         password: impl Into<String>,
     ) -> Result<Self> {
         let base_url = collection_url(base_url)?;
+        // shortcut: rustls 0.23.48 起 ring 提供者因缺後量子演算法而標為 deprecated；
+        // 專案規定不用需要 C 的 aws-lc-rs，等 ring 支援 ML-KEM 或規定改變時再換
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         // Reqwest's rustls backend uses the platform certificate verifier by default.
         let client = Client::builder()

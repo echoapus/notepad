@@ -27,7 +27,7 @@ notepad-theme = { version = "0.1.0", path = "../crates/theme" }
 notepad-vault = { version = "0.1.0", path = "../crates/vault" }
 percent-encoding = "2.3.2"
 thiserror.workspace = true
-uniffi = "0.32"
+uniffi = "0.33"
 
 [features]
 # 只有產生 Swift 綁定時需要（Mac 上的 build-core.sh）；uniffi_bindgen 編譯很吃記憶體

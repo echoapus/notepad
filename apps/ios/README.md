@@ -4,7 +4,7 @@
 
 ## 在 Apple Silicon Mac 建置
 
-準備 Xcode 15.3 以上（Swift 5.10 以上）、對應的 iOS SDK／模擬器執行環境、Rust（rustup）及 XcodeGen（`brew install xcodegen`）。從儲存庫根目錄執行：
+準備 Xcode 15.3 以上、對應的 iOS SDK／模擬器執行環境、Rust（rustup）及 XcodeGen（`brew install xcodegen`）。專案使用 Swift 5 語言模式（`SWIFT_VERSION: "5.0"`）。從儲存庫根目錄執行：
 
 ```sh
 ./apps/macos/scripts/build-core.sh
@@ -14,11 +14,20 @@ open Notepad.xcodeproj
 
 共用腳本會補裝缺少的 Rust 目標、產生 Swift 綁定，並建立包含 macOS、iOS 真機和 iOS 模擬器的 ARM64 XCFramework。
 
-在 Xcode 選取 `Notepad` target，於 **Signing & Capabilities** 選擇自己的 **Team**，再選 iPhone／iPad 真機或 Apple Silicon 模擬器執行。重新執行 XcodeGen 後，若要部署到真機，請重新選擇 Team。
+在 Xcode 可選 Apple Silicon 模擬器執行。GitHub Actions 只為模擬器編譯 App 與 `NotepadTests`，不執行測試，CI 產物無法安裝到 iPhone 或 iPad。
+
+## 安裝到 iPhone／iPad
+
+1. 在 Mac 的 **Xcode → Settings → Accounts** 登入免費 Apple ID。
+2. 在 `Notepad` target 的 **Signing & Capabilities** 勾選 **Automatically manage signing**，將 **Team** 選為自己的 **Personal Team**。重新執行 XcodeGen 後，部署前請重新選擇 Team。
+3. 連接 iPhone 或 iPad 並與 Mac 配對，在裝置的「設定 → 隱私權與安全性」開啟「開發者模式」，依畫面指示重新啟動並確認。[Apple 開發者模式說明](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
+4. 在 Xcode 選取該裝置並按 `⌘R` 建置安裝。Personal Team 的簽署描述檔 7 天後到期，屆時從 Xcode 重新建置並安裝。[Apple 帳號與 Personal Team 說明](https://developer.apple.com/help/account/basics/about-your-developer-account)
+
+App Store 與 TestFlight 發佈需加入 Apple Developer Program（US$99／年）。[Apple Developer Program](https://developer.apple.com/programs/)
 
 ## 筆記本（M7）
 
-筆記依 App 內的筆記本分組，不對應實體資料夾。新筆記建在 `Documents/Notes` 根目錄；舊版資料夾在第一次開啟時移轉成筆記本，檔案留在原位。
+筆記依 App 內的筆記本分組。新筆記建在 `Documents/Notes` 根目錄。每台裝置首次用新版開啟 Vault 時會移轉舊資料夾，筆記檔案留在原位。
 
 手動驗收：
 

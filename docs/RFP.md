@@ -29,7 +29,7 @@ A note-taking app
 - 圖片／附件（依筆記分資料夾存放，手動清理未使用的圖片）
 - 會同步的垃圾桶，任何裝置都能救回已刪除的筆記
 - 筆記檔名使用 ULID，標題存在檔案開頭的 front matter
-- 筆記本：類似 Evernote 的 App 內分類，不對應實體資料夾；舊資料夾自動移轉（2026-12-12）
+- 筆記本：類似 Evernote 的 App 內分類；舊資料夾在每台裝置各自移轉一次（2026-12-12，見 `ARCHITECTURE.md` 5.3、5.4）
 - 桌面版兩欄版面＋分頁、狀態列（字數、最後修改時間、同步狀態）
 - 淺色／深色＋可選配色主題
 - 設定頁：同步帳號、外觀、編輯器、Vault
@@ -46,19 +46,19 @@ A note-taking app
 ### 專案性質與交付
 
 - 個人自用
-- 在 Mac 上開發、編譯
-- 單一 git repo
-- 不簽章，直接執行
+- 在 Mac 上開發，使用手動觸發的 GitHub Actions 驗證建置
+- 單一私人 GitHub 儲存庫 `echoapus/notepad`
+- macOS 以 ad-hoc 簽章的 Apple Silicon CI 建置提供安裝，iOS／iPadOS 真機以免費 Personal Team 透過 Xcode 安裝（見 `ARCHITECTURE.md` 11.4）
 
-### 進度（2026-12-12）
+### 進度（2026-12-13）
 
 - ✅ M1、M2：Rust 核心（儲存、Markdown 轉換、語法上色、格式工具列、主題、字數、索引、三方合併、同步引擎、WebDAV）與測試用 CLI；目前全工作區測試、Clippy 與格式檢查已通過。
 - ✅ Mermaid 11.17.2 已加入預覽資源
-- 🟡 M3 macOS App：Apple Silicon Release 已編譯並啟動，儲存保護已通過隔離測試，其餘介面待實機驗收。
+- 🟡 M3 macOS App：Apple Silicon Release 已通過 CI 建置並提供下載。編輯器換行、捲動位置與拖曳修正待實機驗收。
 - ✅ WebDAV 本機實測通過（中文路徑、圖片、合併、衝突、垃圾桶、錯誤處理）
 - 🟡 C3：核心、FFI 與 macOS App 已接上 `CodeBoxRange` 新欄位；highlight 和 FFI 測試及 Mac ARM64 App 編譯已通過。
 - 🟡 儲存缺陷修復：macOS 背景儲存、條件儲存及結束前保護已通過隔離測試。
 - ⛔ M5（OneDrive、Dropbox、Google Drive）已取消。
-- ✅ iOS／iPadOS App 已加入（2026-12-10，見 `ARCHITECTURE.md` 第 10 章）
-- 🟡 M7 筆記本（2026-12-12）：Rust 核心完成並通過測試；macOS／iOS 待 Mac 編譯與驗收
+- 🟡 M6 iOS／iPadOS App：CI 已編譯模擬器版 App 與 `NotepadTests`，測試尚未執行，待實機驗收。
+- 🟡 M7 筆記本：Rust 核心完成並通過測試，macOS 與 iOS 已通過 CI 編譯，待實機驗收移轉、筆記本操作與跨裝置同步。
 - 詳見 `ARCHITECTURE.md` 第 9 章與 `WORKPLAN.md`

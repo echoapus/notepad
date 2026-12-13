@@ -15,8 +15,9 @@ macOS Markdown 筆記 App，Rust 核心＋原生介面。
 - HTTP／TLS 用 `reqwest`＋`rustls`＋`ring`，不要引入 `aws-lc-rs`；`keyring` 只在 macOS 引入
 - `resources/preview.html` 的內嵌腳本受 CSP 的 SHA-256 雜湊保護：修改腳本必須同步更新雜湊
 - Rust ↔ 介面的 API 契約是 `docs/FFI.md`：Swift（`apps/macos/`）只使用其中列出的名稱
-- `core/ffi` 使用 UniFFI **0.32**；`uniffi-bindgen` 只在 `bindgen` 功能下編譯
+- `core/ffi` 使用 UniFFI **0.33**；`uniffi-bindgen` 只在 `bindgen` 功能下編譯
 - macOS：SwiftUI、macOS 14+、Swift 5.10；XcodeGen（`apps/macos/project.yml`）
+- CI（`.github/workflows/build.yml`）只手動觸發：GitHub Actions → Build → Run workflow，或執行 `gh workflow run build.yml`
 
 ### 低資源 Linux 開發機（1 CPU／1.6 GB）
 

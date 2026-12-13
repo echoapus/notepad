@@ -1,6 +1,6 @@
 # 筆記 App 架構文件
 
-> 來源：`RFP.md` 與設計討論｜更新日期：2026-12-01｜用途：個人自用
+> 來源：`RFP.md` 與設計討論｜更新日期：2026-12-13｜用途：個人自用
 >
 > 目錄：1 概述｜2 設計決定｜3 介面與編輯體驗｜4 分層架構｜5 資料結構｜6 關鍵流程｜7 macOS 介面｜8 風險與對策｜9 里程碑｜10 iOS／iPadOS｜11 開發與發佈｜12 變更紀錄
 
@@ -38,7 +38,7 @@
 | 技術架構 | Rust 核心＋SwiftUI 原生介面 | 體驗好；邏輯與介面分離 |
 | Markdown 解析器 | `pulldown-cmark` | 可以取得每個語法元素在原文中的位置，上色要用到 |
 | 程式語言上色 | `syntect`（使用純 Rust 的 regex 引擎），編輯和預覽共用 | 只寫一次；預覽不需要另外的 JS 上色函式庫 |
-| Rust ↔ 介面綁定 | UniFFI **0.32**（proc-macro），Swift 使用 `uniffi-bindgen` | 使用 `core/ffi` 提供介面契約 |
+| Rust ↔ 介面綁定 | UniFFI **0.33**（proc-macro），Swift 使用 `uniffi-bindgen` | 使用 `core/ffi` 提供介面契約 |
 | HTTP／TLS | `reqwest`（blocking）＋`rustls`，加密實作用 `ring`（不用 `aws-lc-rs`） | `aws-lc-rs` 需編譯大量 C 程式碼，小機器編不動 |
 | 鑰匙圈套件範圍 | macOS 使用 `keyring`；iOS 使用 `keyring-core` 與 `apple-native-keyring-store` 的受保護儲存區；其他平台回傳「不支援」 | 各 Apple 平台使用系統鑰匙圈 |
 
@@ -88,7 +88,7 @@
 | 項目 | 決定 | 理由 |
 |---|---|---|
 | 程式碼結構 | 單一 git repo（見第 11 章） | 核心與介面維持一致 |
-| 安裝方式 | 不簽章，直接執行 | 個人自用，免費 |
+| 安裝方式 | macOS 下載 ad-hoc 簽章的 CI 建置，iOS／iPadOS 由 Xcode 以 Personal Team 安裝（見 11.4） | 個人自用，免費 |
 | 第一版額外功能 | 圖片／附件、垃圾桶 | — |
 | 暫不做 | 全文搜尋、端對端加密、筆記互連、快速切換筆記、匯出 HTML、Android／Linux | 第一版不需要 |
 
@@ -196,6 +196,7 @@ fn main() {
 - 上方有過濾框（依標題篩選筆記列表）和新增筆記按鈕
 - 右鍵選單：新增筆記或看板、重新命名（筆記改的是 front matter 的標題，檔名不變）、刪除（筆記移到垃圾桶）、在 Finder 中顯示；可建立、重新命名筆記本；刪除筆記本時先確認，裡面的筆記一起移到垃圾桶
 - 可以拖拉筆記到其他筆記本；把筆記本拖到另一個筆記本上＝合併（用來處理兩台裝置各自建立的同名筆記本）
+- 拖曳筆記本時顯示名稱與圖示預覽。筆記列與分頁支援完整鍵盤取用的 Tab／空白鍵操作及 VoiceOver 啟用
 - 可以收合整個左欄（⌘＋\），讓編輯區變寬
 
 **分頁標籤**
@@ -206,6 +207,7 @@ fn main() {
 
 **編輯區**
 - 限制行寬，置中顯示（約 40 個中文字／80 個英文字寬），設定裡可以關閉
+- 文字依視窗內的編輯區寬度換行，短筆記也填滿可視區；切換筆記後等版面配置完成，再恢復捲動位置
 - Code box、表格、圖片可以比文字寬
 
 **狀態列（編輯區底部）**
@@ -262,7 +264,7 @@ fn main() {
 │   macOS：SwiftUI、NSTextView、WKWebView                         │
 ├─────────────────────────────────────────────────────────────────┤
 │ ② 綁定層                                                        │
-│   core/ffi（UniFFI 0.32）→ Swift 綁定                           │
+│   core/ffi（UniFFI 0.33）→ Swift 綁定                           │
 ├─────────────────────────────────────────────────────────────────┤
 │ ③ Rust 核心                                                      │
 │   vault ─ markdown ─ highlight ─ codehl ─ format ─ theme ─ stats │
@@ -279,17 +281,17 @@ fn main() {
 | 模組 | 負責 | 主要套件 | 測試 |
 |---|---|---|---|
 | `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter（手寫解析 `title`、`created`、`notebook`）；UTF-8＋LF 正規化與原子寫入；筆記本（`.notebooks/`）與資料夾移轉；垃圾桶（移入、救回、30 天清空）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` | 13 |
-| `index` | SQLite：筆記清單、標題、建立時間、修改時間、雜湊值、同步狀態、看板標記、所屬筆記本；可刪除重建 | `rusqlite`（`bundled`）、`time` | 7 |
+| `index` | SQLite：筆記清單、標題、建立時間、修改時間、雜湊值、同步狀態、看板標記、所屬筆記本；可刪除重建 | `rusqlite` 0.44（`bundled`）、`time` | 7 |
 | `kanban` | 辨識看板筆記、解析與編輯欄及卡片、擷取卡片連結；保留原始 Markdown | `pulldown-cmark` | 11 |
 | `merge` | 三方合併文字；衝突副本標題 `原標題 (衝突 YYYY-MM-DD)` | `diffy` | 6 |
-| `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；排程（5 秒延遲、可設定的週期）；`Credentials` 帳密存取 | `reqwest`、`rustls`（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（僅 macOS） | 38 |
+| `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；排程（5 秒延遲、可設定的週期）；`Credentials` 帳密存取 | `reqwest`、`rustls` 0.23.49（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（僅 macOS） | 38 |
 | `markdown` | Markdown 轉 HTML（略過 front matter）；` ```mermaid ` → `<pre class="mermaid">`；code box（語言標籤＋複製按鈕，交給 `codehl` 上色）；相對路徑改成 `vault://`；原始 HTML 一律跳脫、`javascript:` 連結失效 | `pulldown-cmark` | 10 |
 | `highlight` | 編輯模式上色區段與 code box 範圍，位置用 **UTF-16**；code box 內容交給 `codehl` | `pulldown-cmark`（`into_offset_iter`） | 13 |
 | `codehl` | 依程式語言上色：上色區段（編輯）或 HTML（預覽）；語言清單 | `syntect`（`default-fancy`，純 Rust） | 6 |
 | `format` | 格式工具列指令（切換式、最小替換範圍）；游標所在位置的格式狀態 | —（使用 `highlight` 的位置換算） | 14 |
 | `theme` | 6 個 TOML 主題（default／solarized／nord × 淺／深）：Markdown 上色顏色、`syntect` 主題、預覽 CSS 變數 | `serde`、`toml` | 5 |
 | `stats` | 字數統計（中文以字計、英文以詞計） | `unicode-segmentation` | 5 |
-| `ffi` | 對外 API（`NotepadCore` 物件與獨立函式），規格見 `docs/FFI.md`；`bindgen` 功能才編譯 `uniffi-bindgen`（只在 Mac 產生 Swift 綁定時用） | `uniffi` 0.32 | 19 |
+| `ffi` | 對外 API（`NotepadCore` 物件與獨立函式），規格見 `docs/FFI.md`；`bindgen` 功能才編譯 `uniffi-bindgen`（只在 Mac 產生 Swift 綁定時用） | `uniffi` 0.33 | 19 |
 
 預覽資源（`resources/`）：`preview.html`（`/*THEME_VARS*/`、`<!--BODY-->` 兩個替換點；CSP 以 SHA-256 允許內嵌腳本，改腳本必須更新雜湊）、`style.css`（含 `@media print`）、`mermaid.min.js`（Mermaid 11.17.2，版本與雜湊見 `resources/README.md`）、`themes/*.toml`。由 App 與 CLI 共用，打包在 App 裡。
 
@@ -507,7 +509,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 | UTF-8／UTF-16 位置換算 | 中文或 emoji 的上色位置可能錯位 | 核心統一輸出 UTF-16 位置，並用中文和 emoji 寫測試 |
 | 三方合併誤判 | 可能合併出錯誤的內容 | 合併前保留原始檔；以測試涵蓋各種情境 |
 | WebDAV 實機測試 | 已用本機 WsgiDAV 4.4.1（Basic auth）實測；尚未對 Nextcloud／NAS 測試 | 2026-12-02 本機實測全數通過（見 9 章 M2）；之後對實際 NAS 再測一次 |
-| 原生介面驗收 | Mac ARM64 已編譯並啟動 | 完成 macOS 介面操作驗收 |
+| 原生介面驗收 | CI 已成功編譯 macOS ARM64 與 iOS ARM64 模擬器版本，實機操作待驗收 | 依兩份 App README 在 Mac 與 iPhone／iPad 驗收 |
 | code box 邊界 | 核心、FFI 與 macOS App 已接上本文及閉合圍欄位置 | highlight 與 FFI 測試及 Mac ARM64 編譯通過 |
 | 儲存與同步 | macOS 已接上條件儲存 | macOS 背景儲存與結束保護已通過隔離測試 |
 
@@ -519,9 +521,9 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 |---|---|---|
 | **M1** ✅ | 建立 git repo；Rust 核心：vault（ULID、front matter、UTF-8＋LF、垃圾桶）、markdown（轉 HTML）、highlight、codehl、format、theme、stats、index，加上預覽資源與測試用 CLI | 單元測試（含中文和 emoji 位置）；命令列工具輸出 HTML，用瀏覽器確認 Mermaid 和 code box 上色都正常 — **2026-12-02 完成** |
 | **M2** ✅ | WebDAV 同步＋三方合併＋鑰匙圈帳密＋同步排程 | 用命令列在兩個資料夾之間同步，涵蓋衝突情境 — **2026-12-02 完成**（全 workspace 112 個測試、clippy、fmt 通過）；WebDAV 已用本機 WsgiDAV 實測（中文路徑、圖片、合併、衝突、垃圾桶、改名、錯誤處理）|
-| **M3** 🟡 | `core/ffi`＋macOS 介面（語法上色、code box、格式工具列、編輯／預覽切換、分頁、圖片、垃圾桶、設定頁、衝突提示、列印） | Apple Silicon Release 已編譯並啟動，儲存保護與 code box 邊界已通過隔離測試；其他介面操作待實機驗收 |
+| **M3** 🟡 | `core/ffi`＋macOS 介面（語法上色、code box、格式工具列、編輯／預覽切換、分頁、圖片、垃圾桶、設定頁、衝突提示、列印） | CI 已建置 Apple Silicon Release。2026-12-13 修正編輯器換行、版面配置後恢復捲動，以及左欄筆記列與分頁拖曳（`2f2389d`）；待 Mac 實機驗收 |
 | **M5** ⛔ | OneDrive → Dropbox → Google Drive | 已取消 |
-| **M7** 🟡 | 筆記本改為 App 內分類（5.3、5.4）：核心、同步規則、FFI、CLI、macOS 與 iOS 左欄 | 核心測試涵蓋改名、搬移、刪除、合併、移轉（含重跑、兩台裝置各自移轉結果一致）、筆記本檔案衝突；兩台裝置實際同步：一台改筆記本名稱、另一台同時搬筆記 — **2026-12-12 核心完成**（全 workspace 169 個測試、clippy、fmt 通過；已經 Codex／Gemini 交叉審查並修正）；macOS／iOS 程式已寫好，待 Mac 編譯與實機驗收 |
+| **M7** 🟡 | 筆記本改為 App 內分類（5.3、5.4）：核心、同步規則、FFI、CLI、macOS 與 iOS 左欄 | **2026-12-12 核心完成**（全 workspace 169 個測試、clippy、fmt 通過）。核心測試涵蓋改名、搬移、刪除、合併、移轉（含重跑與兩台裝置各自移轉結果一致）及筆記本檔案衝突。兩個 App 已通過 CI 編譯，待實機驗收每台裝置的一次性移轉，並在兩台裝置同步時驗證一台改筆記本名稱、另一台同時搬筆記的結果 |
 
 ---
 
@@ -529,7 +531,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 
 ### 10.1 App 與資料
 
-`apps/ios/` 使用 SwiftUI、UIKit、Swift 5.10 及 XcodeGen。iPhone 和 iPad 使用同一個 App，最低支援 iOS／iPadOS 17。Vault 位於 App 的 `Documents/Notes`，可從「檔案」App 存取。啟動時清理超過 30 天的垃圾桶項目。
+`apps/ios/` 使用 SwiftUI、UIKit 及 XcodeGen，以 Swift 5 語言模式編譯（見 11.1）。iPhone 和 iPad 使用同一個 App，最低支援 iOS／iPadOS 17。Vault 位於 App 的 `Documents/Notes`，可從「檔案」App 存取。啟動時清理超過 30 天的垃圾桶項目。
 
 ### 10.2 介面
 
@@ -552,7 +554,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 
 | 里程碑 | 內容 | 驗收方式 |
 |---|---|---|
-| **M6** | iOS／iPadOS 介面 | 在 iPhone 和 iPad 上實際使用，並與 Mac 互相同步 |
+| **M6** 🟡 | iOS／iPadOS 介面 | CI 已編譯模擬器版 App 與 `NotepadTests`，測試尚未執行。待 iPhone／iPad 實機操作與 Mac 雙向同步驗收 |
 
 ---
 
@@ -562,9 +564,9 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 
 | 電腦 | 用途 | 工具 |
 |---|---|---|
-| Apple Silicon Mac | Rust 核心、macOS 與 iOS App | rustup、Xcode、XcodeGen（`brew install xcodegen`）；`apps/macos/scripts/build-core.sh` |
+| Apple Silicon Mac | Rust 核心、macOS 與 iOS App | rustup、Xcode 15.3 以上、XcodeGen（`brew install xcodegen`）、`apps/macos/scripts/build-core.sh` |
 
-Rust 核心、macOS 與 iOS App 在 Mac 上開發和測試。建置腳本產生共用 UniFFI 綁定，並封裝 macOS、iOS 真機及 iOS 模擬器三個 ARM64 slices。
+Rust 核心、macOS 與 iOS App 在 Mac 上開發和測試。兩個 App 的 `project.yml` 都設定 `SWIFT_VERSION: "5.0"`，由 Xcode 15.3（Swift 5.10 編譯器）以上以 Swift 5 語言模式編譯。建置腳本產生共用 UniFFI 綁定，並封裝 macOS、iOS 真機及 iOS 模擬器三個 ARM64 slices。
 
 常用指令（在 `core/`）：
 
@@ -578,6 +580,8 @@ cargo run -p notepad-cli -- render note.md --dark
 小機器上加 `CARGO_BUILD_JOBS=1`，離線環境加 `--offline`。
 
 ### 11.2 程式碼結構（單一 git repo）
+
+GitHub 儲存庫 `echoapus/notepad` 為私人儲存庫。Rust workspace 版本為 `0.1.0`，`license` 欄位為 `MIT`，目前尚未加入 `LICENSE` 檔案。
 
 ```
 notepad/
@@ -593,7 +597,7 @@ notepad/
 │   │   ├── index/
 │   │   ├── merge/
 │   │   └── sync/
-│   ├── ffi/                 ← 對外 API（UniFFI 0.32）；bin uniffi-bindgen（需 bindgen 功能）
+│   ├── ffi/                 ← 對外 API（UniFFI 0.33）；bin uniffi-bindgen（需 bindgen 功能）
 │   └── cli/                 ← 測試用命令列工具（M1、M2）
 │       ├── src/main.rs      ← 分派：先 data，再 render
 │       ├── src/data.rs      ← 資料與同步指令
@@ -613,14 +617,35 @@ notepad/
 └── .cc-suite.md             ← cc-suite 設定
 ```
 
-### 11.3 安裝方式
+### 11.3 GitHub Actions CI
 
-| 平台 | 產出 | 安裝 |
+`.github/workflows/build.yml` 只接受手動觸發（`workflow_dispatch`）。在儲存庫選 **Actions → Build → Run workflow**，或在儲存庫目錄執行 `gh workflow run build.yml`。
+
+| 工作 | 執行環境 | 檢查與產出 |
 |---|---|---|
-| macOS | `.app` | 拖到「應用程式」；第一次開啟時右鍵 →「打開」，或在「系統設定 → 隱私權與安全性」允許 |
-| iOS／iPadOS | `.app` | 在 Xcode 執行 Apple Silicon 模擬器，或選擇簽署團隊後部署到真機，見 [iOS 建置說明](../apps/ios/README.md) |
+| Rust core (test, clippy, fmt) | `ubuntu-latest` | 在 `core/` 執行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` |
+| macOS and iOS apps | `macos-15` | 以 `apps/macos/scripts/build-core.sh` 建置 Rust 核心、UniFFI Swift 綁定及 XCFramework，再用 XcodeGen 產生兩個 App 的 Xcode 專案。建置 macOS Release（`arm64`、ad-hoc 簽章），直接上傳 `Notepad-macOS.zip`，保留 14 天。iOS App 與 `NotepadTests` 只為模擬器編譯，CI 不會執行 iOS 測試 |
 
-- 正式發佈前需備妥 Apple 開發者帳號及發佈簽章。
+- 2026-12-12 至 2026-12-13 的首批 CI 全數通過，完成目前兩個 App 的 Swift 程式碼首次編譯。這批建置仍待 Mac 與 iPhone／iPad 實機驗收。
+- 私人儲存庫每次 CI 約 4–8 分鐘。GitHub Free 每月含 US$12 運算額度，約等於標準 Linux runner 2,000 分鐘；macOS runner 每分鐘扣抵約為標準 Linux 的 10 倍。[GitHub Actions 計費](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+
+### 11.4 安裝方式
+
+**macOS（僅限 Apple Silicon）**
+
+1. 登入有私人儲存庫存取權限的 GitHub 帳號，在 **Actions → Build** 開啟成功的執行紀錄，從 **Artifacts** 下載 `Notepad-macOS.zip`。也可試用 `gh run download <run-id>`，此指令通常會自動解壓縮 ZIP。如果 CLI 無法下載直接上傳的產物，請從 GitHub 執行頁下載。[GitHub CLI 手冊](https://cli.github.com/manual/gh_run_download)、[CLI 相容性追蹤](https://github.com/cli/cli/issues/13012)
+2. 若下載的是 ZIP，解壓縮一次。把 `Notepad.app` 移到「應用程式」（`/Applications`）。
+3. CI 產物採 ad-hoc 簽章，尚未經 Apple 公證。在終端機清除該 App 的隔離屬性，再從 Finder 開啟。
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/Notepad.app
+   ```
+
+**iOS／iPadOS**
+
+CI 只編譯模擬器版本，真機安裝須在 Mac 上用 Xcode 建置。以免費 Apple ID 登入 Xcode，選擇 **Personal Team** 後部署到 iPhone 或 iPad。簽署描述檔 7 天後到期，屆時從 Xcode 重新建置並安裝。操作步驟見 [iOS 建置說明](../apps/ios/README.md)。[Apple 帳號與 Personal Team 說明](https://developer.apple.com/help/account/basics/about-your-developer-account)
+
+App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99／年）。[Apple Developer Program](https://developer.apple.com/programs/)
 
 ---
 
@@ -643,3 +668,5 @@ notepad/
 | 2026-12-10 | 加入 iPhone／iPad App 設計、iOS 鑰匙圈及共用 XCFramework 的三個 Apple 平台 slices。 |
 | 2026-12-12 | 筆記本改為 App 內分類：筆記平放在根目錄、front matter `notebook` 記筆記本 ULID、筆記本存在 `.notebooks/`；舊資料夾一次性移轉；筆記本檔案衝突以最後同步者為準；標籤延後（M7） |
 | 2026-12-12 | M7 交叉審查修正：移轉不搬檔案、筆記本 ID 由資料夾路徑決定（多裝置結果一致）、每台裝置只移轉一次；刪除筆記本在核心一次完成；搬移只改 `notebook` 那一行；FFI 合併為 `list_vault` |
+| 2026-12-13 | 依賴升級至最新版：UniFFI 0.33、rusqlite 0.44；GitHub Actions 改用 checkout／upload-artifact v7。 |
+| 2026-12-13 | 補上手動 CI、macOS 產物下載安裝、iOS 真機部署與 Swift 語言模式說明；更新 M3、M6、M7 編譯進度及 macOS 編輯器、拖曳與鍵盤操作的實機驗收項目。 |
