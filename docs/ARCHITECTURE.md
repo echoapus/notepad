@@ -660,7 +660,7 @@ cargo run -p notepad-cli -- render note.md --dark
 
 ### 11.2 程式碼結構（單一 git repo）
 
-GitHub 儲存庫 `echoapus/notepad` 為私人儲存庫。Rust workspace 版本為 `0.1.0`，`license` 欄位為 `MIT`，目前尚未加入 `LICENSE` 檔案。
+GitHub 儲存庫 `echoapus/notepad` 為公開儲存庫。Rust workspace 版本為 `0.1.0`，`license` 欄位為 `GPL-3.0-or-later`，全文見根目錄 `LICENSE`。
 
 ```
 notepad/
@@ -714,13 +714,13 @@ notepad/
 | macOS and iOS apps | `macos-15` | 以 `apps/macos/scripts/build-core.sh` 建置 Rust 核心、UniFFI Swift 綁定及 XCFramework，再用 XcodeGen 產生兩個 App 的 Xcode 專案。建置 macOS Release（`arm64`、ad-hoc 簽章），直接上傳 `Notepad-macOS.zip`，保留 14 天。iOS App（內嵌 `NotepadWidget`）與 `NotepadTests` 只為模擬器編譯，CI 不會執行 iOS 測試 |
 
 - 2026-12-12 至 2026-12-13 的首批 CI 全數通過，完成兩個 App 首次編譯。M8、英文介面及 M9 尚未建置或測試。
-- 私人儲存庫每次 CI 約 4–8 分鐘。GitHub Free 每月含 US$12 運算額度，約等於標準 Linux runner 2,000 分鐘；macOS runner 每分鐘扣抵約為標準 Linux 的 10 倍。[GitHub Actions 計費](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+- 每次 CI 約 4–8 分鐘。公開儲存庫使用標準 GitHub 託管 runner（含 macOS）不計分鐘數。[GitHub Actions 計費](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
 
 ### 11.4 安裝方式
 
 **macOS（僅限 Apple Silicon）**
 
-1. 登入有私人儲存庫存取權限的 GitHub 帳號，在 **Actions → Build** 開啟成功的執行紀錄，從 **Artifacts** 下載 `Notepad-macOS.zip`。也可試用 `gh run download <run-id>`，此指令通常會自動解壓縮 ZIP。如果 CLI 無法下載直接上傳的產物，請從 GitHub 執行頁下載。[GitHub CLI 手冊](https://cli.github.com/manual/gh_run_download)、[CLI 相容性追蹤](https://github.com/cli/cli/issues/13012)
+1. 登入 GitHub 帳號，在 **Actions → Build** 開啟成功的執行紀錄，從 **Artifacts** 下載 `Notepad-macOS.zip`。也可試用 `gh run download <run-id>`，此指令通常會自動解壓縮 ZIP。如果 CLI 無法下載直接上傳的產物，請從 GitHub 執行頁下載。[GitHub CLI 手冊](https://cli.github.com/manual/gh_run_download)、[CLI 相容性追蹤](https://github.com/cli/cli/issues/13012)
 2. 若下載的是 ZIP，解壓縮一次。把 `Notepad.app` 移到「應用程式」（`/Applications`）。
 3. CI 產物採 ad-hoc 簽章，尚未經 Apple 公證。在終端機清除該 App 的隔離屬性，再從 Finder 開啟。
 

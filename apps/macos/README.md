@@ -4,7 +4,7 @@ Notepad is a native Markdown note-taking app for Apple Silicon (`arm64`) and mac
 
 ## Download and install a CI build
 
-1. Sign in to a GitHub account with access to the private `echoapus/notepad` repository. Open a successful [Actions → Build](https://github.com/echoapus/notepad/actions/workflows/build.yml) run and download `Notepad-macOS.zip` under **Artifacts**. Artifacts are kept for 14 days. To generate a fresh build, choose **Run workflow** or run `gh workflow run build.yml`.
+1. Sign in to GitHub (artifacts require a signed-in account). Open a successful [Actions → Build](https://github.com/echoapus/notepad/actions/workflows/build.yml) run and download `Notepad-macOS.zip` under **Artifacts**. Artifacts are kept for 14 days. To generate a fresh build, choose **Run workflow** or run `gh workflow run build.yml`.
 2. Unzip the download once and move `Notepad.app` to Applications (`/Applications`). The Apple Silicon release build uses ad hoc signing and has yet to be notarized by Apple.
 3. Clear the app’s quarantine attribute in Terminal, then open it from Finder. Choose a folder for your notes on first launch.
 

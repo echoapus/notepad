@@ -127,4 +127,6 @@ CI 定義於 [.github/workflows/build.yml](.github/workflows/build.yml)，為避
 
 ## 授權
 
-本專案於 [core/Cargo.toml](core/Cargo.toml) 宣告採用 **MIT** 授權（根目錄 `LICENSE` 檔案尚待補上）。
+本專案採用 **GNU GPL 第 3 版或更新版本**（`GPL-3.0-or-later`），全文見 [LICENSE](LICENSE)。
+
+內附的第三方元件保留各自授權：`resources/mermaid.min.js` 為 [Mermaid](https://github.com/mermaid-js/mermaid)（MIT 授權，Copyright (c) 2014 - 2022 Knut Sveidqvist）；Rust 依賴的授權見各套件（皆與 GPL-3.0 相容）。
