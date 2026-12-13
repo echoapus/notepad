@@ -43,8 +43,16 @@ jobs:
         working-directory: apps/macos
         run: |
           xcodegen
+          # Ad-hoc signed (CODE_SIGN_IDENTITY "-" in project.yml): Apple Silicon refuses unsigned apps.
           xcodebuild -project Notepad.xcodeproj -target Notepad -configuration Release \
-            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+            ARCHS=arm64 build
+          # ditto keeps permissions and symlinks that upload-artifact would drop.
+          ditto -c -k --keepParent build/Release/Notepad.app Notepad-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Notepad-macOS
+          path: apps/macos/Notepad-macOS.zip
+          retention-days: 14
       - name: Build iOS app and tests (simulator)
         working-directory: apps/ios
         run: |
