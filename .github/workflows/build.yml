@@ -48,7 +48,7 @@ jobs:
             ARCHS=arm64 build
           # ditto keeps permissions and symlinks that upload-artifact would drop.
           ditto -c -k --keepParent build/Release/Notepad.app Notepad-macOS.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Notepad-macOS
           path: apps/macos/Notepad-macOS.zip
