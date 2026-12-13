@@ -90,7 +90,9 @@ fn parse_render_args(args: &[String]) -> Result<RenderArgs, CliError> {
             }
             if arg == "-o" || arg == "--output" {
                 let Some(val) = args.get(i + 1) else {
-                    return Err(CliError::Usage(format!("{arg} requires an output file path")));
+                    return Err(CliError::Usage(format!(
+                        "{arg} requires an output file path"
+                    )));
                 };
                 output = Some(PathBuf::from(val));
                 i += 2;

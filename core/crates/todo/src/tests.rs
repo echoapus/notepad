@@ -75,9 +75,18 @@ fn validates_calendar_dates_including_leap_years() {
 fn extracts_daily_date_from_front_matter() {
     for (text, expected) in [
         ("---\ndaily: 2026-12-13\n---\n", Some("2026-12-13")),
-        ("---\ndaily: 2026-12-13 # journal\n---\n", Some("2026-12-13")),
-        ("---\ndaily: \"2024-02-29\" # leap\n---\n", Some("2024-02-29")),
-        ("---\ndaily: '2026-04-30'  # note\r\n...\r\n", Some("2026-04-30")),
+        (
+            "---\ndaily: 2026-12-13 # journal\n---\n",
+            Some("2026-12-13"),
+        ),
+        (
+            "---\ndaily: \"2024-02-29\" # leap\n---\n",
+            Some("2024-02-29"),
+        ),
+        (
+            "---\ndaily: '2026-04-30'  # note\r\n...\r\n",
+            Some("2026-04-30"),
+        ),
         ("---\n  daily: 2026-12-13\n---\n", None),
         ("---\nmeta:\n  daily: 2026-12-13\n---\n", None),
         ("---\nnotes: |\n  daily: 2026-12-13\n---\n", None),
@@ -153,7 +162,10 @@ fn handles_list_contained_fences_and_standalone_code_blocks() {
             },
         ]
     );
-    assert_eq!(delete(&list_fence, 0).unwrap(), format!("{HEADER}- [ ] B\n"));
+    assert_eq!(
+        delete(&list_fence, 0).unwrap(),
+        format!("{HEADER}- [ ] B\n")
+    );
 
     let trailing_list_fence = format!("{HEADER}- [ ] A\n  ~~~\n  sample\n");
     let appended = add(&trailing_list_fence, "B", None).unwrap();
@@ -161,7 +173,10 @@ fn handles_list_contained_fences_and_standalone_code_blocks() {
 
     // A standalone fence indented one space is not part of the preceding list item.
     let standalone = format!("{HEADER}- [ ] A\n ```\n code\n ```\n");
-    assert_eq!(delete(&standalone, 0).unwrap(), format!("{HEADER} ```\n code\n ```\n"));
+    assert_eq!(
+        delete(&standalone, 0).unwrap(),
+        format!("{HEADER} ```\n code\n ```\n")
+    );
     assert_eq!(
         add(&standalone, "B", None).unwrap(),
         format!("{HEADER}- [ ] A\n- [ ] B\n ```\n code\n ```\n")
@@ -170,7 +185,10 @@ fn handles_list_contained_fences_and_standalone_code_blocks() {
     // A properly indented fence belongs to the list item and is deleted with it.
     let nested_fence = format!("{HEADER}- [ ] A\n  ```\n  - [ ] 程式碼裡\n  ```\n- [ ] B\n");
     assert_eq!(parse(&nested_fence).unwrap().len(), 2);
-    assert_eq!(delete(&nested_fence, 0).unwrap(), format!("{HEADER}- [ ] B\n"));
+    assert_eq!(
+        delete(&nested_fence, 0).unwrap(),
+        format!("{HEADER}- [ ] B\n")
+    );
 
     // Trailing blank lines inside an unclosed list-contained fence stay inside the item (CRLF).
     let crlf_header = "---\r\ntodo: true\r\n---\r\n";
@@ -182,7 +200,10 @@ fn handles_list_contained_fences_and_standalone_code_blocks() {
     );
     assert_eq!(parse(&crlf_added).unwrap().len(), 2);
     assert_eq!(delete(&crlf_fence, 0).unwrap(), crlf_header);
-    assert_eq!(delete(&crlf_added, 0).unwrap(), format!("{crlf_header}- [ ] B\r\n"));
+    assert_eq!(
+        delete(&crlf_added, 0).unwrap(),
+        format!("{crlf_header}- [ ] B\r\n")
+    );
 
     // Blank lines after a closed list-contained fence remain outside the item.
     let crlf_closed = format!("{crlf_header}- [ ] A\r\n  ~~~\r\n  sample\r\n  ~~~\r\n  \r\n");
@@ -190,7 +211,10 @@ fn handles_list_contained_fences_and_standalone_code_blocks() {
         add(&crlf_closed, "B", None).unwrap(),
         format!("{crlf_header}- [ ] A\r\n  ~~~\r\n  sample\r\n  ~~~\r\n- [ ] B\r\n  \r\n")
     );
-    assert_eq!(delete(&crlf_closed, 0).unwrap(), format!("{crlf_header}  \r\n"));
+    assert_eq!(
+        delete(&crlf_closed, 0).unwrap(),
+        format!("{crlf_header}  \r\n")
+    );
 }
 
 #[test]
@@ -295,12 +319,18 @@ fn sets_replaces_and_clears_due_dates() {
 fn rejects_trailing_due_marker_in_text_and_preserves_text_on_set_due() {
     let text = format!("{HEADER}- [ ] 甲\n");
     for suffix in ["Renew 📅 2026-12-20", "Renew 📅 2026-12-20  "] {
-        assert!(matches!(add(&text, suffix, None), Err(Error::TrailingDueMarker)));
+        assert!(matches!(
+            add(&text, suffix, None),
+            Err(Error::TrailingDueMarker)
+        ));
         assert!(matches!(
             add(&text, suffix, Some("2026-12-25")),
             Err(Error::TrailingDueMarker)
         ));
-        assert!(matches!(edit(&text, 0, suffix), Err(Error::TrailingDueMarker)));
+        assert!(matches!(
+            edit(&text, 0, suffix),
+            Err(Error::TrailingDueMarker)
+        ));
     }
 
     // Non-trailing, invalid-date, or non-ASCII-space markers are treated as ordinary text.
@@ -397,15 +427,27 @@ fn rejects_invalid_inputs_and_open_fences() {
         assert!(matches!(edit(&text, 0, multi), Err(Error::Multiline)));
     }
     for bad_date in ["", "2026-02-30", "2026-13-01"] {
-        assert!(matches!(add(&text, "乙", Some(bad_date)), Err(Error::InvalidDate)));
-        assert!(matches!(set_due(&text, 0, Some(bad_date)), Err(Error::InvalidDate)));
+        assert!(matches!(
+            add(&text, "乙", Some(bad_date)),
+            Err(Error::InvalidDate)
+        ));
+        assert!(matches!(
+            set_due(&text, 0, Some(bad_date)),
+            Err(Error::InvalidDate)
+        ));
         assert!(matches!(daily_template(bad_date), Err(Error::InvalidDate)));
     }
 
     let open_fence = format!("{HEADER}```\n未關閉");
-    assert!(matches!(add(&open_fence, "乙", None), Err(Error::OpenFence)));
+    assert!(matches!(
+        add(&open_fence, "乙", None),
+        Err(Error::OpenFence)
+    ));
     let tilde_fence = format!("{HEADER}~~~\n未關閉\n");
-    assert!(matches!(add(&tilde_fence, "乙", None), Err(Error::OpenFence)));
+    assert!(matches!(
+        add(&tilde_fence, "乙", None),
+        Err(Error::OpenFence)
+    ));
     let closed_fence = format!("{open_fence}\n```");
     assert_eq!(
         add(&closed_fence, "乙", None).unwrap(),
@@ -417,7 +459,10 @@ fn rejects_invalid_inputs_and_open_fences() {
 fn handles_html_blocks_before_first_task() {
     let html_lf = format!("{HEADER}<div>\ncontent\n</div>\n");
     let added = add(&html_lf, "乙", None).unwrap();
-    assert_eq!(added, format!("{HEADER}<div>\ncontent\n</div>\n\n- [ ] 乙\n"));
+    assert_eq!(
+        added,
+        format!("{HEADER}<div>\ncontent\n</div>\n\n- [ ] 乙\n")
+    );
     assert_eq!(
         parse(&added).unwrap(),
         vec![Item {

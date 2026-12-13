@@ -659,7 +659,10 @@ mod tests {
         index.sync_with_vault(&vault, |_, _| SyncState::Modified)?;
         assert_eq!(index.get(todo_id)?.unwrap().sync_state, SyncState::Synced);
         assert_eq!(index.get(daily_id)?.unwrap().sync_state, SyncState::Synced);
-        assert_eq!(index.get(bad_daily_id)?.unwrap().sync_state, SyncState::Modified);
+        assert_eq!(
+            index.get(bad_daily_id)?.unwrap().sync_state,
+            SyncState::Modified
+        );
         assert!(index.get(stale_id)?.is_none());
         assert!(index.get(dir_stale_id)?.is_none());
         Ok(())

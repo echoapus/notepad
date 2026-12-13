@@ -922,7 +922,10 @@ fn daily_note_reuses_earliest_existing_and_rejects_invalid_dates() {
         .unwrap();
     assert_eq!(again.id, first.id);
     assert!(again.notebook.is_empty());
-    assert_eq!(core.read_note(first.id.clone()).unwrap().text, first_doc.text);
+    assert_eq!(
+        core.read_note(first.id.clone()).unwrap().text,
+        first_doc.text
+    );
     assert_eq!(core.list_vault(TreeOrder::Title).unwrap().notes.len(), 1);
 
     // Nested daily keys must be ignored while top-level keys with trailing comments match.

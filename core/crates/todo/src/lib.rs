@@ -102,7 +102,11 @@ pub fn valid_date(s: &str) -> bool {
         4 | 6 | 9 | 11 => 30,
         2 => {
             let leap = matches!((year % 4, year % 100, year % 400), (0, 1.., _) | (_, _, 0));
-            if leap { 29 } else { 28 }
+            if leap {
+                29
+            } else {
+                28
+            }
         }
         _ => return false,
     };
@@ -134,7 +138,10 @@ pub fn add(text: &str, item_text: &str, due: Option<&str>) -> Result<String> {
     let item_text = validate_item_text(item_text)?;
     validate_due(due)?;
     let expected_count = scanned.spans.len() + 1;
-    let insert_at = scanned.spans.last().map_or(text.len(), |last| last.block_end);
+    let insert_at = scanned
+        .spans
+        .last()
+        .map_or(text.len(), |last| last.block_end);
 
     let before = &text[..insert_at];
     let after = &text[insert_at..];
@@ -394,10 +401,7 @@ fn scan(text: &str) -> Option<Scanned> {
                 {
                     let start = body_offset + range.start;
                     let end = body_offset + range.end;
-                    let first_line = text[start..end]
-                        .split_inclusive('\n')
-                        .next()
-                        .unwrap_or("");
+                    let first_line = text[start..end].split_inclusive('\n').next().unwrap_or("");
                     if let Some(done) = task_prefix(first_line) {
                         let content = line_text(first_line);
                         let first_content_end = start + content.len();

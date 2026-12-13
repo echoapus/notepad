@@ -82,7 +82,10 @@ mod tests {
 
     #[test]
     fn adds_suffix_to_existing_title() {
-        assert_eq!(conflict_title("甲", "1970-01-01"), "甲 (conflict 1970-01-01)");
+        assert_eq!(
+            conflict_title("甲", "1970-01-01"),
+            "甲 (conflict 1970-01-01)"
+        );
         assert!(conflict_text("# 甲\n", "filename", std::time::UNIX_EPOCH)
             .contains("title: 甲 (conflict 1970-01-01)\n"));
     }
