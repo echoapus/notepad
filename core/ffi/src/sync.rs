@@ -240,9 +240,10 @@ impl From<CredentialError> for CoreError {
         let message = error.to_string();
         match error {
             CredentialError::Unsupported => Self::Unsupported { message },
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            CredentialError::AccountTooLong => Self::InvalidInput { message },
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
             error if error.is_missing() => Self::Auth { message },
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
             CredentialError::Keyring(_) => Self::Io { message },
         }
     }

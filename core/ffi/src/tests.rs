@@ -467,7 +467,7 @@ fn triggering_auto_sync_calls_started_and_finished_on_the_worker() {
     core.stop_auto_sync();
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
 #[test]
 fn webdav_credentials_are_unsupported_without_a_platform_store() {
     let url = "https://example.invalid/dav/".to_owned();
@@ -504,6 +504,16 @@ fn webdav_authentication_errors_are_reported_as_auth() {
     let error =
         notepad_sync::Error::WebDav("PROPFIND /dav/: resource not found (404 Not Found)".into());
     assert!(matches!(CoreError::from(error), CoreError::Sync { .. }));
+
+    let CoreError::InvalidInput { message } =
+        CoreError::from(notepad_sync::CredentialError::AccountTooLong)
+    else {
+        panic!("expected InvalidInput for overlong Windows credential account");
+    };
+    assert_eq!(
+        message,
+        "the WebDAV address is too long to store its password on Windows"
+    );
 }
 
 struct VaultObserver(mpsc::Sender<Vec<String>>);

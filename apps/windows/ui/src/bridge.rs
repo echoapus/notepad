@@ -1,6 +1,6 @@
 use js_sys::{Promise, JSON};
 use leptos::prelude::window;
-use notepad_windows_api::{Error, ErrorKind};
+use notepad_windows_api::{Error, ErrorKind, SyncFailure};
 use serde::{de::DeserializeOwned, Serialize};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -13,23 +13,59 @@ export async function invoke(command, args) {
 export async function listenVault(callback) {
     await window.__TAURI__.event.listen('vault-changed', callback);
 }
+export async function listenSync(callback) {
+    await window.__TAURI__.event.listen('sync-event', event => callback(event.payload));
+}
 export async function listenClose(callback) {
+    let skipSync;
     await window.__TAURI__.window.getCurrentWindow().onCloseRequested(async event => {
-        if (!(await callback())) event.preventDefault();
+        if (skipSync) {
+            event.preventDefault();
+            skipSync();
+            return;
+        }
+        let flushed = false;
+        let skipRequested = false;
+        let timer;
+        const expedited = new Promise(resolve => {
+            skipSync = () => {
+                skipRequested = true;
+                if (flushed) resolve(true);
+            };
+        });
+        try {
+            const prepared = callback(() => {
+                flushed = true;
+                if (skipRequested) skipSync();
+                timer = setTimeout(skipSync, 10000);
+            });
+            if (!(await Promise.race([prepared, expedited]))) event.preventDefault();
+        } catch (error) {
+            event.preventDefault();
+            console.error(error);
+        } finally {
+            clearTimeout(timer);
+            if (event.isPreventDefault()) skipSync = undefined;
+        }
     });
 }
-export function listenPreviewToggle(callback) {
+export function listenShortcuts(togglePreview, syncNow) {
     window.addEventListener('keydown', event => {
-        if (!event.isComposing && event.ctrlKey && !event.altKey && !event.shiftKey &&
-            !event.metaKey && event.key.toLowerCase() === 'p' && (event.repeat || callback())) {
+        if (event.isComposing || !event.ctrlKey || event.altKey || event.metaKey) return;
+        const key = event.key.toLowerCase();
+        if (key === 'p' && !event.shiftKey && (event.repeat || togglePreview())) {
             event.preventDefault();
+        } else if (key === 's' && event.shiftKey) {
+            event.preventDefault();
+            if (!event.repeat) syncNow();
         }
     });
     window.addEventListener('message', event => {
         const preview = document.querySelector('iframe.preview');
         if (preview && event.origin === 'http://notepad.localhost' &&
-            event.source === preview.contentWindow && event.data === 'notepad:toggle-preview') {
-            callback();
+            event.source === preview.contentWindow) {
+            if (event.data === 'notepad:toggle-preview') togglePreview();
+            if (event.data === 'notepad:sync-now') syncNow();
         }
     });
 }
@@ -55,8 +91,10 @@ extern "C" {
     pub(crate) fn listen_vault(callback: &js_sys::Function) -> Promise;
     #[wasm_bindgen(js_name = listenClose)]
     pub(crate) fn listen_close(callback: &js_sys::Function) -> Promise;
-    #[wasm_bindgen(js_name = listenPreviewToggle)]
-    pub(crate) fn listen_preview_toggle(callback: &js_sys::Function);
+    #[wasm_bindgen(js_name = listenSync)]
+    pub(crate) fn listen_sync(callback: &js_sys::Function) -> Promise;
+    #[wasm_bindgen(js_name = listenShortcuts)]
+    pub(crate) fn listen_shortcuts(toggle_preview: &js_sys::Function, sync_now: &js_sys::Function);
     #[wasm_bindgen(js_name = delay)]
     fn js_delay(ms: u32) -> Promise;
     #[wasm_bindgen(js_name = replaceText)]
@@ -74,23 +112,38 @@ pub(crate) async fn invoke<T: DeserializeOwned>(
     command: &str,
     args: serde_json::Value,
 ) -> Result<T, Error> {
-    let args =
-        JSON::parse(&args.to_string()).map_err(|_| io_error("Could not encode the request."))?;
+    invoke_with_error(command, args, io_error).await
+}
+
+pub(crate) async fn invoke_sync<T: DeserializeOwned>(
+    command: &str,
+    args: serde_json::Value,
+) -> Result<T, SyncFailure> {
+    invoke_with_error(command, args, SyncFailure::Message).await
+}
+
+async fn invoke_with_error<T: DeserializeOwned, E: DeserializeOwned>(
+    command: &str,
+    args: serde_json::Value,
+    transport_error: impl Fn(String) -> E,
+) -> Result<T, E> {
+    let args = JSON::parse(&args.to_string())
+        .map_err(|_| transport_error("Could not encode the request.".into()))?;
     let result = JsFuture::from(tauri_invoke(command, args))
         .await
         .map_err(|value| {
             decode(&value).unwrap_or_else(|| {
-                io_error(
+                transport_error(
                     value
                         .as_string()
                         .unwrap_or_else(|| format!("Request failed: {command}")),
                 )
             })
         })?;
-    decode(&result).ok_or_else(|| io_error(format!("Invalid response: {command}")))
+    decode(&result).ok_or_else(|| transport_error(format!("Invalid response: {command}")))
 }
 
-fn decode<T: DeserializeOwned>(value: &JsValue) -> Option<T> {
+pub(crate) fn decode<T: DeserializeOwned>(value: &JsValue) -> Option<T> {
     if value.is_undefined() {
         return serde_json::from_str("null").ok();
     }

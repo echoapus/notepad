@@ -188,3 +188,41 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
     .editor pre { visibility: hidden; }
     .editor textarea { color: CanvasText; caret-color: CanvasText; }
 }
+
+.sync-status {
+    margin-top: auto;
+    flex-wrap: wrap;
+    border-top: 1px solid var(--line);
+}
+.sync-dialog {
+    width: min(540px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    padding: 18px;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+.sync-dialog::backdrop { background: #0006; }
+.sync-dialog h2 { margin: 0 0 12px; font-size: 18px; }
+.sync-dialog fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
+.sync-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+}
+.sync-fields input:not([type="checkbox"]) {
+    min-width: 0;
+    padding: 5px 9px;
+    color: inherit;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+}
+.sync-fields input[type="checkbox"] { justify-self: start; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; margin-top: 12px; }
+.sync-conflicts { max-height: 40vh; overflow: auto; padding-left: 22px; }
+.sync-conflicts li { margin: 8px 0; }
+.sync-conflicts button { display: block; margin-top: 4px; text-align: left; overflow-wrap: anywhere; }
+.preferences { flex-wrap: wrap; }

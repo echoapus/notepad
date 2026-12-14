@@ -26,6 +26,11 @@ pub(crate) fn vault_warning(state: State<'_, AppState>) -> Result<Option<String>
 }
 
 macro_rules! vault_command {
+    ($name:ident($($arg:ident: $ty:ty),*) -> $out:ty, edit |$core:ident| $body:expr) => {
+        vault_command!($name($($arg: $ty),*) -> $out, |$core|
+            ($body).inspect(|_| $core.notify_edited())
+        );
+    };
     ($name:ident($($arg:ident: $ty:ty),*) -> $out:ty, |$core:ident| $body:expr) => {
         #[tauri::command(rename_all = "snake_case")]
         pub(crate) async fn $name(state: State<'_, AppState>, $($arg: $ty),*) -> Result<$out> {
@@ -41,28 +46,31 @@ macro_rules! vault_command {
 vault_command!(list_vault(order: api::TreeOrder) -> api::VaultListing, |core|
     core.list_vault(order.convert()).map(Convert::convert)
 );
-vault_command!(create_notebook(title: String) -> api::NotebookInfo, |core|
+vault_command!(list_conflicts() -> Vec<api::ConflictInfo>, |core|
+    core.conflicts().map(|items| items.into_iter().map(Convert::convert).collect())
+);
+vault_command!(create_notebook(title: String) -> api::NotebookInfo, edit |core|
     core.create_notebook(title).map(Convert::convert)
 );
-vault_command!(rename_notebook(id: String, title: String) -> api::NotebookInfo, |core|
+vault_command!(rename_notebook(id: String, title: String) -> api::NotebookInfo, edit |core|
     core.rename_notebook(id, title).map(Convert::convert)
 );
-vault_command!(delete_notebook(id: String, notes: Vec<String>) -> (), |core|
+vault_command!(delete_notebook(id: String, notes: Vec<String>) -> (), edit |core|
     core.delete_notebook(id, notes)
 );
-vault_command!(merge_notebook(from: String, into: String) -> api::NotebookInfo, |core|
+vault_command!(merge_notebook(from: String, into: String) -> api::NotebookInfo, edit |core|
     core.merge_notebook(from, into).map(Convert::convert)
 );
-vault_command!(create_note(title: String, notebook: String) -> api::NoteSummary, |core|
+vault_command!(create_note(title: String, notebook: String) -> api::NoteSummary, edit |core|
     core.create_note(title, notebook).map(Convert::convert)
 );
-vault_command!(rename_note(id: String, title: String) -> api::NoteSummary, |core|
+vault_command!(rename_note(id: String, title: String) -> api::NoteSummary, edit |core|
     core.rename_note(id, title).map(Convert::convert)
 );
-vault_command!(move_note(id: String, notebook: String) -> api::NoteSummary, |core|
+vault_command!(move_note(id: String, notebook: String) -> api::NoteSummary, edit |core|
     core.move_note(id, notebook).map(Convert::convert)
 );
-vault_command!(delete_note(id: String) -> (), |core| core.delete_note(id));
+vault_command!(delete_note(id: String) -> (), edit |core| core.delete_note(id));
 vault_command!(read_note(id: String) -> api::NoteDocument, |core|
     core.read_note(id).map(Convert::convert)
 );
@@ -72,12 +80,12 @@ vault_command!(save_note_if_unchanged(id: String, text: String, expected: String
 vault_command!(list_trash() -> Vec<api::TrashEntry>, |core|
     core.list_trash().map(|items| items.into_iter().map(Convert::convert).collect())
 );
-vault_command!(restore_note(id: String) -> api::NoteSummary, |core|
+vault_command!(restore_note(id: String) -> api::NoteSummary, edit |core|
     core.restore_note(id).map(Convert::convert)
 );
-vault_command!(empty_trash() -> u32, |core| core.empty_trash());
-vault_command!(purge_trash() -> u32, |core| core.purge_trash());
-vault_command!(add_asset(note_id: String, bytes: Vec<u8>, ext: String) -> String, |core|
+vault_command!(empty_trash() -> u32, edit |core| core.empty_trash());
+vault_command!(purge_trash() -> u32, edit |core| core.purge_trash());
+vault_command!(add_asset(note_id: String, bytes: Vec<u8>, ext: String) -> String, edit |core|
     core.add_asset(note_id, bytes, ext)
 );
 

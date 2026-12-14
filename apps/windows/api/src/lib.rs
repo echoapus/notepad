@@ -191,3 +191,74 @@ pub struct EditorPalette {
     pub selection: String,
     pub cursor: String,
 }
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SyncTarget {
+    #[default]
+    None,
+    LocalDir { path: String },
+    WebDav { url: String, username: String },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeletionPolicy {
+    Ask,
+    Allow { fingerprint: String },
+    Restore { fingerprint: String },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct DeletionLimit {
+    pub percent: u32,
+    pub min_files: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PendingDeletion {
+    pub deleted: u32,
+    pub total: u32,
+    pub local_missing: u32,
+    pub remote_missing: u32,
+    // JavaScript numbers cannot round-trip every u64 through Tauri IPC.
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
+pub enum SyncFailure {
+    Offline,
+    Message(String),
+    MassDeletion(PendingDeletion),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SyncReport {
+    pub uploaded: u32,
+    pub downloaded: u32,
+    pub merged: u32,
+    pub conflicts: u32,
+    pub deleted: u32,
+    pub finished_unix: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ConflictInfo {
+    pub copy: NoteSummary,
+    pub original: Option<NoteSummary>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
+pub enum SyncEvent {
+    Started,
+    Finished(SyncReport),
+    Failed(SyncFailure),
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct ScheduledSync {
+    pub generation: u32,
+    pub event: SyncEvent,
+}

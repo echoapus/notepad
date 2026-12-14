@@ -40,7 +40,7 @@ Notepad 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。
 | 程式語言上色 | `syntect`（使用純 Rust 的 regex 引擎），編輯和預覽共用 | 只寫一次；預覽不需要另外的 JS 上色函式庫 |
 | Rust ↔ 介面綁定 | UniFFI **0.33**（proc-macro），Swift 使用 `uniffi-bindgen`，Windows 後端直接連結 `notepad-ffi` | 使用 `core/ffi` 提供介面契約 |
 | HTTP／TLS | `reqwest`（blocking）＋`rustls`，加密實作用 `ring`（不用 `aws-lc-rs`） | `aws-lc-rs` 需編譯大量 C 程式碼，小機器編不動 |
-| 鑰匙圈套件範圍 | macOS 使用 `keyring`；iOS 使用 `keyring-core` 與 `apple-native-keyring-store` 的受保護儲存區；其他平台回傳「不支援」 | 各 Apple 平台使用系統鑰匙圈 |
+| 鑰匙圈套件範圍 | macOS 與 Windows 使用 `keyring`（Windows 預設啟用 `windows-native-keyring-store`）；iOS 使用 `keyring-core` 與 `apple-native-keyring-store` 的受保護儲存區；Linux 等其他平台回傳「不支援」 | 各支援平台使用系統帳密儲存區 |
 
 ### 2.2 編輯與介面
 
@@ -78,12 +78,12 @@ Notepad 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。
 
 | 項目 | 決定 | 理由 |
 |---|---|---|
-| 同步方式 | WebDAV；macOS 另支援 `Local Folder` | M5 雲端服務整合已取消 |
+| 同步方式 | WebDAV；macOS 與 Windows 另支援 `Local Folder` | M5 雲端服務整合已取消 |
 | 衝突處理 | 自動三方合併，同一段衝突時另存衝突副本。缺少共同基準時，內容相同則記為已同步，內容不同則另存衝突副本 | 保留兩端的不同內容，避免切換遠端後為相同檔案建立副本 |
 | 衝突提示 | 狀態列提示＋手動合併，不做左右比對畫面 | 最簡單；個人使用很少衝突 |
 | 同步頻率 | 停止輸入 5 秒後；定期檢查遠端（預設 5 分鐘，可在設定改為 1–60 分鐘）；另可手動 | 及時又不浪費流量 |
 | 大量刪除告警 | 刪除的檔案數與其占已同步檔案的比例都達到門檻時先暫停，分別顯示本機與遠端缺少的檔案數，讓使用者選擇還原、繼續刪除或暫停本次同步。兩項門檻皆可設定，預設為 1 個檔案與 30%。已同步檔案數排除 `.trash/`，移動不計入刪除。確認綁定缺少檔案的路徑與所在端，範圍變動且仍達兩項門檻時重新詢問；選擇還原時只要範圍變動就重新詢問 | 防止遠端或本機被清空時把刪除擴散到另一端，也避免舊確認套用到新的刪除範圍 |
-| 帳密存放 | macOS 與 iOS 各自使用 App 所屬的系統鑰匙圈 | 安全儲存帳密 |
+| 帳密存放 | macOS 與 iOS 使用系統鑰匙圈（`service = "notepad"`、`account = "webdav:<username>@<url>"`）；Windows 使用 Windows Credential Manager（同一邏輯 account 經小寫 `%xx` 編碼以保留大小寫區別，編碼後超過 513 位元組上限時回傳明確錯誤）；Linux 維持不支援（`has_webdav_password` 回傳 `false`，其餘回傳 `Unsupported`） | 安全儲存帳密 |
 
 ### 2.5 開發與範圍
 
@@ -324,7 +324,7 @@ macOS 左欄頂端有四個捷徑，下方仍是筆記本分組。iOS 的 Todo �
 | `todo` | 辨識待辦清單筆記（`todo: true`）與每日筆記（`daily: YYYY-MM-DD`）；解析與編輯待辦項目、到期日；保留原始 Markdown | `pulldown-cmark` | 14 |
 | `kanban` | 辨識看板筆記、解析與編輯欄及卡片、擷取卡片連結；保留原始 Markdown | `pulldown-cmark` | 11 |
 | `merge` | 三方合併文字；產生衝突副本標題 `<title> (conflict YYYY-MM-DD)`，由 FFI 辨識新舊命名 | `diffy` | 6 |
-| `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；排程（5 秒延遲、可設定的週期）；`Credentials` 帳密存取 | `reqwest`、`rustls` 0.23.49（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（macOS）、`keyring-core` ＋ `apple-native-keyring-store`（iOS） | 38 |
+| `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；排程（5 秒延遲、可設定的週期）；`Credentials` 帳密存取 | `reqwest`、`rustls` 0.23.49（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（macOS、Windows）、`keyring-core` ＋ `apple-native-keyring-store`（iOS） | 42 |
 | `markdown` | Markdown 轉 HTML（略過 front matter）；` ```mermaid ` → `<pre class="mermaid">`；code box（語言標籤＋複製按鈕，交給 `codehl` 上色）；相對路徑改成 `vault://`；原始 HTML 一律跳脫、`javascript:` 連結失效 | `pulldown-cmark` | 10 |
 | `highlight` | 編輯模式上色區段與 code box 範圍，位置用 **UTF-16**；code box 內容交給 `codehl` | `pulldown-cmark`（`into_offset_iter`） | 13 |
 | `codehl` | 依程式語言上色：上色區段（編輯）或 HTML（預覽）；語言清單 | `syntect`（`default-fancy`，純 Rust） | 6 |
@@ -557,6 +557,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 - 因為檔名永不改變，改標題在同步上只是一般的內容修改；刪除則是「移到 `.trash/`」，同步上就是檔案搬移
 - 筆記本檔案（`.notebooks/*.md`）兩邊都改且三方合併衝突時**不另存衝突副本**（副本會變成多一個空的筆記本），改成保留本機版本並上傳，以最後同步的裝置為準
 - 改筆記本名稱和搬移筆記改的是不同檔案，兩台裝置同時做也不會衝突
+- 在 macOS、iOS 與 Windows 上，同步會對路徑逐字元套用單字元大寫對映（展開為多字元者如 `ß`、`ᾀ` 保留原字元）後再轉小寫，藉此檢查本機、遠端與 `.notepad/base/` 的所有路徑與上層資料夾（保留 `K`／`K`、`σ`／`ς`、`ᾀ`／`ᾈ` 等大小寫別名碰撞，同時維持 `straße` 與 `strasse` 區別），遇到只差大小寫的路徑時直接拒絕同步；因此外部檔案在 `.notepad/base/` 仍保留舊大小寫時不支援純大小寫更名（Notepad 自身的筆記與筆記本檔名固定為 ULID，不受影響）
 
 ---
 
@@ -595,7 +596,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 | **M8** 🟡 | macOS 左欄捷徑（3.8）：`All Notes`、`Kanban`、`Todo`（5.7）、`Calendar` 與每日筆記。含 `todo` crate、索引 schema v4、FFI 第 9 節 | 已實作並交叉審查，尚未建置或測試。待執行核心測試、CI 編譯與 Mac 實機驗收 |
 | **英文介面** 🟡 | macOS、iOS、共用預覽、Rust 錯誤訊息與 CLI 輸出（2.2） | 已實作並交叉審查，尚未建置或測試。待驗收英文標籤、日期、預設名稱及新舊衝突副本辨識 |
 | Windows 1 | 筆記本、分頁、編輯、預覽、主題與垃圾桶 | 已實作，尚未建置 |
-| Windows 2 | WebDAV 同步 | 規劃中 |
+| Windows 2 | WebDAV 與本機資料夾同步、刪除保護與衝突提示 | 已實作，尚未建置 |
 | Windows 3 | Kanban、Todo、Calendar | 規劃中 |
 
 ---
@@ -776,9 +777,12 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 
 ## 13. Windows
 
-Windows App 第一階段已實作，尚未建置。程式碼位於 `apps/windows/`，採獨立 Cargo workspace，Rust 核心的 Linux CI 不需要 Tauri 系統函式庫。
+Windows App 第一、二階段已實作，尚未建置。程式碼位於 `apps/windows/`，採獨立 Cargo workspace，Rust 核心的 Linux CI 不需要 Tauri 系統函式庫。
 
 - `src-tauri/` 以 Rust library 方式直接呼叫 `notepad-ffi`，沿用 [FFI 契約](FFI.md)。Vault 固定開在 `%USERPROFILE%\Documents\Notepad`，檔案作業透過 Tauri 背景執行緒執行。
 - `ui/` 以 Trunk 建置 Leptos CSR（`wasm32-unknown-unknown`）。介面透過 Tauri invoke 與後端交換 `api/` 的 serde 資料，編輯範圍以 UTF-16 表示。分頁順序及模式儲存在 WebView2 的 localStorage。後端條件儲存比較最近讀取的磁碟內容，Vault 監看事件會重新整理清單並提示處理仍有本機編輯的衝突。
 - 預覽在 iframe 載入 Tauri 的 `notepad` 自訂 scheme（Windows 上為 `http://notepad.localhost`）。共用 HTML、CSS 與 Mermaid，保留內嵌腳本的 CSP 雜湊。本機圖片經過相對路徑檢查及解析符號連結後的 Vault 範圍檢查。
-- 第一階段支援筆記本、分頁、Markdown 編輯與預覽、主題、垃圾桶還原與清空。逐筆永久刪除需核心提供對應 API。第二階段加入 WebDAV 同步，第三階段加入 Kanban、Todo 與 Calendar。
+- 第一階段支援筆記本、分頁、Markdown 編輯與預覽、主題、垃圾桶還原與清空。逐筆永久刪除需核心提供對應 API。第三階段規劃加入 Kanban、Todo 與 Calendar。
+- 第二階段提供 WebDAV 與本機資料夾同步。設定儲存在與主題、分頁相同的 WebView2 localStorage，WebDAV 密碼由核心存入 Windows Credential Manager。設定可調整自動同步、週期與大量刪除門檻。
+- 啟動時先載入本機筆記，再嘗試同步。工具列或 Ctrl+Shift+S 可立即同步，自動同步由核心排程。手動同步和關閉前先存檔。關閉視窗時，分頁存檔成功後最多等待 10 秒讓同步完成，再次要求關閉可略過剩餘等待。自動同步期間暫停 autosave，完成後以 Vault 監看和條件式存檔流程重新比對開啟的分頁。
+- 狀態列顯示同步狀態、上次同步時間與衝突清單。大量刪除時暫停排程，顯示兩端缺少的檔案數，並將確認指紋原值傳回核心。衝突副本與原始筆記可由清單開啟。

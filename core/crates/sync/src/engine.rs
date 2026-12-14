@@ -72,6 +72,22 @@ pub fn sync_with(
     deletions: Deletions,
     limit: DeletionLimit,
 ) -> Result<SyncReport> {
+    sync_inner(
+        vault,
+        remote,
+        deletions,
+        limit,
+        cfg!(any(target_os = "macos", target_os = "ios", target_os = "windows")),
+    )
+}
+
+pub(crate) fn sync_inner(
+    vault: &Vault,
+    remote: &dyn RemoteStorage,
+    deletions: Deletions,
+    limit: DeletionLimit,
+    case_insensitive: bool,
+) -> Result<SyncReport> {
     if remote
         .local_root()
         .is_some_and(|root| root.starts_with(vault.root()) || vault.root().starts_with(root))
@@ -117,6 +133,7 @@ pub fn sync_with(
         cached,
         deletions,
         limit,
+        case_insensitive,
     };
     let result = (|| {
         if let Some(mut pending) = Pending::load(&engine.journal)? {
@@ -185,6 +202,7 @@ struct Engine<'a> {
     cached: BTreeMap<String, CachedVersion>,
     deletions: Deletions,
     limit: DeletionLimit,
+    case_insensitive: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -224,13 +242,25 @@ impl Engine<'_> {
                 )));
             }
         }
-        if cfg!(any(target_os = "macos", target_os = "ios")) {
+        if self.case_insensitive {
             let mut spellings = BTreeMap::new();
             for &path in files.iter().chain(&dirs) {
-                if let Some(previous) = spellings.insert(path.to_lowercase(), path) {
-                    return Err(Error::Invalid(format!(
-                        "paths differ only by case: {previous}, {path}"
-                    )));
+                // Also check ancestor directory prefixes so "Dir/a.md" and "dir/b.md"
+                // collide even if a remote did not emit explicit directory entries.
+                let mut prefix = path;
+                loop {
+                    if let Some(previous) = spellings
+                        .insert(case_key(prefix), prefix)
+                        .filter(|&previous| previous != prefix)
+                    {
+                        return Err(Error::Invalid(format!(
+                            "paths differ only by case: {previous}, {prefix}"
+                        )));
+                    }
+                    let Some((parent, _)) = prefix.rsplit_once('/') else {
+                        break;
+                    };
+                    prefix = parent;
                 }
             }
         }
@@ -819,6 +849,25 @@ impl Engine<'_> {
         }
         Ok(())
     }
+}
+
+/// Fold a path by applying single-character uppercasing per character (keeping
+/// characters whose uppercase mapping expands to multiple chars, such as `ß` or
+/// `ᾀ`) and then lowercasing the result. This preserves lowercase equivalence
+/// (e.g. `K` and Kelvin sign `K` -> `k`, `ᾀ` and `ᾈ` -> `ᾀ`) while also
+/// colliding characters that share an uppercase mapping (e.g. `σ` and `ς`) and
+/// keeping `straße` distinct from `strasse`.
+pub(crate) fn case_key(path: &str) -> String {
+    path.chars()
+        .flat_map(|ch| {
+            let mut upper = ch.to_uppercase();
+            let folded = match (upper.next(), upper.next()) {
+                (Some(single), None) => single,
+                _ => ch,
+            };
+            folded.to_lowercase()
+        })
+        .collect()
 }
 
 fn has_child(files: &BTreeSet<String>, dirs: &BTreeSet<String>, prefix: &str) -> bool {

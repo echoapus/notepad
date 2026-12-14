@@ -131,3 +131,16 @@ impl Convert<api::FormatStateInfo> for ffi::FormatStateInfo {
         }
     }
 }
+
+record!(ffi => api, SyncReport {
+    uploaded, downloaded, merged, conflicts, deleted, finished_unix,
+});
+
+impl Convert<api::ConflictInfo> for ffi::ConflictInfo {
+    fn convert(self) -> api::ConflictInfo {
+        api::ConflictInfo {
+            copy: self.copy.convert(),
+            original: self.original.map(Convert::convert),
+        }
+    }
+}

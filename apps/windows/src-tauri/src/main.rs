@@ -3,6 +3,7 @@
 mod commands;
 mod convert;
 mod preview;
+mod sync;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -108,6 +109,13 @@ fn main() {
             commands::resolve_theme,
             commands::editor_colors,
             commands::word_stats,
+            commands::list_conflicts,
+            sync::sync_test,
+            sync::sync_save_credentials,
+            sync::sync_remove_credentials,
+            sync::sync_now,
+            sync::sync_start,
+            sync::sync_stop,
         ])
         .build(tauri::generate_context!())
         .expect("Could not start Notepad");
@@ -117,7 +125,11 @@ fn main() {
             return;
         };
         if let Ok(vault) = &handle.state::<AppState>().vault {
-            vault.core.stop_watching();
+            let core = Arc::clone(&vault.core);
+            drop(std::thread::spawn(move || {
+                core.stop_watching();
+                core.stop_auto_sync();
+            }));
         }
     });
 }

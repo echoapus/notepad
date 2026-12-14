@@ -1,6 +1,6 @@
 //! Resumable synchronization, remote storage backends, and scheduling.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use keyring::Error as KeyringError;
 #[cfg(target_os = "ios")]
 use keyring_core::Error as KeyringError;
@@ -60,10 +60,13 @@ impl Error {
 /// 帳密存取錯誤。
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialError {
-    /// 只支援 macOS 與 iOS 鑰匙圈。
+    /// 只支援 macOS、iOS 與 Windows 系統帳密儲存區。
     #[error("credential store is not supported on this platform")]
     Unsupported,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    /// 編碼後的 account 超過 Windows Credential Manager 的使用者欄位上限。
+    #[error("the WebDAV address is too long to store its password on Windows")]
+    AccountTooLong,
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
     #[error(transparent)]
     Keyring(#[from] KeyringError),
 }
@@ -72,25 +75,31 @@ impl CredentialError {
     /// Whether the platform store has no credential for the given account.
     pub fn is_missing(&self) -> bool {
         match self {
-            Self::Unsupported => false,
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            Self::Unsupported | Self::AccountTooLong => false,
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
             Self::Keyring(error) => matches!(error, KeyringError::NoEntry),
         }
     }
 }
 
-/// 系統鑰匙圈（service = "notepad"，account 依遠端區分）。
+/// 系統帳密儲存區（service = "notepad"，account 依遠端區分）。
 pub struct Credentials;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 impl Credentials {
     #[cfg(target_os = "macos")]
-    fn entry(account: &str) -> keyring::Result<keyring::Entry> {
-        keyring::Entry::new("notepad", account)
+    fn entry(account: &str) -> std::result::Result<keyring::Entry, CredentialError> {
+        Ok(keyring::Entry::new("notepad", account)?)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn entry(account: &str) -> std::result::Result<keyring::Entry, CredentialError> {
+        let encoded = windows_account(account)?;
+        Ok(keyring::Entry::new("notepad", &encoded)?)
     }
 
     #[cfg(target_os = "ios")]
-    fn entry(account: &str) -> keyring_core::Result<keyring_core::Entry> {
+    fn entry(account: &str) -> std::result::Result<keyring_core::Entry, CredentialError> {
         static STORE: std::sync::LazyLock<keyring_core::Result<()>> =
             std::sync::LazyLock::new(|| {
                 let store = apple_native_keyring_store::protected::Store::new()?;
@@ -98,9 +107,9 @@ impl Credentials {
                 Ok(())
             });
         if STORE.is_err() {
-            return Err(KeyringError::NoDefaultStore);
+            return Err(KeyringError::NoDefaultStore.into());
         }
-        keyring_core::Entry::new("notepad", account)
+        Ok(keyring_core::Entry::new("notepad", account)?)
     }
 
     pub fn store(account: &str, password: &str) -> std::result::Result<(), CredentialError> {
@@ -116,7 +125,7 @@ impl Credentials {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
 impl Credentials {
     pub fn store(_account: &str, _password: &str) -> std::result::Result<(), CredentialError> {
         Err(CredentialError::Unsupported)
@@ -129,4 +138,31 @@ impl Credentials {
     pub fn remove(_account: &str) -> std::result::Result<(), CredentialError> {
         Err(CredentialError::Unsupported)
     }
+}
+
+/// Windows Credential Manager 的 `CRED_MAX_USERNAME_LENGTH` 上限。
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WINDOWS_MAX_ACCOUNT_LEN: usize = 513;
+
+/// 將邏輯 account 編碼成不含大寫與非 ASCII 的名稱，避免 Windows Credential Manager
+/// 不分大小寫比對 target name 時讓不同大小寫的網址或帳號共用同一筆憑證。
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_account(account: &str) -> std::result::Result<String, CredentialError> {
+    use std::fmt::Write;
+
+    let mut encoded = String::with_capacity(account.len());
+    for byte in account.bytes() {
+        if byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || matches!(byte, b':' | b'@' | b'/' | b'.' | b'-' | b'_')
+        {
+            encoded.push(byte as char);
+        } else {
+            let _ = write!(encoded, "%{byte:02x}");
+        }
+    }
+    if encoded.len() > WINDOWS_MAX_ACCOUNT_LEN {
+        return Err(CredentialError::AccountTooLong);
+    }
+    Ok(encoded)
 }

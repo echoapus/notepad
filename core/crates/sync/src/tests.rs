@@ -7,9 +7,13 @@ use notepad_merge::{conflict_text, merge, MergeResult};
 use notepad_vault::{canonical_id, stem, NoteId, Vault};
 use tempfile::{tempdir, TempDir};
 
+use crate::engine::{case_key, sync_inner};
 use crate::journal::{ConflictCopy, Pending, Resolution};
 use crate::remote::etag;
-use crate::{sync, sync_with, DeletionLimit, Deletions, Error, LocalDirRemote, RemoteStorage};
+use crate::{
+    sync, sync_with, windows_account, CredentialError, DeletionLimit, Deletions, Error,
+    LocalDirRemote, RemoteStorage, WINDOWS_MAX_ACCOUNT_LEN,
+};
 
 struct Fixture {
     a: Vault,
@@ -944,4 +948,123 @@ fn an_edit_during_a_plain_upload_is_not_marked_synced() {
     assert!(String::from_utf8(pair.remote_bytes(&format!("{id}.md")))
         .unwrap()
         .ends_with("latest\n"));
+}
+
+fn sync_case_insensitive(
+    vault: &Vault,
+    remote: &dyn RemoteStorage,
+) -> crate::Result<crate::SyncReport> {
+    sync_inner(vault, remote, Deletions::Allow, DeletionLimit::default(), true)
+}
+
+#[test]
+fn windows_account_encoding_preserves_case_and_distinctions() {
+    let lower = windows_account("webdav:user@https://example.com/dav/").unwrap();
+    let upper = windows_account("webdav:user@https://example.com/Dav/").unwrap();
+    let escaped = windows_account("webdav:user@https://example.com/%44av/").unwrap();
+    let sigma = windows_account("webdav:σ@https://example.com/dav/").unwrap();
+    let final_sigma = windows_account("webdav:ς@https://example.com/dav/").unwrap();
+
+    assert_eq!(lower, "webdav:user@https://example.com/dav/");
+    assert_eq!(upper, "webdav:user@https://example.com/%44av/");
+    assert_eq!(escaped, "webdav:user@https://example.com/%2544av/");
+    let encoded = [
+        lower.as_str(),
+        upper.as_str(),
+        escaped.as_str(),
+        sigma.as_str(),
+        final_sigma.as_str(),
+    ];
+    for value in encoded {
+        assert!(value
+            .bytes()
+            .all(|byte| byte.is_ascii() && !byte.is_ascii_uppercase()));
+    }
+    let folded: std::collections::BTreeSet<_> = encoded.into_iter().map(case_key).collect();
+    assert_eq!(folded.len(), encoded.len());
+}
+
+#[test]
+fn windows_account_enforces_windows_length_limit() {
+    let prefix = "webdav:user@https://example.com/";
+    let exact = format!(
+        "{prefix}{}",
+        "a".repeat(WINDOWS_MAX_ACCOUNT_LEN - prefix.len())
+    );
+    let encoded = windows_account(&exact).unwrap();
+    assert_eq!(encoded.len(), WINDOWS_MAX_ACCOUNT_LEN);
+
+    let over = format!("{exact}a");
+    let error = windows_account(&over).unwrap_err();
+    assert!(matches!(error, CredentialError::AccountTooLong));
+    assert!(!error.is_missing());
+    assert_eq!(
+        error.to_string(),
+        "the WebDAV address is too long to store its password on Windows"
+    );
+
+    // Percent-encoding an uppercase byte expands it to 3 bytes (%41).
+    let exact_escaped = format!(
+        "{prefix}{}A",
+        "a".repeat(WINDOWS_MAX_ACCOUNT_LEN - prefix.len() - 3)
+    );
+    assert_eq!(
+        windows_account(&exact_escaped).unwrap().len(),
+        WINDOWS_MAX_ACCOUNT_LEN
+    );
+    let over_escaped = format!(
+        "{prefix}{}A",
+        "a".repeat(WINDOWS_MAX_ACCOUNT_LEN - prefix.len() - 2)
+    );
+    assert!(over_escaped.len() < WINDOWS_MAX_ACCOUNT_LEN);
+    assert!(matches!(
+        windows_account(&over_escaped),
+        Err(CredentialError::AccountTooLong)
+    ));
+}
+
+#[test]
+fn case_insensitive_sync_rejects_ntfs_upcase_aliases() {
+    assert_eq!(case_key("K.md"), "k.md");
+    assert_eq!(case_key("K.md"), case_key("\u{212A}.md"));
+    assert_eq!(case_key("σ.md"), case_key("ς.md"));
+    assert_eq!(case_key("Σ.md"), case_key("σ.md"));
+    assert_eq!(case_key("\u{1F80}.md"), case_key("\u{1F88}.md"));
+    assert_eq!(case_key("ſ.md"), case_key("s.md"));
+    assert_ne!(case_key("straße.md"), case_key("strasse.md"));
+
+    let pair = Fixture::new();
+    fs::write(pair.a.root().join("σ.md"), "sigma\n").unwrap();
+    pair.remote.create("ς.md", b"final sigma\n").unwrap();
+    let Err(Error::Invalid(message)) = sync_case_insensitive(&pair.a, &pair.remote) else {
+        panic!("expected a case-collision error for σ.md and ς.md");
+    };
+    assert!(message.contains("paths differ only by case"), "{message}");
+
+    let pair = Fixture::new();
+    fs::write(pair.a.root().join("Note.md"), "upper\n").unwrap();
+    pair.remote.create("note.md", b"lower\n").unwrap();
+    let Err(Error::Invalid(message)) = sync_case_insensitive(&pair.a, &pair.remote) else {
+        panic!("expected a case-collision error for Note.md and note.md");
+    };
+    assert!(message.contains("paths differ only by case"), "{message}");
+}
+
+#[test]
+fn case_insensitive_sync_rejects_base_only_case_collision() {
+    let pair = Fixture::new();
+    fs::write(pair.a.root().join("Note.md"), "note\n").unwrap();
+    sync_case_insensitive(&pair.a, &pair.remote).unwrap();
+
+    fs::remove_file(pair.a.root().join("Note.md")).unwrap();
+    fs::write(pair.a.root().join("note.md"), "note\n").unwrap();
+    pair.remote.delete("Note.md", None).unwrap();
+    pair.remote.create("note.md", b"note\n").unwrap();
+
+    let Err(Error::Invalid(message)) = sync_case_insensitive(&pair.a, &pair.remote) else {
+        panic!("expected a case-collision error when only .notepad/base retains Note.md");
+    };
+    assert!(message.contains("paths differ only by case"), "{message}");
+    assert!(message.contains("Note.md"), "{message}");
+    assert!(message.contains("note.md"), "{message}");
 }

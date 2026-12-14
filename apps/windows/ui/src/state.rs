@@ -3,15 +3,18 @@ use std::future::Future;
 use js_sys::{Date, Promise};
 use leptos::prelude::*;
 use notepad_windows_api::{
-    EditorPalette, Error, ErrorKind, NoteDocument, NoteSummary, ThemeInfo, TrashEntry, TreeOrder,
-    VaultListing,
+    DeletionPolicy, EditorPalette, Error, ErrorKind, NoteDocument, NoteSummary, ThemeInfo,
+    TrashEntry, TreeOrder, VaultListing,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 use wasm_bindgen_futures::{future_to_promise, spawn_local, JsFuture};
 
-use crate::bridge::{delay, invoke, listen_close, listen_preview_toggle, listen_vault, load, store};
+use crate::bridge::{
+    decode, delay, invoke, listen_close, listen_shortcuts, listen_sync, listen_vault, load, store,
+};
+use crate::sync::Sync;
 
 const SESSION_KEY: &str = "notepad.tabs";
 const THEME_KEY: &str = "notepad.theme";
@@ -123,15 +126,23 @@ pub(crate) struct App {
     pub palette: RwSignal<Option<EditorPalette>>,
     pub error: RwSignal<Option<String>>,
     pub warning: RwSignal<Option<String>>,
-    pub busy: RwSignal<bool>,
+    pub busy: Signal<bool>,
+    pub sync: Sync,
+    pub working: RwSignal<bool>,
+    pub sync_working: RwSignal<bool>,
     pub ready: RwSignal<bool>,
-    refreshing: RwSignal<bool>,
+    pub refreshing: RwSignal<bool>,
+    closing: RwSignal<bool>,
     refresh_pending: RwSignal<bool>,
     serial: RwSignal<u64>,
 }
 
 impl App {
     pub fn new() -> Self {
+        let sync = Sync::new();
+        let working = RwSignal::new(false);
+        let sync_working = RwSignal::new(false);
+        let closing = RwSignal::new(false);
         Self {
             listing: RwSignal::new(VaultListing::default()),
             trash: RwSignal::new(Vec::new()),
@@ -146,9 +157,15 @@ impl App {
             palette: RwSignal::new(None),
             error: RwSignal::new(None),
             warning: RwSignal::new(None),
-            busy: RwSignal::new(false),
+            busy: Signal::derive(move || {
+                closing.get() || working.get() || sync_working.get() || sync.auto_active.get()
+            }),
+            sync,
+            working,
+            sync_working,
             ready: RwSignal::new(false),
             refreshing: RwSignal::new(false),
+            closing,
             refresh_pending: RwSignal::new(false),
             serial: RwSignal::new(0),
         }
@@ -164,8 +181,13 @@ impl App {
             }
             false
         });
-        listen_preview_toggle(toggle_preview.as_ref().unchecked_ref());
+        let sync_now = Closure::<dyn FnMut()>::new(move || self.sync.request(self));
+        listen_shortcuts(
+            toggle_preview.as_ref().unchecked_ref(),
+            sync_now.as_ref().unchecked_ref(),
+        );
         toggle_preview.forget();
+        sync_now.forget();
 
         if let Ok(Some(media)) = window().match_media("(prefers-color-scheme: dark)") {
             self.system_dark.set(media.matches());
@@ -195,9 +217,13 @@ impl App {
         });
         spawn_local(async move {
             let changed = Closure::<dyn FnMut(JsValue)>::new(move |_| self.refresh());
-            let closing = Closure::<dyn FnMut() -> Promise>::new(move || {
-                future_to_promise(async move { Ok(JsValue::from_bool(self.prepare_exit().await)) })
-            });
+            let closing = Closure::<dyn FnMut(js_sys::Function) -> Promise>::new(
+                move |on_flushed| {
+                    future_to_promise(async move {
+                        Ok(JsValue::from_bool(self.prepare_exit(on_flushed).await))
+                    })
+                },
+            );
             if JsFuture::from(listen_vault(changed.as_ref().unchecked_ref()))
                 .await
                 .is_ok()
@@ -217,6 +243,20 @@ impl App {
                     "Could not register save-on-close. Wait for Saved before exiting.".into(),
                 ));
             }
+            let sync_event = Closure::<dyn FnMut(JsValue)>::new(move |value| {
+                if let Some(event) = decode(&value) {
+                    self.sync.receive(self, event);
+                }
+            });
+            if JsFuture::from(listen_sync(sync_event.as_ref().unchecked_ref()))
+                .await
+                .is_ok()
+            {
+                sync_event.forget();
+                self.sync.can_listen.set(true);
+            } else {
+                self.warning.set(Some("Could not receive automatic sync events.".into()));
+            }
             match invoke::<Option<String>>("vault_warning", json!({})).await {
                 Ok(Some(message)) => self.warning.set(Some(message)),
                 Ok(None) => {}
@@ -227,8 +267,15 @@ impl App {
                 Err(error) => self.report(error),
             }
             self.restore_session().await;
+            self.refresh_pending.set(false);
+            if let Err(error) = self.reload().await {
+                self.report(error);
+            }
             self.ready.set(true);
-            self.refresh();
+            self.sync.request(self);
+            if self.refresh_pending.get_untracked() {
+                self.refresh();
+            }
         });
     }
 
@@ -308,10 +355,24 @@ impl App {
     where
         Fut: Future<Output = Result<(), Error>> + 'static,
     {
+        self.run_operation(self.working, operation);
+    }
+
+    pub fn run_sync<Fut>(self, operation: impl FnOnce() -> Fut + 'static)
+    where
+        Fut: Future<Output = Result<(), Error>> + 'static,
+    {
+        self.run_operation(self.sync_working, operation);
+    }
+
+    fn run_operation<Fut>(self, working: RwSignal<bool>, operation: impl FnOnce() -> Fut + 'static)
+    where
+        Fut: Future<Output = Result<(), Error>> + 'static,
+    {
         if !self.ready.get_untracked() || self.busy.get_untracked() {
             return;
         }
-        self.busy.set(true);
+        working.set(true);
         self.error.set(None);
         spawn_local(async move {
             // Finish any reads of the old vault state before changing it.
@@ -325,7 +386,7 @@ impl App {
             if let Err(error) = self.reload().await {
                 self.report(error);
             }
-            self.busy.set(false);
+            working.set(false);
             if self.refresh_pending.get_untracked() {
                 self.refresh();
             }
@@ -358,8 +419,15 @@ impl App {
         });
         spawn_local(async move {
             delay(1000).await;
-            if self.tab(&id).is_some_and(|tab| tab.edit == edit) {
-                self.save(&id, None).await;
+            while let Some(tab) = self.tab(&id) {
+                if tab.edit != edit || !tab.dirty() || tab.disk.is_some() {
+                    break;
+                }
+                if !self.busy.get_untracked() && !tab.saving {
+                    self.save(&id, None).await;
+                    break;
+                }
+                delay(25).await;
             }
         });
     }
@@ -416,36 +484,79 @@ impl App {
     }
 
     async fn flush(self, ids: Vec<String>) -> bool {
-        for id in ids {
-            if !self.save(&id, None).await {
-                self.select(id);
-                if self.error.get_untracked().is_none() {
-                    self.error
-                        .set(Some("Resolve the note’s disk change before continuing.".into()));
+        for _ in 0..3 {
+            for id in &ids {
+                if !self.save(id, None).await {
+                    self.select(id.clone());
+                    if self.error.get_untracked().is_none() {
+                        self.error
+                            .set(Some("Resolve the note’s disk change before continuing.".into()));
+                    }
+                    return false;
                 }
-                return false;
+            }
+            // An IME commit can dirty an earlier tab while another tab is saving.
+            if ids.iter().all(|id| self.tab(id).is_none_or(|tab| !tab.dirty())) {
+                return true;
             }
         }
-        true
+        if let Some(id) = ids
+            .into_iter()
+            .find(|id| self.tab(id).is_some_and(|tab| tab.dirty()))
+        {
+            self.select(id);
+            if self.error.get_untracked().is_none() {
+                self.error
+                    .set(Some("The note still has unsaved changes. Try again.".into()));
+            }
+        }
+        false
     }
 
-    async fn prepare_exit(self) -> bool {
-        if !self.ready.get_untracked() {
-            return true;
-        }
-        if self.busy.get_untracked() {
-            return false;
-        }
-        self.busy.set(true);
+    pub async fn flush_tabs(self) -> bool {
         let ids = self
             .tabs
             .with_untracked(|tabs| tabs.iter().map(|tab| tab.summary.id.clone()).collect());
-        let saved = self.flush(ids).await;
-        self.busy.set(saved);
-        if !saved && self.refresh_pending.get_untracked() {
-            self.refresh();
+        self.flush(ids).await
+    }
+
+    async fn prepare_exit(self, on_flushed: js_sys::Function) -> bool {
+        if !self.ready.get_untracked() {
+            return true;
         }
-        saved
+        self.closing.set(true);
+        // Local operations can still add a draft, such as when inserting an image.
+        while self.working.get_untracked() || self.refreshing.get_untracked() {
+            delay(25).await;
+        }
+        if !self.flush_tabs().await {
+            self.closing.set(false);
+            self.refresh();
+            return false;
+        }
+        debug_assert!(self
+            .tabs
+            .with_untracked(|tabs| tabs.iter().all(|tab| !tab.dirty())));
+        let _ = on_flushed.call0(&JsValue::UNDEFINED);
+
+        while self.sync_working.get_untracked() {
+            delay(25).await;
+        }
+        if let Err(error) = self.sync.stop_scheduler().await {
+            self.report(error);
+            return true;
+        }
+        if self.sync.pending.with_untracked(Option::is_some) {
+            return true;
+        }
+        self.sync.sync_saved_notes(DeletionPolicy::Ask).await;
+        if !self.sync.show_deletions.get_untracked() {
+            return true;
+        }
+
+        self.closing.set(false);
+        self.refresh();
+        false
     }
 
     pub fn close(self, id: String) {
@@ -560,6 +671,10 @@ impl App {
             }
             Err(error) => Err(error),
         };
+        match invoke("list_conflicts", json!({})).await {
+            Ok(conflicts) => self.sync.conflicts.set(conflicts),
+            Err(error) => result = result.and(Err(error)),
+        }
         if self.show_trash.get_untracked() {
             match invoke("list_trash", json!({})).await {
                 Ok(trash) => self.trash.set(trash),

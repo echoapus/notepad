@@ -100,8 +100,8 @@ pub trait VaultListener: Send + Sync { fn on_vault_changed(&self, paths: Vec<Str
 #[derive(uniffi::Enum)]
 pub enum SyncTarget {
     None,
-    LocalDir { path: String },                       // macOS 的 Local Folder
-    WebDav { url: String, username: String },         // 密碼從鑰匙圈讀取（account = "webdav:<username>@<url>"）
+    LocalDir { path: String },                       // 本機資料夾（Local Folder）
+    WebDav { url: String, username: String },         // 密碼從系統帳密儲存區讀取（service = "notepad"，邏輯 account = "webdav:<username>@<url>"）
 }
 
 #[derive(uniffi::Enum)]
@@ -142,6 +142,10 @@ impl NotepadCore {
 Swift 預設傳入 `DeletionLimit(percent: 30, minFiles: 1)`。核心將 `percent` 限制在 1–100，`min_files` 至少為 1。缺少的檔案數須同時滿足 `deleted >= min_files` 與 `deleted * 100 >= total * percent` 才達門檻。
 
 Swift 平時傳入 `.ask`。使用者確認繼續刪除或還原時，將 `MassDeletion` 的指紋傳入 `.allow(fingerprint:)` 或 `.restore(fingerprint:)`。指紋由缺少檔案的路徑及所在端決定。範圍變動且仍達兩項門檻時，核心會回傳含最新數量和指紋的 `MassDeletion` 重新確認。任一項低於門檻時，`.allow` 照常同步。`.restore` 的指紋過期且仍有缺少的檔案時，不論是否達到門檻，一律重新確認，避免還原變成刪除。
+
+WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_webdav_password` 以及 `SyncTarget::WebDav` 讀取密碼）在各平台對應相同的邏輯名稱（`service = "notepad"`、`account = "webdav:<username>@<url>"`）：macOS 使用系統鑰匙圈（`keyring`）、iOS 使用 `keyring-core` 搭配 `apple-native-keyring-store` 受保護儲存區；Windows 使用 Windows Credential Manager（`keyring` 預設啟用 `windows-native-keyring-store`），因 Windows 比對 target name 不分大小寫，核心會將邏輯 account 中的大寫、非 ASCII 與特殊字元以小寫 `%xx` 編碼後儲存，以保留大小寫區別；若編碼後超過 Windows 的 513 位元組上限，Windows 上會回傳 `CoreError::InvalidInput`（`has_webdav_password` 回傳 `false`）。找不到帳密時回傳 `CoreError::Auth`（`has_webdav_password` 回傳 `false`）；其他平台（如 Linux）上，回傳 `Result` 的函式回傳 `CoreError::Unsupported`，`has_webdav_password` 回傳 `false`。
+
+在 macOS、iOS 與 Windows 上，同步會對路徑逐字元套用單字元大寫對映（展開為多字元者如 `ß`、`ᾀ` 保留原字元）後再轉小寫，藉此檢查本機、遠端與 `.notepad/base` 的所有路徑與上層資料夾（使 `K`／`K`、`σ`／`ς`、`ᾀ`／`ᾈ` 等碰撞，同時維持 `straße` 與 `strasse` 區別），遇到只差大小寫的路徑時回傳 `CoreError::Sync` 並中止同步；因此不支援在 `.notepad/base` 仍保留舊大小寫時直接做純大小寫更名（Notepad 自身建立的筆記檔名固定為 ULID，不受影響）。
 
 ## 4. 編輯器
 
@@ -317,3 +321,4 @@ impl NotepadCore {
 | 2026-12-13 | 新增第 9 節：`TodoItem`、`todo_parse`／`todo_add`／`todo_edit`／`todo_set_done`／`todo_set_due`／`todo_delete`、`create_todo_list`、`open_daily_note`；`NoteSummary` 新增 `is_todo`、`daily`。 |
 | 2026-12-13 | 介面與核心錯誤訊息改為全英文：看板預設欄名改為 `To Do`、`In Progress`、`Done`；衝突副本標題改為 `<title> (conflict YYYY-MM-DD)`（`conflicts()` 亦相容舊版 `(衝突 YYYY-MM-DD)`）；未分類群組改為 `Unfiled`。 |
 | 2026-12-13 | 補充 iOS App 使用待辦 API 套用 Widget 佇列的方式，以及條件儲存衝突的英文錯誤訊息。 |
+| 2026-12-14 | 新增 Windows 系統帳密儲存區支援（Windows Credential Manager，透過 `keyring`，以小寫 `%xx` 編碼邏輯 account 保留大小寫區別；編碼後超過 513 位元組時回傳 `CoreError::InvalidInput`），WebDAV 密碼函式與 macOS／iOS 共用相同契約；Linux 維持不支援（回傳 `Result` 者為 `CoreError::Unsupported`，`has_webdav_password` 為 `false`）。補充 macOS／iOS／Windows 同步大小寫衝突檢查與純大小寫更名限制。 |

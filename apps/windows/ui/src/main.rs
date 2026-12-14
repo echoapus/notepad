@@ -3,6 +3,8 @@ mod editor;
 mod editor_keys;
 mod sidebar;
 mod state;
+mod sync;
+mod sync_view;
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -10,6 +12,7 @@ use wasm_bindgen::JsCast;
 use crate::editor::Editor;
 use crate::sidebar::{Sidebar, Trash};
 use crate::state::{App, Appearance};
+use crate::sync_view::{SyncBar, SyncSettingsButton};
 
 fn main() {
     leptos::mount::mount_to_body(|| view! { <Notepad/> });
@@ -68,6 +71,10 @@ fn Notepad() -> impl IntoView {
                             <option value="light">"Light"</option>
                             <option value="dark">"Dark"</option>
                         </select>
+                        <SyncSettingsButton app=app/>
+                        <button type="button" aria-keyshortcuts="Control+Shift+S"
+                            disabled=move || !app.ready.get() || app.busy.get() || !app.sync.enabled()
+                            on:click=move |_| app.sync.request(app)>"Sync Now"</button>
                     </div>
                 </header>
                 <Show when=move || app.warning.with(Option::is_some)>
@@ -85,6 +92,7 @@ fn Notepad() -> impl IntoView {
                 <Show when=move || !app.show_trash.get() && active.get().is_none()>
                     <p class="empty">{move || if app.ready.get() { "Open or create a note." } else { "Opening vault…" }}</p>
                 </Show>
+                <SyncBar app=app/>
             </main>
         </div>
     }
