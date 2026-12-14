@@ -150,7 +150,7 @@ fn markdown_events(body: &str) -> impl Iterator<Item = (Event<'_>, bool)> {
                 | TagEnd::Item
                 | TagEnd::List(_)
                 | TagEnd::BlockQuote(_)
-                | TagEnd::FootnoteDefinition(_),
+                | TagEnd::FootnoteDefinition,
             ) => {
                 inline_tags.clear();
             }
