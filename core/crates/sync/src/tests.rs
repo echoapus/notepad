@@ -954,7 +954,13 @@ fn sync_case_insensitive(
     vault: &Vault,
     remote: &dyn RemoteStorage,
 ) -> crate::Result<crate::SyncReport> {
-    sync_inner(vault, remote, Deletions::Allow, DeletionLimit::default(), true)
+    sync_inner(
+        vault,
+        remote,
+        Deletions::Allow,
+        DeletionLimit::default(),
+        true,
+    )
 }
 
 #[test]
