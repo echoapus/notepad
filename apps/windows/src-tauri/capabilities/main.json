@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Vault change and close events for the main window",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:window:allow-destroy"]
+}

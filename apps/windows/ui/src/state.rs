@@ -1,0 +1,698 @@
+use std::future::Future;
+
+use js_sys::{Date, Promise};
+use leptos::prelude::*;
+use notepad_windows_api::{
+    EditorPalette, Error, ErrorKind, NoteDocument, NoteSummary, ThemeInfo, TrashEntry, TreeOrder,
+    VaultListing,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
+use wasm_bindgen_futures::{future_to_promise, spawn_local, JsFuture};
+
+use crate::bridge::{delay, invoke, listen_close, listen_preview_toggle, listen_vault, load, store};
+
+const SESSION_KEY: &str = "notepad.tabs";
+const THEME_KEY: &str = "notepad.theme";
+const SORT_KEY: &str = "notepad.sort";
+
+#[derive(Clone)]
+pub(crate) enum DiskChange {
+    Modified(String),
+    Deleted,
+}
+
+#[derive(Clone)]
+pub(crate) struct Tab {
+    pub summary: NoteSummary,
+    pub text: String,
+    pub base: String,
+    pub disk: Option<DiskChange>,
+    pub saved: Option<f64>,
+    pub preview: bool,
+    pub saving: bool,
+    pub edit: u64,
+}
+
+impl Tab {
+    fn new(document: NoteDocument, preview: bool) -> Self {
+        Self {
+            summary: document.summary,
+            text: document.text.clone(),
+            base: document.text,
+            disk: None,
+            saved: None,
+            preview,
+            saving: false,
+            edit: 0,
+        }
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.text != self.base
+    }
+
+    fn reconcile(&mut self, document: NoteDocument) {
+        self.summary = document.summary;
+        if document.text == self.base {
+            self.disk = None;
+        } else if !self.dirty() || document.text == self.text {
+            self.base = document.text.clone();
+            self.text = document.text;
+            self.disk = None;
+            self.saved = None;
+        } else {
+            self.disk = Some(DiskChange::Modified(document.text));
+        }
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Session {
+    tabs: Vec<(String, bool)>,
+    active: Option<String>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct ThemePrefs {
+    pub family: String,
+    pub appearance: Appearance,
+}
+
+impl Default for ThemePrefs {
+    fn default() -> Self {
+        Self {
+            family: "default".into(),
+            appearance: Appearance::System,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct App {
+    pub listing: RwSignal<VaultListing>,
+    pub trash: RwSignal<Vec<TrashEntry>>,
+    pub show_trash: RwSignal<bool>,
+    pub tabs: RwSignal<Vec<Tab>>,
+    pub active: RwSignal<Option<String>>,
+    pub order: RwSignal<TreeOrder>,
+    pub themes: RwSignal<Vec<ThemeInfo>>,
+    pub prefs: RwSignal<ThemePrefs>,
+    pub system_dark: RwSignal<bool>,
+    pub theme_id: RwSignal<String>,
+    pub palette: RwSignal<Option<EditorPalette>>,
+    pub error: RwSignal<Option<String>>,
+    pub warning: RwSignal<Option<String>>,
+    pub busy: RwSignal<bool>,
+    pub ready: RwSignal<bool>,
+    refreshing: RwSignal<bool>,
+    refresh_pending: RwSignal<bool>,
+    serial: RwSignal<u64>,
+}
+
+impl App {
+    pub fn new() -> Self {
+        Self {
+            listing: RwSignal::new(VaultListing::default()),
+            trash: RwSignal::new(Vec::new()),
+            show_trash: RwSignal::new(false),
+            tabs: RwSignal::new(Vec::new()),
+            active: RwSignal::new(None),
+            order: RwSignal::new(load(SORT_KEY).unwrap_or(TreeOrder::Title)),
+            themes: RwSignal::new(Vec::new()),
+            prefs: RwSignal::new(load(THEME_KEY).unwrap_or_default()),
+            system_dark: RwSignal::new(false),
+            theme_id: RwSignal::new(String::new()),
+            palette: RwSignal::new(None),
+            error: RwSignal::new(None),
+            warning: RwSignal::new(None),
+            busy: RwSignal::new(false),
+            ready: RwSignal::new(false),
+            refreshing: RwSignal::new(false),
+            refresh_pending: RwSignal::new(false),
+            serial: RwSignal::new(0),
+        }
+    }
+
+    pub fn start(self) {
+        let toggle_preview = Closure::<dyn FnMut() -> bool>::new(move || {
+            if !self.busy.get_untracked() && !self.show_trash.get_untracked() {
+                if let Some(id) = self.active.get_untracked() {
+                    self.toggle_preview(&id);
+                    return true;
+                }
+            }
+            false
+        });
+        listen_preview_toggle(toggle_preview.as_ref().unchecked_ref());
+        toggle_preview.forget();
+
+        if let Ok(Some(media)) = window().match_media("(prefers-color-scheme: dark)") {
+            self.system_dark.set(media.matches());
+            let listener_media = media.clone();
+            let callback = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+                self.system_dark.set(listener_media.matches());
+            });
+            if media
+                .add_event_listener_with_callback("change", callback.as_ref().unchecked_ref())
+                .is_ok()
+            {
+                callback.forget();
+            }
+        }
+        Effect::new(move |_| {
+            let prefs = self.prefs.get();
+            let dark = match prefs.appearance {
+                Appearance::System => self.system_dark.get(),
+                Appearance::Light => false,
+                Appearance::Dark => true,
+            };
+            spawn_local(async move {
+                if let Err(error) = self.load_theme(prefs, dark).await {
+                    self.report(error);
+                }
+            });
+        });
+        spawn_local(async move {
+            let changed = Closure::<dyn FnMut(JsValue)>::new(move |_| self.refresh());
+            let closing = Closure::<dyn FnMut() -> Promise>::new(move || {
+                future_to_promise(async move { Ok(JsValue::from_bool(self.prepare_exit().await)) })
+            });
+            if JsFuture::from(listen_vault(changed.as_ref().unchecked_ref()))
+                .await
+                .is_ok()
+            {
+                changed.forget();
+            } else {
+                self.warning
+                    .set(Some("Could not receive vault change events.".into()));
+            }
+            if JsFuture::from(listen_close(closing.as_ref().unchecked_ref()))
+                .await
+                .is_ok()
+            {
+                closing.forget();
+            } else {
+                self.warning.set(Some(
+                    "Could not register save-on-close. Wait for Saved before exiting.".into(),
+                ));
+            }
+            match invoke::<Option<String>>("vault_warning", json!({})).await {
+                Ok(Some(message)) => self.warning.set(Some(message)),
+                Ok(None) => {}
+                Err(error) => self.report(error),
+            }
+            match invoke("list_themes", json!({})).await {
+                Ok(themes) => self.themes.set(themes),
+                Err(error) => self.report(error),
+            }
+            self.restore_session().await;
+            self.ready.set(true);
+            self.refresh();
+        });
+    }
+
+    async fn load_theme(self, prefs: ThemePrefs, dark: bool) -> Result<(), Error> {
+        let theme_id: String = invoke(
+            "resolve_theme",
+            json!({ "family": prefs.family, "dark": dark }),
+        )
+        .await?;
+        let palette = invoke("editor_colors", json!({ "theme_id": theme_id })).await?;
+        let current = self.prefs.get_untracked();
+        let current_dark = match current.appearance {
+            Appearance::System => self.system_dark.get_untracked(),
+            Appearance::Light => false,
+            Appearance::Dark => true,
+        };
+        if current.family == prefs.family && current_dark == dark {
+            self.palette.set(Some(palette));
+            self.theme_id.set(theme_id);
+        }
+        Ok(())
+    }
+
+    pub fn set_theme(self, update: impl FnOnce(&mut ThemePrefs)) {
+        self.prefs.update(update);
+        if let Err(error) = store(THEME_KEY, &self.prefs.get_untracked()) {
+            self.report(error);
+        }
+    }
+
+    pub fn set_order(self, order: TreeOrder) {
+        self.order.set(order);
+        if let Err(error) = store(SORT_KEY, &order) {
+            self.report(error);
+        }
+        self.refresh();
+    }
+
+    pub fn report(self, error: Error) {
+        self.error.set(Some(error.message));
+    }
+
+    pub fn tab(self, id: &str) -> Option<Tab> {
+        self.tabs
+            .with_untracked(|tabs| tabs.iter().find(|tab| tab.summary.id == id).cloned())
+    }
+
+    pub fn update_tab(self, id: &str, update: impl FnOnce(&mut Tab)) {
+        self.tabs.update(|tabs| {
+            if let Some(tab) = tabs.iter_mut().find(|tab| tab.summary.id == id) {
+                update(tab);
+            }
+        });
+    }
+
+    pub fn select(self, id: String) {
+        self.show_trash.set(false);
+        self.active.set(Some(id));
+        self.persist();
+    }
+
+    pub fn open(self, id: String) {
+        self.run(move || async move { self.open_note(id).await });
+    }
+
+    pub async fn open_note(self, id: String) -> Result<(), Error> {
+        if self.tab(&id).is_none() {
+            let document = invoke("read_note", json!({ "id": id })).await?;
+            self.tabs
+                .update(|tabs| tabs.push(Tab::new(document, false)));
+        }
+        self.select(id);
+        Ok(())
+    }
+
+    pub fn run<Fut>(self, operation: impl FnOnce() -> Fut + 'static)
+    where
+        Fut: Future<Output = Result<(), Error>> + 'static,
+    {
+        if !self.ready.get_untracked() || self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        self.error.set(None);
+        spawn_local(async move {
+            // Finish any reads of the old vault state before changing it.
+            while self.refreshing.get_untracked() {
+                delay(25).await;
+            }
+            if let Err(error) = operation().await {
+                self.report(error);
+            }
+            self.refresh_pending.set(false);
+            if let Err(error) = self.reload().await {
+                self.report(error);
+            }
+            self.busy.set(false);
+            if self.refresh_pending.get_untracked() {
+                self.refresh();
+            }
+        });
+    }
+
+    pub fn mutate<T: serde::de::DeserializeOwned + 'static>(
+        self,
+        command: &'static str,
+        args: Value,
+        affected: Vec<String>,
+    ) {
+        self.run(move || async move {
+            if self.flush(affected).await {
+                invoke::<T>(command, args).await?;
+            }
+            Ok(())
+        });
+    }
+
+    pub fn edit(self, id: String, text: String) {
+        if self.tab(&id).is_none_or(|tab| tab.text == text) {
+            return;
+        }
+        self.serial.update(|serial| *serial += 1);
+        let edit = self.serial.get_untracked();
+        self.update_tab(&id, |tab| {
+            tab.text = text;
+            tab.edit = edit;
+        });
+        spawn_local(async move {
+            delay(1000).await;
+            if self.tab(&id).is_some_and(|tab| tab.edit == edit) {
+                self.save(&id, None).await;
+            }
+        });
+    }
+
+    pub fn save_now(self, id: String) {
+        self.run(move || async move {
+            self.save(&id, None).await;
+            Ok(())
+        });
+    }
+
+    async fn save(self, id: &str, keep_mine: Option<String>) -> bool {
+        while self.tab(id).is_some_and(|tab| tab.saving) {
+            delay(25).await;
+        }
+        let Some(tab) = self.tab(id) else {
+            return true;
+        };
+        let expected = match keep_mine {
+            Some(expected) => expected,
+            None if tab.disk.is_some() => return false,
+            None if !tab.dirty() => return true,
+            None => tab.base,
+        };
+        self.update_tab(id, |tab| tab.saving = true);
+        let result = invoke::<NoteDocument>(
+            "save_note_if_unchanged",
+            json!({ "id": id, "text": tab.text, "expected": expected }),
+        )
+        .await;
+        self.update_tab(id, |tab| tab.saving = false);
+        match result {
+            Ok(document) => {
+                self.update_tab(id, |current| {
+                    if current.edit == tab.edit {
+                        current.text = document.text.clone();
+                    }
+                    current.base = document.text;
+                    current.summary = document.summary;
+                    current.disk = None;
+                    current.saved = Some(Date::now());
+                });
+                self.refresh();
+                true
+            }
+            Err(error) => {
+                if matches!(error.kind, ErrorKind::Conflict | ErrorKind::NotFound) {
+                    self.refresh();
+                }
+                self.report(error);
+                false
+            }
+        }
+    }
+
+    async fn flush(self, ids: Vec<String>) -> bool {
+        for id in ids {
+            if !self.save(&id, None).await {
+                self.select(id);
+                if self.error.get_untracked().is_none() {
+                    self.error
+                        .set(Some("Resolve the note’s disk change before continuing.".into()));
+                }
+                return false;
+            }
+        }
+        true
+    }
+
+    async fn prepare_exit(self) -> bool {
+        if !self.ready.get_untracked() {
+            return true;
+        }
+        if self.busy.get_untracked() {
+            return false;
+        }
+        self.busy.set(true);
+        let ids = self
+            .tabs
+            .with_untracked(|tabs| tabs.iter().map(|tab| tab.summary.id.clone()).collect());
+        let saved = self.flush(ids).await;
+        self.busy.set(saved);
+        if !saved && self.refresh_pending.get_untracked() {
+            self.refresh();
+        }
+        saved
+    }
+
+    pub fn close(self, id: String) {
+        self.run(move || async move {
+            if self.flush(vec![id.clone()]).await {
+                self.remove_tab(&id);
+            }
+            Ok(())
+        });
+    }
+
+    pub fn reorder(self, from: &str, to: &str) {
+        self.tabs.update(|tabs| {
+            let from = tabs.iter().position(|tab| tab.summary.id == from);
+            let to = tabs.iter().position(|tab| tab.summary.id == to);
+            if let (Some(from), Some(to)) = (from, to) {
+                let tab = tabs.remove(from);
+                tabs.insert(to, tab);
+            }
+        });
+        self.persist();
+    }
+
+    pub fn toggle_preview(self, id: &str) {
+        self.update_tab(id, |tab| tab.preview = !tab.preview);
+        self.persist();
+    }
+
+    pub fn keep_mine(self, id: String) {
+        let Some(tab) = self.tab(&id) else {
+            return;
+        };
+        self.run(move || async move {
+            match tab.disk {
+                Some(DiskChange::Modified(expected)) => {
+                    self.save(&id, Some(expected)).await;
+                }
+                Some(DiskChange::Deleted) => {
+                    let summary: NoteSummary = invoke(
+                        "create_note",
+                        json!({ "title": tab.summary.title, "notebook": "" }),
+                    )
+                    .await?;
+                    let new_id = summary.id;
+                    let created: NoteDocument =
+                        invoke("read_note", json!({ "id": new_id })).await?;
+                    let document: NoteDocument = invoke(
+                        "save_note_if_unchanged",
+                        json!({
+                            "id": new_id,
+                            "text": tab.text,
+                            "expected": created.text,
+                        }),
+                    )
+                    .await?;
+                    self.remove_tab(&id);
+                    self.tabs
+                        .update(|tabs| tabs.push(Tab::new(document, tab.preview)));
+                    self.select(new_id);
+                }
+                None => {}
+            }
+            Ok(())
+        });
+    }
+
+    pub fn use_disk(self, id: String) {
+        self.run(move || async move {
+            match invoke::<NoteDocument>("read_note", json!({ "id": id })).await {
+                Ok(document) => self.update_tab(&id, |tab| {
+                    tab.summary = document.summary;
+                    tab.base = document.text.clone();
+                    tab.text = document.text;
+                    tab.disk = None;
+                    tab.saved = None;
+                }),
+                Err(error) if error.kind == ErrorKind::NotFound => self.remove_tab(&id),
+                Err(error) => return Err(error),
+            }
+            Ok(())
+        });
+    }
+
+    pub fn refresh(self) {
+        self.refresh_pending.set(true);
+        if self.refreshing.get_untracked()
+            || self.busy.get_untracked()
+            || !self.ready.get_untracked()
+        {
+            return;
+        }
+        self.refreshing.set(true);
+        spawn_local(async move {
+            while self.refresh_pending.get_untracked() && !self.busy.get_untracked() {
+                self.refresh_pending.set(false);
+                if let Err(error) = self.reload().await {
+                    self.report(error);
+                }
+            }
+            self.refreshing.set(false);
+        });
+    }
+
+    async fn reload(self) -> Result<(), Error> {
+        let order = self.order.get_untracked();
+        let mut result = match invoke("list_vault", json!({ "order": order })).await {
+            Ok(listing) => {
+                if self.order.get_untracked() == order {
+                    self.listing.set(listing);
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        };
+        if self.show_trash.get_untracked() {
+            match invoke("list_trash", json!({})).await {
+                Ok(trash) => self.trash.set(trash),
+                Err(error) => result = result.and(Err(error)),
+            }
+        }
+        for snapshot in self.tabs.get_untracked() {
+            if snapshot.saving {
+                continue;
+            }
+            let id = &snapshot.summary.id;
+            let document = invoke::<NoteDocument>("read_note", json!({ "id": id })).await;
+            let Some(current) = self.tab(id) else {
+                continue;
+            };
+            if current.saving || current.base != snapshot.base {
+                continue;
+            }
+            match document {
+                Ok(document) => self.update_tab(id, |tab| tab.reconcile(document)),
+                Err(error) if error.kind == ErrorKind::NotFound => {
+                    if current.dirty() {
+                        self.update_tab(id, |tab| tab.disk = Some(DiskChange::Deleted));
+                    } else {
+                        self.remove_tab(id);
+                    }
+                }
+                Err(error) => result = result.and(Err(error)),
+            }
+        }
+        result
+    }
+
+    fn remove_tab(self, id: &str) {
+        let mut next = None;
+        self.tabs.update(|tabs| {
+            if let Some(index) = tabs.iter().position(|tab| tab.summary.id == id) {
+                tabs.remove(index);
+                next = tabs
+                    .get(index)
+                    .or_else(|| tabs.last())
+                    .map(|tab| tab.summary.id.clone());
+            }
+        });
+        if self
+            .active
+            .with_untracked(|active| active.as_deref() == Some(id))
+        {
+            self.active.set(next);
+        }
+        self.persist();
+    }
+
+    fn persist(self) {
+        let session = Session {
+            tabs: self.tabs.with_untracked(|tabs| {
+                tabs.iter()
+                    .map(|tab| (tab.summary.id.clone(), tab.preview))
+                    .collect()
+            }),
+            active: self.active.get_untracked(),
+        };
+        if let Err(error) = store(SESSION_KEY, &session) {
+            self.report(error);
+        }
+    }
+
+    async fn restore_session(self) {
+        let session: Session = load(SESSION_KEY).unwrap_or_default();
+        let mut tabs = Vec::new();
+        for (id, preview) in session.tabs {
+            match invoke::<NoteDocument>("read_note", json!({ "id": id })).await {
+                Ok(document) => tabs.push(Tab::new(document, preview)),
+                Err(error) if error.kind == ErrorKind::NotFound => {}
+                Err(error) => self.report(error),
+            }
+        }
+        let active = session
+            .active
+            .filter(|id| tabs.iter().any(|tab| &tab.summary.id == id))
+            .or_else(|| tabs.first().map(|tab| tab.summary.id.clone()));
+        self.tabs.set(tabs);
+        self.active.set(active);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DiskChange, NoteDocument, NoteSummary, Tab};
+
+    fn note(text: &str) -> NoteDocument {
+        NoteDocument {
+            summary: NoteSummary {
+                id: "id".into(),
+                title: "Note".into(),
+                notebook: String::new(),
+                path: "id.md".into(),
+                created: String::new(),
+                modified_unix: 0,
+                is_kanban: false,
+                is_todo: false,
+                daily: String::new(),
+            },
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn external_change_keeps_draft_and_recognizes_matching_disk_text() {
+        let mut tab = Tab::new(note("original"), false);
+        tab.text = "draft".into();
+        tab.reconcile(note("external"));
+        assert_eq!(tab.text, "draft");
+        assert_eq!(tab.base, "original");
+        assert!(matches!(tab.disk, Some(DiskChange::Modified(ref disk)) if disk == "external"));
+
+        tab.reconcile(note("draft"));
+        assert!(!tab.dirty());
+        assert!(tab.disk.is_none());
+    }
+
+    #[test]
+    fn rename_updates_the_base_before_the_next_edit() {
+        let mut tab = Tab::new(note("---\ntitle: Original\n---\nBody"), false);
+        let mut renamed = note("---\ntitle: Renamed\n---\nBody");
+        renamed.summary.title = "Renamed".into();
+        tab.reconcile(renamed.clone());
+
+        assert_eq!(tab.summary.title, "Renamed");
+        assert!(!tab.dirty());
+        tab.text.push_str("\nDraft");
+        tab.reconcile(renamed);
+        assert!(tab.dirty());
+        assert!(tab.disk.is_none());
+    }
+}

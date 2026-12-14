@@ -1,0 +1,514 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use js_sys::{Date, Uint8Array};
+use leptos::html::{self, Textarea};
+use leptos::prelude::*;
+use notepad_windows_api::{
+    FormatCommand, FormatStateInfo, HighlightResult, ListType, StyledSpan, TextEdit, WordStats,
+};
+use serde_json::json;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::{spawn_local, JsFuture};
+use web_sys::{HtmlTextAreaElement, KeyboardEvent};
+
+use crate::bridge::{delay, invoke, io_error, replace_text};
+use crate::editor_keys::{byte_offset, key_edit};
+use crate::state::{App, DiskChange};
+
+#[component]
+pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
+    let note_id = StoredValue::new(id);
+    let tab = move || {
+        app.tabs.with(|tabs| {
+            tabs.iter()
+                .find(|tab| note_id.with_value(|id| tab.summary.id == *id))
+                .cloned()
+        })
+    };
+    let text = Memo::new(move |_| tab().map(|tab| tab.text).unwrap_or_default());
+    let preview = Memo::new(move |_| tab().is_some_and(|tab| tab.preview));
+    let deleted = move || tab().is_some_and(|tab| matches!(tab.disk, Some(DiskChange::Deleted)));
+    let textarea = NodeRef::<Textarea>::new();
+    let overlay = NodeRef::<html::Pre>::new();
+    let spans = RwSignal::new(None::<(String, String, Vec<StyledSpan>)>);
+    let preview_url = RwSignal::new(None::<String>);
+    let stats = RwSignal::new(0);
+    let cursor = RwSignal::new(0);
+    let format = RwSignal::new(FormatStateInfo::default());
+    let leave_editor = RwSignal::new(false);
+
+    Effect::new(move |_| {
+        let value = text.get();
+        let theme_id = app.theme_id.get();
+        let stats_text = value.clone();
+        spawn_local(async move {
+            delay(90).await;
+            let current = || text.try_get_untracked().as_deref() == Some(stats_text.as_str());
+            if !current() {
+                return;
+            }
+            let result = invoke::<WordStats>("word_stats", json!({ "text": stats_text })).await;
+            if current() {
+                match result {
+                    Ok(result) => stats.set(result.total),
+                    Err(error) => app.report(error),
+                }
+            }
+        });
+
+        if preview.get() {
+            spawn_local(async move {
+                delay(90).await;
+                if text.try_get_untracked().as_deref() != Some(value.as_str())
+                    || preview.try_get_untracked() != Some(true)
+                {
+                    return;
+                }
+                let result = invoke(
+                    "render_preview",
+                    json!({ "markdown": value, "theme_id": theme_id }),
+                )
+                .await;
+                if text.try_get_untracked().as_deref() == Some(value.as_str())
+                    && preview.try_get_untracked() == Some(true)
+                    && app.theme_id.get_untracked() == theme_id
+                {
+                    match result {
+                        Ok(url) => preview_url.set(Some(url)),
+                        Err(error) => app.report(error),
+                    }
+                }
+            });
+        } else {
+            preview_url.set(None);
+            spawn_local(async move {
+                delay(65).await;
+                if text.try_get_untracked().as_deref() != Some(value.as_str())
+                    || preview.try_get_untracked() != Some(false)
+                {
+                    return;
+                }
+                let result = invoke::<HighlightResult>(
+                    "highlight",
+                    json!({ "text": value, "theme_id": theme_id }),
+                )
+                .await;
+                if text.try_get_untracked().as_deref() == Some(value.as_str())
+                    && preview.try_get_untracked() == Some(false)
+                    && app.theme_id.get_untracked() == theme_id
+                {
+                    match result {
+                        Ok(result) => spans.set(Some((value, theme_id, result.spans))),
+                        Err(error) => app.report(error),
+                    }
+                }
+            });
+        }
+    });
+
+    Effect::new(move |_| {
+        let value = text.get();
+        let position = cursor.get();
+        if preview.get() {
+            return;
+        }
+        spawn_local(async move {
+            delay(65).await;
+            let current = || {
+                text.try_get_untracked().as_deref() == Some(value.as_str())
+                    && cursor.try_get_untracked() == Some(position)
+                    && preview.try_get_untracked() == Some(false)
+            };
+            if !current() {
+                return;
+            }
+            let result = invoke("format_state", json!({ "text": value, "cursor": position })).await;
+            if current() {
+                match result {
+                    Ok(value) => format.set(value),
+                    Err(error) => app.report(error),
+                }
+            }
+        });
+    });
+
+    let sync_scroll = move || {
+        if let (Some(editor), Some(layer)) = (textarea.get_untracked(), overlay.get_untracked()) {
+            layer.set_scroll_top(editor.scroll_top());
+        }
+    };
+    let update_cursor = move || {
+        if let Some(editor) = textarea.get_untracked() {
+            cursor.set(editor.selection_start().ok().flatten().unwrap_or(0));
+        }
+    };
+    let apply = move |command: FormatCommand| {
+        let Some(editor) = textarea.get_untracked() else {
+            return;
+        };
+        if app.busy.get_untracked() || preview.get_untracked() {
+            return;
+        }
+        let value = editor.value();
+        let (start, end) = selection(&editor);
+        let id = note_id.get_value();
+        spawn_local(async move {
+            match invoke::<TextEdit>(
+                "apply_format",
+                json!({
+                    "text": value, "sel_start": start, "sel_end": end, "command": command,
+                }),
+            )
+            .await
+            {
+                Ok(edit)
+                    if app.active.get_untracked().as_deref() == Some(id.as_str())
+                        && !app.show_trash.get_untracked()
+                        && !app.busy.get_untracked()
+                        && preview.try_get_untracked() == Some(false)
+                        && editor.value() == value
+                        && selection(&editor) == (start, end) =>
+                {
+                    apply_edit(app, &id, &editor, edit);
+                    update_cursor();
+                }
+                Err(error) => app.report(error),
+                _ => {}
+            }
+        });
+    };
+
+    let toolbar = [
+        ("Bold", "Ctrl+B", FormatCommand::Bold),
+        ("Italic", "Ctrl+I", FormatCommand::Italic),
+        ("Strike", "Ctrl+Shift+X", FormatCommand::Strikethrough),
+        ("Inline Code", "Ctrl+Shift+E", FormatCommand::InlineCode),
+        ("Bullets", "", FormatCommand::BulletList),
+        ("Numbers", "", FormatCommand::NumberedList),
+        ("Tasks", "", FormatCommand::TaskList),
+        ("Quote", "", FormatCommand::Quote),
+        ("Link", "Ctrl+K", FormatCommand::Link),
+        ("Table", "", FormatCommand::Table { rows: 2, cols: 2 }),
+        (
+            "Code Block",
+            "Ctrl+Shift+C",
+            FormatCommand::CodeBlock {
+                language: String::new(),
+            },
+        ),
+        ("Mermaid", "", FormatCommand::Mermaid),
+    ];
+    let toolbar_buttons = toolbar
+        .into_iter()
+        .map(|(label, shortcut, command)| {
+            let command_state = command.clone();
+            view! {
+                <button type="button" disabled=move || app.busy.get()
+                    aria-pressed=move || format.with(|state| pressed(state, &command_state)).map(|value| value.to_string())
+                    title=shortcut
+                    on:click=move |_| apply(command.clone())>{label}</button>
+            }
+        })
+        .collect_view();
+
+    view! {
+        <section class="note-panel" id="note-panel" role="tabpanel"
+            aria-labelledby=note_id.with_value(|id| format!("tab-{id}"))
+            style=move || app.palette.with(|palette| palette.as_ref().map(|palette| format!(
+                "--editor-bg:{};--editor-fg:{};--selection:{};--caret:{}",
+                palette.background, palette.foreground, palette.selection, palette.cursor,
+            )))>
+            <header class="editor-tools">
+                <div class="format-tools" role="group" aria-label="Markdown formatting" hidden=move || preview.get()>
+                    {toolbar_buttons}
+                    <select aria-label="Heading style" disabled=move || app.busy.get()
+                        prop:value=move || format.with(|value| value.heading.to_string())
+                        on:change=move |event| if let Ok(level) = event_target_value(&event).parse() {
+                            apply(FormatCommand::Heading { level });
+                        }>
+                        <option value="0">"Body"</option>
+                        <option value="1">"Heading 1"</option>
+                        <option value="2">"Heading 2"</option>
+                        <option value="3">"Heading 3"</option>
+                        <option value="4">"Heading 4"</option>
+                        <option value="5">"Heading 5"</option>
+                        <option value="6">"Heading 6"</option>
+                    </select>
+                    <label class="image-picker">
+                        "Image"
+                        <input type="file" accept=".png,.apng,.jpg,.jpeg,.gif,.webp,.svg,.avif,.bmp,.ico" aria-label="Insert image"
+                            disabled=move || app.busy.get()
+                            on:change=move |event| insert_image(app, note_id.get_value(), textarea, &event)/>
+                    </label>
+                </div>
+                <button type="button" class="preview-toggle" aria-keyshortcuts="Control+P"
+                    aria-pressed=move || preview.get().to_string()
+                    on:click=move |_| note_id.with_value(|id| app.toggle_preview(id))>
+                    {move || if preview.get() { "Edit" } else { "Preview" }}
+                </button>
+            </header>
+            <Show when=move || tab().is_some_and(|tab| tab.disk.is_some())>
+                <div class="notice conflict" role="alert">
+                    <span>{move || if deleted() {
+                        "This note was deleted elsewhere. Keep mine saves a new note."
+                    } else {
+                        "This note was changed elsewhere."
+                    }}</span>
+                    <button type="button" disabled=move || app.busy.get()
+                        on:click=move |_| app.keep_mine(note_id.get_value())>"Keep mine"</button>
+                    <button type="button" disabled=move || app.busy.get()
+                        on:click=move |_| app.use_disk(note_id.get_value())>
+                        {move || if deleted() { "Discard draft" } else { "Use disk version" }}
+                    </button>
+                </div>
+            </Show>
+            <div class="editor" hidden=move || preview.get()>
+                <div class="editor-stack">
+                    <pre aria-hidden="true" node_ref=overlay>
+                        {move || {
+                            let value = text.get();
+                            let theme_id = app.theme_id.get();
+                            let pieces = spans.with(|current| match current {
+                                Some((highlighted, theme, spans)) if *highlighted == value && *theme == theme_id => {
+                                    highlight_pieces(&value, spans)
+                                }
+                                _ => vec![(String::new(), value)],
+                            });
+                            pieces.into_iter().map(|(style, text)| view! { <span style=style>{text}</span> }).collect_view()
+                        }}
+                        "\u{200b}"
+                    </pre>
+                    <textarea node_ref=textarea aria-label="Markdown editor"
+                        aria-description="Inside code blocks, Tab indents. Press Escape, then Tab to move focus."
+                        spellcheck="false" wrap="soft" prop:value=move || text.get()
+                        readonly=move || app.busy.get()
+                        on:scroll=move |_| sync_scroll()
+                        on:select=move |_| update_cursor()
+                        on:click=move |_| update_cursor()
+                        on:keyup=move |_| update_cursor()
+                        on:input=move |event| {
+                            note_id.with_value(|id| app.edit(id.clone(), event_target_value(&event)));
+                            update_cursor();
+                            sync_scroll();
+                        }
+                        on:keydown=move |event: KeyboardEvent| {
+                            if event.is_composing() || app.busy.get_untracked() {
+                                return;
+                            }
+                            let key = event.key();
+                            if key == "Escape" {
+                                leave_editor.set(true);
+                                return;
+                            }
+                            let skip_tab = leave_editor.get_untracked() && key == "Tab";
+                            leave_editor.set(false);
+                            if skip_tab {
+                                return;
+                            }
+                            if let Some(command) = shortcut(&event) {
+                                event.prevent_default();
+                                apply(command);
+                            } else if !event.ctrl_key() && !event.alt_key() {
+                                if let Some(editor) = textarea.get_untracked() {
+                                    let (start, end) = selection(&editor);
+                                    if let Some(edit) = key_edit(&editor.value(), start, end, &key, event.shift_key()) {
+                                        event.prevent_default();
+                                        note_id.with_value(|id| apply_edit(app, id, &editor, edit));
+                                        update_cursor();
+                                    }
+                                }
+                            }
+                        }/>
+                </div>
+            </div>
+            <Show when=move || preview.get()>
+                {move || preview_url.get().map(|url| view! {
+                    <iframe class="preview" title="Markdown preview" src=url
+                        sandbox="allow-scripts allow-same-origin" allow="clipboard-write"/>
+                })}
+            </Show>
+            <footer class="status">
+                <span>{move || format!("{} words", stats.get())}</span>
+                <Show when=move || tab().is_some_and(|tab| tab.dirty() && !tab.saving && tab.disk.is_none())>
+                    <button type="button" disabled=move || app.busy.get()
+                        on:click=move |_| app.save_now(note_id.get_value())>"Save Now"</button>
+                </Show>
+                <span role="status">{move || {
+                    tab().map(|tab| {
+                        if tab.saving { "Saving…".into() }
+                        else if tab.dirty() { "Unsaved changes".into() }
+                        else if let Some(time) = tab.saved {
+                            let time = Date::new(&JsValue::from_f64(time)).to_locale_time_string("en");
+                            format!("Saved · {}", String::from(time))
+                        } else { "Saved".into() }
+                    }).unwrap_or_default()
+                }}</span>
+            </footer>
+        </section>
+    }
+}
+
+fn selection(editor: &HtmlTextAreaElement) -> (u32, u32) {
+    let start = editor.selection_start().ok().flatten().unwrap_or(0);
+    let end = editor.selection_end().ok().flatten().unwrap_or(start);
+    (start, end)
+}
+
+fn apply_edit(app: App, id: &str, editor: &HtmlTextAreaElement, edit: TextEdit) {
+    if edit.start != edit.end || !edit.new_text.is_empty() {
+        replace_text(editor, edit.start, edit.end, &edit.new_text);
+    }
+    let _ = editor.set_selection_range(edit.sel_start, edit.sel_end);
+    app.edit(id.to_owned(), editor.value());
+}
+
+fn insert_image(app: App, id: String, textarea: NodeRef<Textarea>, event: &web_sys::Event) {
+    let Some(input) = event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+    else {
+        return;
+    };
+    let Some(file) = input.files().and_then(|files| files.get(0)) else {
+        return;
+    };
+    input.set_value("");
+    let Some(editor) = textarea.get_untracked() else {
+        return;
+    };
+    let value = editor.value();
+    let (start, end) = selection(&editor);
+    app.run(move || async move {
+        let name = file.name();
+        let (_, ext) = name
+            .rsplit_once('.')
+            .ok_or_else(|| io_error("The image needs a file extension."))?;
+        let start = byte_offset(&value, start).ok_or_else(|| io_error("Invalid text selection."))?;
+        let end = byte_offset(&value, end).ok_or_else(|| io_error("Invalid text selection."))?;
+        let buffer = JsFuture::from(file.array_buffer())
+            .await
+            .map_err(|_| io_error("Could not read the selected image."))?;
+        let bytes = Uint8Array::new(&buffer).to_vec();
+        let asset: String = invoke(
+            "add_asset",
+            json!({ "note_id": id, "bytes": bytes, "ext": ext }),
+        )
+        .await?;
+        if app.tab(&id).is_some_and(|tab| tab.text == value) {
+            app.edit(
+                id,
+                format!("{}![Image]({asset}){}", &value[..start], &value[end..]),
+            );
+        } else if let Some(tab) = app.tab(&id) {
+            app.edit(id, format!("{}\n\n![Image]({asset})\n", tab.text));
+        }
+        Ok(())
+    });
+}
+
+fn shortcut(event: &KeyboardEvent) -> Option<FormatCommand> {
+    if !event.ctrl_key() {
+        return None;
+    }
+    use FormatCommand::*;
+    match (
+        event.key().to_ascii_lowercase().as_str(),
+        event.shift_key(),
+        event.alt_key(),
+    ) {
+        ("b", false, false) => Some(Bold),
+        ("i", false, false) => Some(Italic),
+        ("x", true, false) => Some(Strikethrough),
+        ("e", true, false) => Some(InlineCode),
+        ("k", false, false) => Some(Link),
+        ("c", true, false) => Some(CodeBlock {
+            language: String::new(),
+        }),
+        ("0", false, true) => Some(Heading { level: 0 }),
+        (key @ ("1" | "2" | "3"), false, false) => Some(Heading {
+            level: key.parse().ok()?,
+        }),
+        _ => None,
+    }
+}
+
+fn pressed(state: &FormatStateInfo, command: &FormatCommand) -> Option<bool> {
+    Some(match command {
+        FormatCommand::Bold => state.bold,
+        FormatCommand::Italic => state.italic,
+        FormatCommand::Strikethrough => state.strikethrough,
+        FormatCommand::InlineCode => state.inline_code,
+        FormatCommand::BulletList => state.list == Some(ListType::Bullet),
+        FormatCommand::NumberedList => state.list == Some(ListType::Numbered),
+        FormatCommand::TaskList => state.list == Some(ListType::Task),
+        FormatCommand::Quote => state.quote,
+        _ => return None,
+    })
+}
+
+fn highlight_pieces(text: &str, spans: &[StyledSpan]) -> Vec<(String, String)> {
+    let text: Vec<_> = text.encode_utf16().collect();
+    let mut boundaries = BTreeMap::<usize, Vec<(usize, bool)>>::new();
+    boundaries.entry(0).or_default();
+    boundaries.entry(text.len()).or_default();
+    for (index, span) in spans.iter().enumerate() {
+        let (start, end) = (span.start as usize, span.end as usize);
+        if start < end && end <= text.len() {
+            boundaries.entry(start).or_default().push((index, true));
+            boundaries.entry(end).or_default().push((index, false));
+        }
+    }
+    let mut active = BTreeSet::<usize>::new();
+    let mut start = 0;
+    let mut pieces = Vec::new();
+    for (end, changes) in boundaries {
+        if end > start {
+            let style = span_style(active.iter().map(|&index| &spans[index]));
+            pieces.push((style, String::from_utf16_lossy(&text[start..end])));
+        }
+        for (index, added) in changes {
+            if added {
+                active.insert(index);
+            } else {
+                active.remove(&index);
+            }
+        }
+        start = end;
+    }
+    pieces
+}
+
+fn span_style<'a>(spans: impl Iterator<Item = &'a StyledSpan>) -> String {
+    let (mut color, mut background) = (None, None);
+    let (mut bold, mut italic, mut underline, mut strike) = (false, false, false, false);
+    for span in spans {
+        color = span.color.as_deref().or(color);
+        background = span.background.as_deref().or(background);
+        bold |= span.bold;
+        italic |= span.italic;
+        underline |= span.underline;
+        strike |= span.strikethrough;
+    }
+    // Both layers share font size and monospace metrics so the caret stays aligned.
+    let mut style = String::new();
+    if let Some(color) = color {
+        style.push_str(&format!("color:{color};"));
+    }
+    if let Some(background) = background {
+        style.push_str(&format!("background:{background};"));
+    }
+    if bold {
+        style.push_str("font-weight:bold;");
+    }
+    if italic {
+        style.push_str("font-style:italic;");
+    }
+    if underline || strike {
+        style.push_str(match (underline, strike) {
+            (true, true) => "text-decoration:underline line-through;",
+            (true, false) => "text-decoration:underline;",
+            _ => "text-decoration:line-through;",
+        });
+    }
+    style
+}

@@ -1,18 +1,18 @@
 # 筆記 App 架構文件
 
-> 來源：`RFP.md` 與設計討論｜更新日期：2026-12-13｜用途：個人自用
+> 來源：`RFP.md` 與設計討論｜更新日期：2026-12-14｜用途：個人自用
 >
-> 目錄：1 概述｜2 設計決定｜3 介面與編輯體驗｜4 分層架構｜5 資料結構｜6 關鍵流程｜7 macOS 介面｜8 風險與對策｜9 里程碑｜10 iOS／iPadOS｜11 開發與發佈｜12 變更紀錄
+> 目錄：1 概述｜2 設計決定｜3 介面與編輯體驗｜4 分層架構｜5 資料結構｜6 關鍵流程｜7 macOS 介面｜8 風險與對策｜9 里程碑｜10 iOS／iPadOS｜11 開發與發佈｜12 變更紀錄｜13 Windows
 
 ---
 
 ## 1. 概述
 
-Notepad 是一款跨 macOS 與 iOS／iPadOS 的 Markdown 筆記 App。
+Notepad 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。
 
-- **平台**：macOS、iOS／iPadOS（見第 10 節）
+- **平台**：macOS、iOS／iPadOS（見第 10 節）、Windows（見第 13 節）
 - **核心**：Rust，所有邏輯只寫一次
-- **介面**：SwiftUI 原生介面
+- **介面**：Apple 平台使用 SwiftUI，Windows 使用 Tauri 2 與 Leptos
   - 編輯模式：原始 Markdown 加語法上色，搭配類似 Word 的格式工具列
   - 預覽模式：按按鈕切換，顯示渲染後的結果
 - **資料**：純 `.md` 檔，使用者擁有自己的檔案
@@ -34,11 +34,11 @@ Notepad 是一款跨 macOS 與 iOS／iPadOS 的 Markdown 筆記 App。
 
 | 項目 | 決定 | 理由 |
 |---|---|---|
-| 平台範圍 | macOS 14+、iOS／iPadOS 17+ | 各平台採用原生介面 |
-| 技術架構 | Rust 核心＋SwiftUI 原生介面 | 體驗好；邏輯與介面分離 |
+| 平台範圍 | macOS 14+、iOS／iPadOS 17+、Windows 10／11 | 以各平台介面提供共用核心功能 |
+| 技術架構 | Rust 核心＋SwiftUI（Apple）／Tauri 2 與 Leptos（Windows） | 體驗好；邏輯與介面分離 |
 | Markdown 解析器 | `pulldown-cmark` | 可以取得每個語法元素在原文中的位置，上色要用到 |
 | 程式語言上色 | `syntect`（使用純 Rust 的 regex 引擎），編輯和預覽共用 | 只寫一次；預覽不需要另外的 JS 上色函式庫 |
-| Rust ↔ 介面綁定 | UniFFI **0.33**（proc-macro），Swift 使用 `uniffi-bindgen` | 使用 `core/ffi` 提供介面契約 |
+| Rust ↔ 介面綁定 | UniFFI **0.33**（proc-macro），Swift 使用 `uniffi-bindgen`，Windows 後端直接連結 `notepad-ffi` | 使用 `core/ffi` 提供介面契約 |
 | HTTP／TLS | `reqwest`（blocking）＋`rustls`，加密實作用 `ring`（不用 `aws-lc-rs`） | `aws-lc-rs` 需編譯大量 C 程式碼，小機器編不動 |
 | 鑰匙圈套件範圍 | macOS 使用 `keyring`；iOS 使用 `keyring-core` 與 `apple-native-keyring-store` 的受保護儲存區；其他平台回傳「不支援」 | 各 Apple 平台使用系統鑰匙圈 |
 
@@ -594,6 +594,9 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 | **M7** 🟡 | 筆記本改為 App 內分類（5.3、5.4）：核心、同步規則、FFI、CLI、macOS 與 iOS 左欄 | **2026-12-12 核心完成**（全 workspace 169 個測試、clippy、fmt 通過）。核心測試涵蓋改名、搬移、刪除、合併、移轉（含重跑與兩台裝置各自移轉結果一致）及筆記本檔案衝突。兩個 App 已通過 CI 編譯，待實機驗收每台裝置的一次性移轉，並在兩台裝置同步時驗證一台改筆記本名稱、另一台同時搬筆記的結果 |
 | **M8** 🟡 | macOS 左欄捷徑（3.8）：`All Notes`、`Kanban`、`Todo`（5.7）、`Calendar` 與每日筆記。含 `todo` crate、索引 schema v4、FFI 第 9 節 | 已實作並交叉審查，尚未建置或測試。待執行核心測試、CI 編譯與 Mac 實機驗收 |
 | **英文介面** 🟡 | macOS、iOS、共用預覽、Rust 錯誤訊息與 CLI 輸出（2.2） | 已實作並交叉審查，尚未建置或測試。待驗收英文標籤、日期、預設名稱及新舊衝突副本辨識 |
+| Windows 1 | 筆記本、分頁、編輯、預覽、主題與垃圾桶 | 已實作，尚未建置 |
+| Windows 2 | WebDAV 同步 | 規劃中 |
+| Windows 3 | Kanban、Todo、Calendar | 規劃中 |
 
 ---
 
@@ -693,11 +696,12 @@ notepad/
 │   │       └── Shortcuts/   ← Todo、Calendar
 │   │           ├── TodoEntry.swift   ← 待辦項目，與 iOS 共用
 │   │           └── VaultDates.swift  ← 日期邏輯，與 iOS 共用
-│   └── ios/                 ← iPhone／iPad App，共用 macOS 的綁定、同步、預覽資源處理及上述兩個 Shortcuts 檔案
-│       ├── project.yml      ← XcodeGen 專案設定
-│       ├── Notepad/         ← AppModel、筆記樹、Todo 畫面、Editor/、Preview/、設定
-│       ├── NotepadWidget/   ← 待辦事項 Widget 與 App Intent
-│       └── Shared/          ← App 與 Widget 共用的待辦快照與操作佇列
+│   ├── ios/                 ← iPhone／iPad App，共用 macOS 的綁定、同步、預覽資源處理及上述兩個 Shortcuts 檔案
+│   │   ├── project.yml      ← XcodeGen 專案設定
+│   │   ├── Notepad/         ← AppModel、筆記樹、Todo 畫面、Editor/、Preview/、設定
+│   │   ├── NotepadWidget/   ← 待辦事項 Widget 與 App Intent
+│   │   └── Shared/          ← App 與 Widget 共用的待辦快照與操作佇列
+│   └── windows/             ← Tauri 後端、Leptos WASM 介面與 serde API
 ├── resources/               ← preview.html、style.css、mermaid.min.js（Mermaid 11.17.2）、README.md、themes/*.toml
 ├── docs/                    ← RFP.md、ARCHITECTURE.md、FFI.md、WORKPLAN.md
 ├── AGENTS.md                ← 給 Claude／Codex／agy 的共用規則（CLAUDE.md 引用它）
@@ -712,6 +716,7 @@ notepad/
 |---|---|---|
 | Rust core (test, clippy, fmt) | `ubuntu-latest` | 在 `core/` 執行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` |
 | macOS and iOS apps | `macos-15` | 以 `apps/macos/scripts/build-core.sh` 建置 Rust 核心、UniFFI Swift 綁定及 XCFramework，再用 XcodeGen 產生兩個 App 的 Xcode 專案。建置 macOS Release（`arm64`、ad-hoc 簽章），直接上傳 `Notepad-macOS.zip`，保留 14 天。iOS App（內嵌 `NotepadWidget`）與 `NotepadTests` 只為模擬器編譯，CI 不會執行 iOS 測試 |
+| Windows app and installer | `windows-latest` | 檢查 Windows workspace 的格式與所有原生目標，執行原生測試，並以 Clippy 檢查 WASM 介面。建置並上傳 NSIS 安裝程式，保留 14 天。 |
 
 - 2026-12-12 至 2026-12-13 的首批 CI 全數通過，完成兩個 App 首次編譯。M8、英文介面及 M9 尚未建置或測試。
 - 每次 CI 約 4–8 分鐘。公開儲存庫使用標準 GitHub 託管 runner（含 macOS）不計分鐘數。[GitHub Actions 計費](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
@@ -733,6 +738,10 @@ notepad/
 CI 只編譯模擬器版本，真機安裝須在 Mac 上用 Xcode 建置。在 `Notepad` 與 `NotepadWidget` 的 **Signing & Capabilities** 為兩個 target 選擇同一個 **Personal Team** 和同一個 App Group（預設為 `group.com.local.notepad.ios`）。若 Personal Team 無法配置 App Group，Widget 真機驗收需使用可配置該群組的團隊。Personal Team 簽署描述檔 7 天後到期，屆時從 Xcode 重新建置並安裝。操作步驟見 [iOS 建置說明](../apps/ios/README.md)。[Apple 帳號與 Personal Team 說明](https://developer.apple.com/help/account/basics/about-your-developer-account)
 
 App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99／年）。[Apple Developer Program](https://developer.apple.com/programs/)
+
+**Windows**
+
+建置與下載方式見 [Windows README](../apps/windows/README.md)。
 
 ---
 
@@ -761,3 +770,15 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-13 | 新增 iOS Todo 畫面與互動 Widget、App Group 快照和待處理佇列（10.4）；M9 |
 | 2026-12-13 | App 介面（含錯誤訊息、預設名稱與日期格式）改為全英文：App 顯示名稱 `Notepad`、左欄捷徑 `All Notes`／`Kanban`／`Todo`／`Calendar`、看板預設欄 `To Do`／`In Progress`／`Done`、預設待辦標題 `Todo`、未分類 `Unfiled`、衝突副本 `<title> (conflict YYYY-MM-DD)`（衝突辨識亦相容舊版 `(衝突 YYYY-MM-DD)`）。 |
 | 2026-12-13 | 記錄 M8、英文介面及 M9 已完成交叉審查，尚未建置或測試。補充 iOS App 與 Widget 的共同簽署及 App Group 設定。 |
+| 2026-12-14 | 實作 Windows 第一階段與手動 CI 打包流程，尚未建置。 |
+
+---
+
+## 13. Windows
+
+Windows App 第一階段已實作，尚未建置。程式碼位於 `apps/windows/`，採獨立 Cargo workspace，Rust 核心的 Linux CI 不需要 Tauri 系統函式庫。
+
+- `src-tauri/` 以 Rust library 方式直接呼叫 `notepad-ffi`，沿用 [FFI 契約](FFI.md)。Vault 固定開在 `%USERPROFILE%\Documents\Notepad`，檔案作業透過 Tauri 背景執行緒執行。
+- `ui/` 以 Trunk 建置 Leptos CSR（`wasm32-unknown-unknown`）。介面透過 Tauri invoke 與後端交換 `api/` 的 serde 資料，編輯範圍以 UTF-16 表示。分頁順序及模式儲存在 WebView2 的 localStorage。後端條件儲存比較最近讀取的磁碟內容，Vault 監看事件會重新整理清單並提示處理仍有本機編輯的衝突。
+- 預覽在 iframe 載入 Tauri 的 `notepad` 自訂 scheme（Windows 上為 `http://notepad.localhost`）。共用 HTML、CSS 與 Mermaid，保留內嵌腳本的 CSP 雜湊。本機圖片經過相對路徑檢查及解析符號連結後的 Vault 範圍檢查。
+- 第一階段支援筆記本、分頁、Markdown 編輯與預覽、主題、垃圾桶還原與清空。逐筆永久刪除需核心提供對應 API。第二階段加入 WebDAV 同步，第三階段加入 Kanban、Todo 與 Calendar。

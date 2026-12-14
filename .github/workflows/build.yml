@@ -62,3 +62,33 @@ jobs:
             xcodebuild -project Notepad.xcodeproj -target "$target" -sdk iphonesimulator \
               -configuration Debug ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
           done
+
+  windows:
+    name: Windows app and installer
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/windows
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/windows
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,tauri-cli@2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p notepad-windows-ui --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo tauri build
+      - uses: actions/upload-artifact@v7
+        with:
+          path: apps/windows/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          archive: false
+          retention-days: 14

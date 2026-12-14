@@ -1,6 +1,6 @@
 # Notepad
 
-Notepad 是一款跨 macOS 與 iOS／iPadOS 的 Markdown 筆記 App，採用 Rust 核心搭配原生 SwiftUI 介面。筆記以純 `.md` 檔案儲存，macOS 使用自選的 Vault 資料夾，iOS 使用 App 的 `Documents/Notes`。兩個平台都支援 WebDAV 三方自動合併同步。
+Notepad 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App，共用 Rust 核心，Apple 平台使用 SwiftUI，Windows 使用 Tauri 2 與 Leptos。筆記以純 `.md` 檔案儲存，macOS 使用自選的 Vault 資料夾，iOS 使用 App 的 `Documents/Notes`。macOS 與 iOS／iPadOS 支援 WebDAV 三方自動合併同步。Windows 第一階段使用 `%USERPROFILE%\Documents\Notepad`，同步留待第二階段。
 
 > [!WARNING]
 > **早期版本／Early version（0.1.0）**
@@ -31,7 +31,9 @@ Notepad 是一款跨 macOS 與 iOS／iPadOS 的 Markdown 筆記 App，採用 Rus
 - **macOS**：macOS 14.0 以上，僅支援 Apple Silicon（`arm64`）
 - **iOS／iPadOS**：iOS／iPadOS 17.0 以上（iPhone 與 iPad 共用同一個 App）
 
-### 建置需求
+- **Windows**：Windows 10／11，使用 WebView2。第一階段已實作，尚未建置。
+
+### 建置需求（Apple 平台）
 
 - Apple Silicon Mac
 - Xcode 15.3 以上（Swift 5 語言模式，需含對應的 iOS SDK／模擬器）
@@ -59,7 +61,11 @@ CI 僅編譯 iOS 模擬器目標，無法直接下載安裝至真機：
 2. 於 `Notepad` 和 `NotepadWidget` 的 **Signing & Capabilities** 選擇同一個 **Personal Team**，並確認兩個 target 使用同一個 App Group。Widget 真機驗收需要可配置該 App Group 的團隊。詳見 [iOS 簽署步驟](apps/ios/README.md#install-on-an-iphone-or-ipad)。
 3. 免費 Personal Team 簽章的 App 有效期限為 **7 天**，到期後需透過 Xcode 重新安裝。若需 TestFlight、App Store 發佈或 macOS 公證，須另行加入 Apple Developer Program（US$99／年）。
 
-## 從原始碼建置
+### Windows
+
+Windows 安裝程式下載與原始碼建置步驟見 [apps/windows/README.md](apps/windows/README.md)。
+
+## 從原始碼建置（Apple 平台）
 
 先在儲存庫根目錄編譯 Rust 核心、產生 UniFFI 0.33 Swift 綁定與共用 `NotepadFFI.xcframework`（含 macOS、iOS 真機與 iOS 模擬器三個 `arm64` slices）：
 
@@ -88,7 +94,8 @@ notepad/
 │   └── cli/         # 開發與測試用命令列工具（notepad）
 ├── apps/
 │   ├── macos/       # macOS App（含 Notepad/Shortcuts/）、XcodeGen 設定與共用建置腳本
-│   └── ios/         # iOS／iPadOS App、NotepadWidget/、Shared/（快照與佇列）
+│   ├── ios/         # iOS／iPadOS App、NotepadWidget/、Shared/（快照與佇列）
+│   └── windows/     # 獨立 Cargo workspace，Tauri App 與 Leptos WASM 介面
 ├── resources/       # preview.html、style.css、mermaid.min.js、配色主題 themes/*.toml、App 圖示
 └── docs/            # 設計與規格文件
 ```
@@ -113,10 +120,12 @@ CI 定義於 [.github/workflows/build.yml](.github/workflows/build.yml)，為避
 - 網頁操作：GitHub **Actions → Build → Run workflow**
 - 命令列觸發：`gh workflow run build.yml`
 
-工作流程包含兩個 job：
+工作流程包含三個 job：
 
 - **Rust core (`ubuntu-latest`)**：執行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings` 與 `cargo test --workspace`。
 - **macOS and iOS apps (`macos-15`)**：執行 `./apps/macos/scripts/build-core.sh`、編譯 macOS Release（`arm64`）並上傳 `Notepad-macOS.zip`（保留 14 天），同時建置 iOS App（內嵌 `NotepadWidget`）與 `NotepadTests` 模擬器目標（僅編譯檢查，不執行模擬器測試）。
+
+- **Windows app and installer (`windows-latest`)**：檢查 Windows workspace，建置 Tauri App 並上傳 NSIS 安裝程式（保留 14 天）。
 
 ## 文件索引
 
