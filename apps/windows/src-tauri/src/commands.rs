@@ -5,9 +5,9 @@ use tauri::State;
 use crate::convert::{core_error, Convert};
 use crate::{io_error, AppState};
 
-type Result<T> = std::result::Result<T, api::Error>;
+pub(crate) type Result<T> = std::result::Result<T, api::Error>;
 
-async fn background<T: Send + 'static>(
+pub(crate) async fn background<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     tauri::async_runtime::spawn_blocking(operation)
@@ -43,50 +43,66 @@ macro_rules! vault_command {
     };
 }
 
-vault_command!(list_vault(order: api::TreeOrder) -> api::VaultListing, |core|
-    core.list_vault(order.convert()).map(Convert::convert)
+vault_command!(
+    list_vault(order: api::TreeOrder) -> api::VaultListing,
+    |core| core.list_vault(order.convert()).map(Convert::convert)
 );
 vault_command!(list_conflicts() -> Vec<api::ConflictInfo>, |core|
     core.conflicts().map(|items| items.into_iter().map(Convert::convert).collect())
 );
-vault_command!(create_notebook(title: String) -> api::NotebookInfo, edit |core|
-    core.create_notebook(title).map(Convert::convert)
+vault_command!(
+    create_notebook(title: String) -> api::NotebookInfo,
+    edit | core | core.create_notebook(title).map(Convert::convert)
 );
-vault_command!(rename_notebook(id: String, title: String) -> api::NotebookInfo, edit |core|
-    core.rename_notebook(id, title).map(Convert::convert)
+vault_command!(
+    rename_notebook(id: String, title: String) -> api::NotebookInfo,
+    edit | core | core.rename_notebook(id, title).map(Convert::convert)
 );
-vault_command!(delete_notebook(id: String, notes: Vec<String>) -> (), edit |core|
-    core.delete_notebook(id, notes)
+vault_command!(
+    delete_notebook(id: String, notes: Vec<String>) -> (),
+    edit | core | core.delete_notebook(id, notes)
 );
-vault_command!(merge_notebook(from: String, into: String) -> api::NotebookInfo, edit |core|
-    core.merge_notebook(from, into).map(Convert::convert)
+vault_command!(
+    merge_notebook(from: String, into: String) -> api::NotebookInfo,
+    edit | core | core.merge_notebook(from, into).map(Convert::convert)
 );
-vault_command!(create_note(title: String, notebook: String) -> api::NoteSummary, edit |core|
-    core.create_note(title, notebook).map(Convert::convert)
+vault_command!(
+    create_note(title: String, notebook: String) -> api::NoteSummary,
+    edit | core | core.create_note(title, notebook).map(Convert::convert)
 );
-vault_command!(rename_note(id: String, title: String) -> api::NoteSummary, edit |core|
-    core.rename_note(id, title).map(Convert::convert)
+vault_command!(
+    rename_note(id: String, title: String) -> api::NoteSummary,
+    edit | core | core.rename_note(id, title).map(Convert::convert)
 );
-vault_command!(move_note(id: String, notebook: String) -> api::NoteSummary, edit |core|
-    core.move_note(id, notebook).map(Convert::convert)
+vault_command!(
+    move_note(id: String, notebook: String) -> api::NoteSummary,
+    edit | core | core.move_note(id, notebook).map(Convert::convert)
 );
-vault_command!(delete_note(id: String) -> (), edit |core| core.delete_note(id));
-vault_command!(read_note(id: String) -> api::NoteDocument, |core|
-    core.read_note(id).map(Convert::convert)
+vault_command!(
+    delete_note(id: String) -> (),
+    edit | core | core.delete_note(id)
 );
-vault_command!(save_note_if_unchanged(id: String, text: String, expected: String) -> api::NoteDocument, |core|
-    core.save_note_if_unchanged(id, text, expected).map(Convert::convert)
+vault_command!(read_note(id: String) -> api::NoteDocument, |core| core
+    .read_note(id)
+    .map(Convert::convert));
+vault_command!(
+    save_note_if_unchanged(id: String, text: String, expected: String) -> api::NoteDocument,
+    |core| core
+        .save_note_if_unchanged(id, text, expected)
+        .map(Convert::convert)
 );
 vault_command!(list_trash() -> Vec<api::TrashEntry>, |core|
     core.list_trash().map(|items| items.into_iter().map(Convert::convert).collect())
 );
-vault_command!(restore_note(id: String) -> api::NoteSummary, edit |core|
-    core.restore_note(id).map(Convert::convert)
+vault_command!(
+    restore_note(id: String) -> api::NoteSummary,
+    edit | core | core.restore_note(id).map(Convert::convert)
 );
 vault_command!(empty_trash() -> u32, edit |core| core.empty_trash());
 vault_command!(purge_trash() -> u32, edit |core| core.purge_trash());
-vault_command!(add_asset(note_id: String, bytes: Vec<u8>, ext: String) -> String, edit |core|
-    core.add_asset(note_id, bytes, ext)
+vault_command!(
+    add_asset(note_id: String, bytes: Vec<u8>, ext: String) -> String,
+    edit | core | core.add_asset(note_id, bytes, ext)
 );
 
 #[tauri::command(rename_all = "snake_case")]

@@ -13,7 +13,7 @@ use web_sys::{HtmlTextAreaElement, KeyboardEvent};
 
 use crate::bridge::{delay, invoke, io_error, replace_text};
 use crate::editor_keys::{byte_offset, key_edit};
-use crate::state::{App, DiskChange};
+use crate::state::{App, DiskChange, Mode};
 
 #[component]
 pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
@@ -26,7 +26,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
         })
     };
     let text = Memo::new(move |_| tab().map(|tab| tab.text).unwrap_or_default());
-    let preview = Memo::new(move |_| tab().is_some_and(|tab| tab.preview));
+    let preview = Memo::new(move |_| tab().is_some_and(|tab| tab.mode == Mode::Preview));
     let deleted = move || tab().is_some_and(|tab| matches!(tab.disk, Some(DiskChange::Deleted)));
     let textarea = NodeRef::<Textarea>::new();
     let overlay = NodeRef::<html::Pre>::new();
@@ -242,9 +242,10 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                     </label>
                 </div>
                 <button type="button" class="preview-toggle" aria-keyshortcuts="Control+P"
+                    disabled=move || app.busy.get()
                     aria-pressed=move || preview.get().to_string()
-                    on:click=move |_| note_id.with_value(|id| app.toggle_preview(id))>
-                    {move || if preview.get() { "Edit" } else { "Preview" }}
+                    on:click=move |_| { note_id.with_value(|id| app.toggle_preview(id)); }>
+                    {move || if preview.get() { "Edit" } else if tab().is_some_and(|tab| tab.summary.is_kanban) { "Board" } else { "Preview" }}
                 </button>
             </header>
             <Show when=move || tab().is_some_and(|tab| tab.disk.is_some())>
@@ -383,7 +384,8 @@ fn insert_image(app: App, id: String, textarea: NodeRef<Textarea>, event: &web_s
         let (_, ext) = name
             .rsplit_once('.')
             .ok_or_else(|| io_error("The image needs a file extension."))?;
-        let start = byte_offset(&value, start).ok_or_else(|| io_error("Invalid text selection."))?;
+        let start =
+            byte_offset(&value, start).ok_or_else(|| io_error("Invalid text selection."))?;
         let end = byte_offset(&value, end).ok_or_else(|| io_error("Invalid text selection."))?;
         let buffer = JsFuture::from(file.array_buffer())
             .await

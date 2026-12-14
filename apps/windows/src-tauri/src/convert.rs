@@ -144,3 +144,15 @@ impl Convert<api::ConflictInfo> for ffi::ConflictInfo {
         }
     }
 }
+
+record!(ffi => api, KanbanCard { text, done, links });
+record!(ffi => api, TodoItem { text, done, due });
+
+impl Convert<api::KanbanColumn> for ffi::KanbanColumn {
+    fn convert(self) -> api::KanbanColumn {
+        api::KanbanColumn {
+            title: self.title,
+            cards: self.cards.into_iter().map(Convert::convert).collect(),
+        }
+    }
+}

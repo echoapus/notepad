@@ -65,7 +65,11 @@ pub(crate) fn key_edit(
             }
             let delta = if shift {
                 let stripped = source.strip_prefix('\t').unwrap_or_else(|| {
-                    let count = source.bytes().take(4).take_while(|byte| *byte == b' ').count();
+                    let count = source
+                        .bytes()
+                        .take(4)
+                        .take_while(|byte| *byte == b' ')
+                        .count();
                     &source[count..]
                 });
                 replacement.push_str(stripped);
@@ -102,12 +106,7 @@ pub(crate) fn key_edit(
         let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
         return Some(insert(start, end, format!("\n{}", &line[..indent])));
     }
-    if start != end
-        || text[end_byte..]
-            .chars()
-            .next()
-            .is_some_and(|ch| ch != '\n')
-    {
+    if start != end || text[end_byte..].chars().next().is_some_and(|ch| ch != '\n') {
         return None;
     }
     let indent = line.len() - line.trim_start_matches([' ', '\t']).len();

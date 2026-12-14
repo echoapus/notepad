@@ -99,7 +99,11 @@ pub(crate) fn SyncBar(app: App) -> impl IntoView {
 }
 
 fn files(count: u32) -> &'static str {
-    if count == 1 { "file" } else { "files" }
+    if count == 1 {
+        "file"
+    } else {
+        "files"
+    }
 }
 
 fn modal(show: RwSignal<bool>) -> NodeRef<Dialog> {
@@ -154,7 +158,10 @@ pub(crate) fn SyncSettingsButton(app: App) -> impl IntoView {
         }
     };
     let read_password = move || {
-        password.get_untracked().map(|input| input.value()).unwrap_or_default()
+        password
+            .get_untracked()
+            .map(|input| input.value())
+            .unwrap_or_default()
     };
     let close = move || {
         clear_password();
@@ -167,7 +174,9 @@ pub(crate) fn SyncSettingsButton(app: App) -> impl IntoView {
                 url: url.get_untracked().trim().to_owned(),
                 username: username.get_untracked().trim().to_owned(),
             },
-            "local_dir" => SyncTarget::LocalDir { path: folder.get_untracked().trim().to_owned() },
+            "local_dir" => SyncTarget::LocalDir {
+                path: folder.get_untracked().trim().to_owned(),
+            },
             _ => SyncTarget::None,
         };
         let secret = read_password();

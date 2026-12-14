@@ -597,7 +597,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 | **英文介面** 🟡 | macOS、iOS、共用預覽、Rust 錯誤訊息與 CLI 輸出（2.2） | 已實作並交叉審查，尚未建置或測試。待驗收英文標籤、日期、預設名稱及新舊衝突副本辨識 |
 | Windows 1 | 筆記本、分頁、編輯、預覽、主題與垃圾桶 | 已實作，尚未建置 |
 | Windows 2 | WebDAV 與本機資料夾同步、刪除保護與衝突提示 | 已實作，尚未建置 |
-| Windows 3 | Kanban、Todo、Calendar | 規劃中 |
+| Windows 3 | Kanban、Todo、Calendar | 已實作，尚未建置 |
 
 ---
 
@@ -777,12 +777,15 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 
 ## 13. Windows
 
-Windows App 第一、二階段已實作，尚未建置。程式碼位於 `apps/windows/`，採獨立 Cargo workspace，Rust 核心的 Linux CI 不需要 Tauri 系統函式庫。
+Windows App 第一至三階段已實作，尚未建置。程式碼位於 `apps/windows/`，採獨立 Cargo workspace，Rust 核心的 Linux CI 不需要 Tauri 系統函式庫。
 
 - `src-tauri/` 以 Rust library 方式直接呼叫 `notepad-ffi`，沿用 [FFI 契約](FFI.md)。Vault 固定開在 `%USERPROFILE%\Documents\Notepad`，檔案作業透過 Tauri 背景執行緒執行。
 - `ui/` 以 Trunk 建置 Leptos CSR（`wasm32-unknown-unknown`）。介面透過 Tauri invoke 與後端交換 `api/` 的 serde 資料，編輯範圍以 UTF-16 表示。分頁順序及模式儲存在 WebView2 的 localStorage。後端條件儲存比較最近讀取的磁碟內容，Vault 監看事件會重新整理清單並提示處理仍有本機編輯的衝突。
 - 預覽在 iframe 載入 Tauri 的 `notepad` 自訂 scheme（Windows 上為 `http://notepad.localhost`）。共用 HTML、CSS 與 Mermaid，保留內嵌腳本的 CSP 雜湊。本機圖片經過相對路徑檢查及解析符號連結後的 Vault 範圍檢查。
-- 第一階段支援筆記本、分頁、Markdown 編輯與預覽、主題、垃圾桶還原與清空。逐筆永久刪除需核心提供對應 API。第三階段規劃加入 Kanban、Todo 與 Calendar。
+- 第一階段支援筆記本、分頁、Markdown 編輯與預覽、主題、垃圾桶還原與清空。逐筆永久刪除需核心提供對應 API。
 - 第二階段提供 WebDAV 與本機資料夾同步。設定儲存在與主題、分頁相同的 WebView2 localStorage，WebDAV 密碼由核心存入 Windows Credential Manager。設定可調整自動同步、週期與大量刪除門檻。
 - 啟動時先載入本機筆記，再嘗試同步。工具列或 Ctrl+Shift+S 可立即同步，自動同步由核心排程。手動同步和關閉前先存檔。關閉視窗時，分頁存檔成功後最多等待 10 秒讓同步完成，再次要求關閉可略過剩餘等待。自動同步期間暫停 autosave，完成後以 Vault 監看和條件式存檔流程重新比對開啟的分頁。
 - 狀態列顯示同步狀態、上次同步時間與衝突清單。大量刪除時暫停排程，顯示兩端缺少的檔案數，並將確認指紋原值傳回核心。衝突副本與原始筆記可由清單開啟。
+- 第三階段新增 All Notes 與 Kanban 左欄捷徑，切換為依最近修改時間排列的平面清單。Todo 與 Calendar 捷徑開啟可隨工作階段還原的分頁。Kanban 筆記預設以看板開啟，可切換到 Markdown 編輯。欄與卡片的變更由 FFI 純函式產生，再依畫面使用的筆記版本做條件儲存。
+- Todo 彙總 Vault 內所有待辦清單筆記，可設定到期日、編輯、勾選與復原刪除。新增項目寫入建立時間最早的待辦清單筆記，Vault 內沒有清單時才在 Unfiled 建立 Todo 筆記。自動建立須等同步閒置且已設定的同步目標完成首次同步。同步閒置時，使用者可直接按 Add 新增項目。Calendar 採本機時區的 Gregorian 行事曆，週一為首日，以英文顯示每日筆記、筆記活動和到期待辦。每日筆記由 FFI 開啟或在 Unfiled 建立。
+- 看板與待辦變更沿用既有的同步暫停及存檔流程，成功寫入後由核心套用五秒延遲同步排程。

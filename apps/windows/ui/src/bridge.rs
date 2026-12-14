@@ -13,6 +13,9 @@ export async function invoke(command, args) {
 export async function listenVault(callback) {
     await window.__TAURI__.event.listen('vault-changed', callback);
 }
+export async function listenNewBoard(callback) {
+    await window.__TAURI__.event.listen('new-kanban-board', () => callback());
+}
 export async function listenSync(callback) {
     await window.__TAURI__.event.listen('sync-event', event => callback(event.payload));
 }
@@ -49,7 +52,7 @@ export async function listenClose(callback) {
         }
     });
 }
-export function listenShortcuts(togglePreview, syncNow) {
+export function listenShortcuts(togglePreview, syncNow, undoTodo) {
     window.addEventListener('keydown', event => {
         if (event.isComposing || !event.ctrlKey || event.altKey || event.metaKey) return;
         const key = event.key.toLowerCase();
@@ -58,6 +61,9 @@ export function listenShortcuts(togglePreview, syncNow) {
         } else if (key === 's' && event.shiftKey) {
             event.preventDefault();
             if (!event.repeat) syncNow();
+        } else if (key === 'z' && !event.shiftKey && !event.repeat &&
+            !event.target?.closest?.('dialog, input[type=text], input[type=search], input[type=date], textarea, [contenteditable]') && undoTodo()) {
+            event.preventDefault();
         }
     });
     window.addEventListener('message', event => {
@@ -91,10 +97,16 @@ extern "C" {
     pub(crate) fn listen_vault(callback: &js_sys::Function) -> Promise;
     #[wasm_bindgen(js_name = listenClose)]
     pub(crate) fn listen_close(callback: &js_sys::Function) -> Promise;
+    #[wasm_bindgen(js_name = listenNewBoard)]
+    pub(crate) fn listen_new_board(callback: &js_sys::Function) -> Promise;
     #[wasm_bindgen(js_name = listenSync)]
     pub(crate) fn listen_sync(callback: &js_sys::Function) -> Promise;
     #[wasm_bindgen(js_name = listenShortcuts)]
-    pub(crate) fn listen_shortcuts(toggle_preview: &js_sys::Function, sync_now: &js_sys::Function);
+    pub(crate) fn listen_shortcuts(
+        toggle_preview: &js_sys::Function,
+        sync_now: &js_sys::Function,
+        undo_todo: &js_sys::Function,
+    );
     #[wasm_bindgen(js_name = delay)]
     fn js_delay(ms: u32) -> Promise;
     #[wasm_bindgen(js_name = replaceText)]

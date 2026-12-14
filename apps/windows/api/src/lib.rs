@@ -16,7 +16,7 @@ pub enum ErrorKind {
     Unsupported,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct NoteSummary {
     pub id: String,
     pub title: String,
@@ -197,8 +197,13 @@ pub struct EditorPalette {
 pub enum SyncTarget {
     #[default]
     None,
-    LocalDir { path: String },
-    WebDav { url: String, username: String },
+    LocalDir {
+        path: String,
+    },
+    WebDav {
+        url: String,
+        username: String,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -261,4 +266,89 @@ pub enum SyncEvent {
 pub struct ScheduledSync {
     pub generation: u32,
     pub event: SyncEvent,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct KanbanColumn {
+    pub title: String,
+    pub cards: Vec<KanbanCard>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct KanbanCard {
+    pub text: String,
+    pub done: bool,
+    pub links: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BoardEdit {
+    AddColumn {
+        title: String,
+    },
+    RenameColumn {
+        column: u32,
+        title: String,
+    },
+    DeleteColumn {
+        column: u32,
+    },
+    MoveColumn {
+        from: u32,
+        to: u32,
+    },
+    AddCard {
+        column: u32,
+        text: String,
+    },
+    EditCard {
+        column: u32,
+        index: u32,
+        text: String,
+    },
+    DeleteCard {
+        column: u32,
+        index: u32,
+    },
+    SetCardDone {
+        column: u32,
+        index: u32,
+        done: bool,
+    },
+    MoveCard {
+        from_column: u32,
+        from_index: u32,
+        to_column: u32,
+        to_index: u32,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TodoItem {
+    pub text: String,
+    pub done: bool,
+    pub due: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TodoSource {
+    pub document: NoteDocument,
+    pub items: Vec<TodoItem>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TodoEdit {
+    Text { text: String },
+    Done { done: bool },
+    Due { due: String },
+    Delete,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TodoUndo {
+    pub id: String,
+    pub before: String,
+    pub after: String,
 }

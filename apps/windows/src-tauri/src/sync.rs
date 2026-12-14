@@ -6,7 +6,7 @@ use notepad_windows_api as api;
 use tauri::{AppHandle, Emitter, State, Url};
 
 use crate::convert::Convert;
-use crate::AppState;
+use crate::{AppState, Vault};
 
 type Result<T> = std::result::Result<T, api::SyncFailure>;
 
@@ -38,9 +38,9 @@ fn failure(error: ffi::CoreError) -> api::SyncFailure {
             remote_missing,
             fingerprint: fingerprint.to_string(),
         }),
-        ffi::CoreError::Auth { .. } => message(
-            "WebDAV authentication failed. Check your username, password, and permissions.",
-        ),
+        ffi::CoreError::Auth { .. } => {
+            message("WebDAV authentication failed. Check your username, password, and permissions.")
+        }
         ffi::CoreError::Sync { message: detail } => {
             // shortcut: classify message text until the FFI reports a network error kind.
             let detail = detail.to_ascii_lowercase();
@@ -142,11 +142,11 @@ fn limit(value: api::DeletionLimit) -> ffi::DeletionLimit {
     }
 }
 
-fn core(state: &AppState) -> Result<Arc<ffi::NotepadCore>> {
+fn vault(state: &AppState) -> Result<Arc<Vault>> {
     state
         .vault
         .as_ref()
-        .map(|vault| vault.core.clone())
+        .cloned()
         .map_err(|error| api::SyncFailure::Message(error.message.clone()))
 }
 
@@ -154,7 +154,9 @@ fn core(state: &AppState) -> Result<Arc<ffi::NotepadCore>> {
 pub(crate) async fn sync_test(url: String, username: String, password: String) -> Result<()> {
     validate_webdav(&url, &username)?;
     if password.is_empty() {
-        return Err(message("Enter your WebDAV password to test the connection."));
+        return Err(message(
+            "Enter your WebDAV password to test the connection.",
+        ));
     }
     background(move || ffi::test_webdav(url, username, password).map_err(failure)).await
 }
@@ -196,9 +198,14 @@ pub(crate) async fn sync_now(
     policy: api::DeletionPolicy,
     safety: api::DeletionLimit,
 ) -> Result<api::SyncReport> {
-    let core = core(&state)?;
+    let vault = vault(&state)?;
     background(move || {
-        core.sync_now(target(settings)?, deletions(policy)?, limit(safety))
+        let target = target(settings)?;
+        let policy = deletions(policy)?;
+        let _guard = vault.feature_sync_guard();
+        vault
+            .core
+            .sync_now(target, policy, limit(safety))
             .map(Convert::convert)
             .map_err(failure)
     })
@@ -207,7 +214,7 @@ pub(crate) async fn sync_now(
 
 struct Listener {
     app: AppHandle,
-    core: Weak<ffi::NotepadCore>,
+    vault: Weak<Vault>,
     generation: u32,
 }
 
@@ -226,18 +233,25 @@ impl Listener {
 
 impl ffi::SyncListener for Listener {
     fn on_sync_started(&self) {
+        if let Some(vault) = self.vault.upgrade() {
+            vault.feature_sync_started();
+        }
         self.emit(api::SyncEvent::Started);
     }
 
     fn on_sync_finished(&self, report: ffi::SyncReport) {
+        if let Some(vault) = self.vault.upgrade() {
+            vault.feature_sync_finished();
+        }
         self.emit(api::SyncEvent::Finished(report.convert()));
     }
 
     fn on_sync_failed(&self, error: ffi::CoreError) {
-        if matches!(&error, ffi::CoreError::MassDeletion { .. }) {
-            // Dropping the scheduler from its own worker skips the join.
-            if let Some(core) = self.core.upgrade() {
-                core.stop_auto_sync();
+        if let Some(vault) = self.vault.upgrade() {
+            vault.feature_sync_finished();
+            if matches!(&error, ffi::CoreError::MassDeletion { .. }) {
+                // Dropping the scheduler from its own worker skips the join.
+                vault.core.stop_auto_sync();
             }
         }
         self.emit(api::SyncEvent::Failed(failure(error)));
@@ -253,28 +267,30 @@ pub(crate) async fn sync_start(
     safety: api::DeletionLimit,
     generation: u32,
 ) -> Result<()> {
-    let core = core(&state)?;
+    let vault = vault(&state)?;
     background(move || {
-        core.start_auto_sync(
-            target(settings)?,
-            interval,
-            limit(safety),
-            Box::new(Listener {
-                app,
-                core: Arc::downgrade(&core),
-                generation,
-            }),
-        )
-        .map_err(failure)
+        vault
+            .core
+            .start_auto_sync(
+                target(settings)?,
+                interval,
+                limit(safety),
+                Box::new(Listener {
+                    app,
+                    vault: Arc::downgrade(&vault),
+                    generation,
+                }),
+            )
+            .map_err(failure)
     })
     .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub(crate) async fn sync_stop(state: State<'_, AppState>) -> Result<()> {
-    let core = core(&state)?;
+    let vault = vault(&state)?;
     background(move || {
-        core.stop_auto_sync();
+        vault.core.stop_auto_sync();
         Ok(())
     })
     .await

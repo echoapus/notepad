@@ -2,14 +2,16 @@
 
 mod commands;
 mod convert;
+mod features;
 mod preview;
 mod sync;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use notepad_ffi::{NotepadCore, VaultListener};
 use notepad_windows_api::{Error, ErrorKind};
+use tauri::menu::{MenuBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 
 use crate::convert::core_error;
@@ -19,6 +21,36 @@ struct Vault {
     core: Arc<NotepadCore>,
     root: PathBuf,
     watch_warning: Option<String>,
+    feature_sync: Mutex<u32>,
+}
+
+impl Vault {
+    fn feature_sync_guard(&self) -> FeatureSyncGuard<'_> {
+        self.feature_sync_started();
+        FeatureSyncGuard(self)
+    }
+
+    fn feature_sync_started(&self) {
+        *self
+            .feature_sync
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) += 1;
+    }
+
+    fn feature_sync_finished(&self) {
+        *self
+            .feature_sync
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) -= 1;
+    }
+}
+
+struct FeatureSyncGuard<'a>(&'a Vault);
+
+impl Drop for FeatureSyncGuard<'_> {
+    fn drop(&mut self) {
+        self.0.feature_sync_finished();
+    }
 }
 
 struct AppState {
@@ -63,11 +95,23 @@ fn open_vault(app: AppHandle) -> Result<Arc<Vault>, Error> {
         core,
         root,
         watch_warning,
+        feature_sync: Mutex::default(),
     }))
 }
 
 fn main() {
     let app = tauri::Builder::default()
+        .menu(|app| {
+            let file = SubmenuBuilder::new(app, "File")
+                .text("new-kanban-board", "New Kanban Board")
+                .build()?;
+            MenuBuilder::new(app).item(&file).build()
+        })
+        .on_menu_event(|app, event| {
+            if event.id() == "new-kanban-board" {
+                let _ = app.emit_to("main", "new-kanban-board", ());
+            }
+        })
         .setup(|app| {
             app.manage(AppState {
                 vault: open_vault(app.handle().clone()),
@@ -110,6 +154,16 @@ fn main() {
             commands::editor_colors,
             commands::word_stats,
             commands::list_conflicts,
+            features::create_board,
+            features::board_columns,
+            features::change_board,
+            features::resolve_board_link,
+            features::load_todos,
+            features::prepare_todo,
+            features::add_todo,
+            features::change_todo,
+            features::undo_todo,
+            features::daily_note,
             sync::sync_test,
             sync::sync_save_credentials,
             sync::sync_remove_credentials,

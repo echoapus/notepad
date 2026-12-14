@@ -4,15 +4,18 @@ use serde_json::json;
 use wasm_bindgen::JsCast;
 
 use crate::bridge::invoke;
-use crate::state::App;
+use crate::kanban::new_board;
+use crate::state::{App, CALENDAR_TAB, TODO_TAB};
 
-fn ask(message: &str, default: &str) -> Option<String> {
-    let input = window().prompt_with_message_and_default(message, default).ok()??;
+pub(crate) fn ask(message: &str, default: &str) -> Option<String> {
+    let input = window()
+        .prompt_with_message_and_default(message, default)
+        .ok()??;
     let value = input.trim();
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-fn confirm(message: &str) -> bool {
+pub(crate) fn confirm(message: &str) -> bool {
     window().confirm_with_message(message).unwrap_or(false)
 }
 
@@ -35,6 +38,12 @@ fn move_note(app: App, id: String, notebook: String) {
     );
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FlatList {
+    AllNotes,
+    Kanban,
+}
+
 #[component]
 pub(crate) fn Sidebar(app: App) -> impl IntoView {
     let filter = RwSignal::new(String::new());
@@ -46,14 +55,32 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                 .collect::<Vec<_>>()
         })
     });
-    let selected_notebook = move || {
-        app.active
-            .get_untracked()
-            .as_deref()
-            .and_then(|id| app.tab(id))
-            .map(|tab| tab.summary.notebook)
-            .unwrap_or_default()
-    };
+    let flat = RwSignal::new(None::<FlatList>);
+    let flat_ids = Memo::new(move |_| {
+        let mode = flat.get();
+        let query = filter.get();
+        app.listing.with(|listing| {
+            let mut notes = listing
+                .notes
+                .iter()
+                .filter(|note| {
+                    (mode != Some(FlatList::Kanban) || note.is_kanban)
+                        && note.title.to_lowercase().contains(&query)
+                })
+                .collect::<Vec<_>>();
+            notes.sort_by(|left, right| {
+                right
+                    .modified_unix
+                    .cmp(&left.modified_unix)
+                    .then_with(|| left.title.cmp(&right.title))
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+            notes
+                .into_iter()
+                .map(|note| note.id.clone())
+                .collect::<Vec<_>>()
+        })
+    });
 
     view! {
         <aside class="sidebar" aria-label="Notebooks"
@@ -62,16 +89,39 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                     context.set(None);
                 }
             }>
+            <nav class="sidebar-shortcuts" aria-label="Shortcuts">
+                {[(FlatList::AllNotes, "All Notes"), (FlatList::Kanban, "Kanban")].into_iter()
+                    .map(|(mode, title)| view! {
+                        <button type="button" aria-pressed=move || (flat.get() == Some(mode)).to_string()
+                            on:click=move |_| {
+                                context.set(None);
+                                flat.update(|value| *value = (*value != Some(mode)).then_some(mode));
+                                app.show_trash.set(false);
+                            }>{title}</button>
+                    }).collect_view()}
+                {[(TODO_TAB, "Todo"), (CALENDAR_TAB, "Calendar")].into_iter()
+                    .map(|(id, title)| view! {
+                        <button type="button"
+                            aria-pressed=move || (!app.show_trash.get() && app.active.with(|active| active.as_deref() == Some(id))).to_string()
+                            disabled=move || !app.ready.get() || app.busy.get()
+                            on:click=move |_| {
+                                context.set(None);
+                                app.open_shortcut(id);
+                            }>{title}</button>
+                    }).collect_view()}
+            </nav>
             <header class="sidebar-header">
                 <button type="button" disabled=move || app.busy.get() || !app.ready.get()
-                    on:click=move |_| new_note(app, selected_notebook())>"New Note"</button>
+                    on:click=move |_| new_note(app, app.selected_notebook())>"New Note"</button>
                 <button type="button" disabled=move || app.busy.get() || !app.ready.get()
                     on:click=move |_| if let Some(title) = ask("New notebook name", "") {
                         app.mutate::<NotebookInfo>("create_notebook", json!({ "title": title }), vec![]);
                     }>"New Notebook"</button>
+                <button class="sidebar-new-board" type="button" disabled=move || app.busy.get() || !app.ready.get()
+                    on:click=move |_| new_board(app, app.selected_notebook())>"New Kanban Board"</button>
                 <input type="search" aria-label="Filter notes" placeholder="Filter notes"
                     on:input=move |event| filter.set(event_target_value(&event).to_lowercase())/>
-                <select aria-label="Sort notes" prop:value=move || match app.order.get() {
+                <select aria-label="Sort notes" disabled=move || flat.with(Option::is_some) prop:value=move || match app.order.get() {
                     TreeOrder::Title => "title", TreeOrder::Created => "created", TreeOrder::Modified => "modified"
                 }
                     on:change=move |event| app.set_order(match event_target_value(&event).as_str() {
@@ -83,13 +133,30 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                 </select>
             </header>
             <nav class="notebook-list" aria-label="Vault notes">
-                <For each=move || notebook_ids.get() key=String::clone
-                    children=move |id| view! { <Notebook app=app id=id filter=filter context=context/> }/>
+                <div hidden=move || flat.with(Option::is_some)>
+                    <For each=move || notebook_ids.get() key=String::clone
+                        children=move |id| view! { <Notebook app=app id=id filter=filter context=context/> }/>
+                </div>
+                <Show when=move || flat.with(Option::is_some)>
+                    <div class="flat-notes">
+                        <For each=move || flat_ids.get() key=String::clone
+                            children=move |id| view! { <NoteRow app=app id=id context=context/> }/>
+                        <Show when=move || flat_ids.with(Vec::is_empty)>
+                            <p class="empty">{move || if flat.get() == Some(FlatList::Kanban) {
+                                "No kanban boards."
+                            } else {
+                                "No notes."
+                            }}</p>
+                        </Show>
+                    </div>
+                </Show>
             </nav>
             <button class="trash-button" type="button"
                 class:selected=move || app.show_trash.get()
                 on:click=move |_| {
                     context.set(None);
+                    flat.set(None);
+                    app.todo_undo.update(Vec::clear);
                     app.show_trash.set(true);
                     app.refresh();
                 }>"Trash"</button>
@@ -108,6 +175,7 @@ fn Notebook(
     let notes_id = id.clone();
     let drop_id = id.clone();
     let new_id = id.clone();
+    let board_id = id.clone();
     let rename_id = id.clone();
     let delete_id = id.clone();
     let merge_id = id.clone();
@@ -183,6 +251,11 @@ fn Notebook(
                             context.set(None);
                             new_note(app, id.clone());
                         }}>"New Note Here"</button>
+                    <button type="button" disabled=move || app.busy.get()
+                        on:click=move |_| {
+                            context.set(None);
+                            new_board(app, board_id.clone());
+                        }>"New Kanban Board"</button>
                     <div class="context-actions" hidden=unfiled>
                         <button disabled=move || app.busy.get()
                             on:click={let id = rename_id.clone(); move |_| {

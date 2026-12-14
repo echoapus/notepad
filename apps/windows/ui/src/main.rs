@@ -1,18 +1,24 @@
 mod bridge;
+mod calendar;
 mod editor;
 mod editor_keys;
+mod kanban;
 mod sidebar;
 mod state;
 mod sync;
 mod sync_view;
+mod todo;
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::calendar::Calendar;
 use crate::editor::Editor;
+use crate::kanban::{new_board, Board, NewBoardDialog};
 use crate::sidebar::{Sidebar, Trash};
-use crate::state::{App, Appearance};
+use crate::state::{App, Appearance, Mode, CALENDAR_TAB, TODO_TAB};
 use crate::sync_view::{SyncBar, SyncSettingsButton};
+use crate::todo::Todo;
 
 fn main() {
     leptos::mount::mount_to_body(|| view! { <Notepad/> });
@@ -88,13 +94,39 @@ fn Notepad() -> impl IntoView {
                 </Show>
                 <Show when=move || app.show_trash.get()><Trash app=app/></Show>
                 <For each=move || active.get().into_iter() key=String::clone
-                    children=move |id| view! { <Editor app=app id=id/> }/>
+                    children=move |id| view! { <ActivePanel app=app id=id/> }/>
                 <Show when=move || !app.show_trash.get() && active.get().is_none()>
                     <p class="empty">{move || if app.ready.get() { "Open or create a note." } else { "Opening vault…" }}</p>
                 </Show>
                 <SyncBar app=app/>
+                <NewBoardDialog app=app/>
             </main>
         </div>
+    }
+}
+
+#[component]
+fn ActivePanel(app: App, id: String) -> impl IntoView {
+    match id.as_str() {
+        TODO_TAB => view! { <Todo app=app/> }.into_any(),
+        CALENDAR_TAB => view! { <Calendar app=app/> }.into_any(),
+        _ => {
+            let id = StoredValue::new(id);
+            let board = Memo::new(move |_| {
+                app.tabs.with(|tabs| {
+                    tabs.iter().any(|tab| {
+                        id.with_value(|id| &tab.summary.id == id) && tab.mode == Mode::Board
+                    })
+                })
+            });
+            view! {
+                <Show when=move || board.get()
+                    fallback=move || view! { <Editor app=app id=id.get_value()/> }>
+                    <Board app=app id=id.get_value()/>
+                </Show>
+            }
+            .into_any()
+        }
     }
 }
 
@@ -108,9 +140,13 @@ fn Tabs(app: App) -> impl IntoView {
         })
     });
     view! {
-        <div class="tabs" role="tablist" aria-label="Open notes">
-            <For each=move || ids.get() key=String::clone
-                children=move |id| view! { <TabButton app=app id=id/> }/>
+        <div class="tab-bar">
+            <div class="tabs" role="tablist" aria-label="Open tabs">
+                <For each=move || ids.get() key=String::clone
+                    children=move |id| view! { <TabButton app=app id=id/> }/>
+            </div>
+            <button type="button" disabled=move || !app.ready.get() || app.busy.get()
+                on:click=move |_| new_board(app, app.selected_notebook())>"New Kanban Board"</button>
         </div>
     }
 }

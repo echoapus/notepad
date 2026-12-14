@@ -226,3 +226,72 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .sync-conflicts li { margin: 8px 0; }
 .sync-conflicts button { display: block; margin-top: 4px; text-align: left; overflow-wrap: anywhere; }
 .preferences { flex-wrap: wrap; }
+
+.sidebar-shortcuts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 10px;
+    border-bottom: 1px solid var(--line);
+}
+.sidebar-shortcuts button { text-align: left; }
+.sidebar-new-board { grid-column: 1 / -1; }
+.flat-notes .note-row { margin-left: 0; }
+.flat-notes .empty { padding: 6px; }
+
+.tab-bar { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.tab-bar > button { flex: 0 0 auto; white-space: nowrap; }
+.feature-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.shortcut-panel { overflow: auto; padding: 16px; gap: 12px; }
+.shortcut-panel input:not([type="checkbox"]), .sync-dialog form input, .sync-dialog form textarea {
+    min-width: 0;
+    padding: 5px 9px;
+    color: inherit;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    font: inherit;
+}
+.sync-dialog form label { display: grid; gap: 4px; margin-bottom: 10px; }
+
+.kanban { display: flex; align-items: flex-start; gap: 12px; flex: 1; overflow: auto; padding: 14px; }
+.kanban .add-column { flex: 0 0 auto; }
+.board-column { flex: 0 0 270px; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.board-column h2 { margin: 0 0 8px; font-size: 16px; overflow-wrap: anywhere; }
+.board-column header, .board-card { cursor: grab; }
+.board-cards, .todo-list, .calendar-notes { list-style: none; padding: 0; margin: 0; }
+.board-cards { display: grid; }
+.board-card { padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); }
+.board-card label { align-items: start; flex-wrap: nowrap; margin-bottom: 6px; }
+.board-card label span { min-width: 0; overflow-wrap: anywhere; }
+.board-card-gap { height: 12px; border: 1px solid transparent; border-radius: 4px; }
+.board-card-gap.dragging { border: 1px dashed var(--line); }
+.board-card-gap.dragging.drop-target { border-color: var(--accent); background: var(--accent); }
+.note-link { text-align: left; overflow-wrap: anywhere; color: var(--accent); }
+.board-card.completed label span, .todo-row.completed .todo-text, .todo-row.completed label span { text-decoration: line-through; }
+
+.new-todo, .todo-text, .todo-editor { flex: 1 1 170px; min-width: 0; }
+.todo-text { text-align: left; overflow-wrap: anywhere; border-color: transparent; }
+.todo-editor input { flex: 1; }
+.todo-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.todo-row small, .calendar-notes small { color: var(--muted); }
+.todo-row .overdue { color: #a73022; background: var(--notice); }
+.dark .todo-row .overdue { color: #ffb2a7; }
+
+.calendar { width: min(100%, 720px); margin-inline: auto; }
+.calendar h2 { font-size: 17px; margin: 0; }
+.calendar h3 { font-size: 14px; margin: 10px 0 0; }
+.calendar-today { margin-left: auto; }
+.calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; gap: 5px; margin: 12px 0; }
+.calendar-grid abbr { text-decoration: none; color: var(--muted); }
+.calendar-grid button { min-height: 40px; }
+.calendar-grid .today { border-color: var(--accent); }
+.calendar-dots { display: flex; justify-content: center; align-items: center; gap: 3px; min-height: 7px; }
+.calendar-dots i { border-radius: 50%; width: 5px; height: 5px; background: var(--accent); }
+.calendar-dots .activity-dot { background: var(--muted); }
+.calendar-dots .due-dot { background: #b7611b; }
+.dark .calendar-dots .due-dot { background: #ffad65; }
+.calendar-details { display: grid; justify-items: start; gap: 6px; padding-top: 12px; border-top: 1px solid var(--line); }
+.calendar-details ul { width: 100%; }
+.calendar-notes li { margin: 4px 0; }
+.calendar-notes small { margin-right: 6px; }

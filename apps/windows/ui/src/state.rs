@@ -4,7 +4,7 @@ use js_sys::{Date, Promise};
 use leptos::prelude::*;
 use notepad_windows_api::{
     DeletionPolicy, EditorPalette, Error, ErrorKind, NoteDocument, NoteSummary, ThemeInfo,
-    TrashEntry, TreeOrder, VaultListing,
+    TodoUndo, TrashEntry, TreeOrder, VaultListing,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -12,13 +12,52 @@ use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 use wasm_bindgen_futures::{future_to_promise, spawn_local, JsFuture};
 
 use crate::bridge::{
-    decode, delay, invoke, listen_close, listen_shortcuts, listen_sync, listen_vault, load, store,
+    decode, delay, invoke, listen_close, listen_new_board, listen_shortcuts, listen_sync,
+    listen_vault, load, store,
 };
 use crate::sync::Sync;
 
 const SESSION_KEY: &str = "notepad.tabs";
 const THEME_KEY: &str = "notepad.theme";
 const SORT_KEY: &str = "notepad.sort";
+
+pub(crate) const TODO_TAB: &str = "shortcut:todo";
+pub(crate) const CALENDAR_TAB: &str = "shortcut:calendar";
+
+fn shortcut_title(id: &str) -> Option<&'static str> {
+    match id {
+        TODO_TAB => Some("Todo"),
+        CALENDAR_TAB => Some("Calendar"),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Mode {
+    Edit,
+    Preview,
+    Board,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(untagged)]
+enum SavedMode {
+    Current(Mode),
+    LegacyPreview(bool),
+}
+
+impl SavedMode {
+    fn resolve(self, is_kanban: bool) -> Mode {
+        match self {
+            Self::Current(Mode::Board) if !is_kanban => Mode::Edit,
+            Self::Current(mode) => mode,
+            Self::LegacyPreview(_) if is_kanban => Mode::Board,
+            Self::LegacyPreview(true) => Mode::Preview,
+            Self::LegacyPreview(false) => Mode::Edit,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) enum DiskChange {
@@ -33,20 +72,20 @@ pub(crate) struct Tab {
     pub base: String,
     pub disk: Option<DiskChange>,
     pub saved: Option<f64>,
-    pub preview: bool,
+    pub mode: Mode,
     pub saving: bool,
     pub edit: u64,
 }
 
 impl Tab {
-    fn new(document: NoteDocument, preview: bool) -> Self {
+    fn new(document: NoteDocument, mode: Mode) -> Self {
         Self {
             summary: document.summary,
             text: document.text.clone(),
             base: document.text,
             disk: None,
             saved: None,
-            preview,
+            mode,
             saving: false,
             edit: 0,
         }
@@ -68,12 +107,27 @@ impl Tab {
         } else {
             self.disk = Some(DiskChange::Modified(document.text));
         }
+        if self.mode == Mode::Board && !self.summary.is_kanban {
+            self.mode = Mode::Edit;
+        }
+    }
+
+    fn shortcut(id: &str, title: &str) -> Self {
+        let document = NoteDocument {
+            summary: NoteSummary {
+                id: id.into(),
+                title: title.into(),
+                ..NoteSummary::default()
+            },
+            text: String::new(),
+        };
+        Self::new(document, Mode::Edit)
     }
 }
 
 #[derive(Default, Deserialize, Serialize)]
 struct Session {
-    tabs: Vec<(String, bool)>,
+    tabs: Vec<(String, SavedMode)>,
     active: Option<String>,
 }
 
@@ -114,8 +168,12 @@ impl Default for ThemePrefs {
 #[derive(Clone, Copy)]
 pub(crate) struct App {
     pub listing: RwSignal<VaultListing>,
+    pub listing_revision: RwSignal<u64>,
     pub trash: RwSignal<Vec<TrashEntry>>,
     pub show_trash: RwSignal<bool>,
+    pub new_board_notebook: RwSignal<Option<String>>,
+    pub todo_undo: RwSignal<Vec<TodoUndo>>,
+    pub calendar_date: RwSignal<f64>,
     pub tabs: RwSignal<Vec<Tab>>,
     pub active: RwSignal<Option<String>>,
     pub order: RwSignal<TreeOrder>,
@@ -145,8 +203,12 @@ impl App {
         let closing = RwSignal::new(false);
         Self {
             listing: RwSignal::new(VaultListing::default()),
+            listing_revision: RwSignal::new(0),
             trash: RwSignal::new(Vec::new()),
             show_trash: RwSignal::new(false),
+            new_board_notebook: RwSignal::new(None),
+            todo_undo: RwSignal::new(Vec::new()),
+            calendar_date: RwSignal::new(Date::now()),
             tabs: RwSignal::new(Vec::new()),
             active: RwSignal::new(None),
             order: RwSignal::new(load(SORT_KEY).unwrap_or(TreeOrder::Title)),
@@ -175,19 +237,21 @@ impl App {
         let toggle_preview = Closure::<dyn FnMut() -> bool>::new(move || {
             if !self.busy.get_untracked() && !self.show_trash.get_untracked() {
                 if let Some(id) = self.active.get_untracked() {
-                    self.toggle_preview(&id);
-                    return true;
+                    return self.toggle_preview(&id);
                 }
             }
             false
         });
         let sync_now = Closure::<dyn FnMut()>::new(move || self.sync.request(self));
+        let undo_todo = Closure::<dyn FnMut() -> bool>::new(move || crate::todo::undo(self));
         listen_shortcuts(
             toggle_preview.as_ref().unchecked_ref(),
             sync_now.as_ref().unchecked_ref(),
+            undo_todo.as_ref().unchecked_ref(),
         );
         toggle_preview.forget();
         sync_now.forget();
+        undo_todo.forget();
 
         if let Ok(Some(media)) = window().match_media("(prefers-color-scheme: dark)") {
             self.system_dark.set(media.matches());
@@ -216,14 +280,26 @@ impl App {
             });
         });
         spawn_local(async move {
+            let create_board = Closure::<dyn FnMut()>::new(move || {
+                crate::kanban::new_board(self, self.selected_notebook());
+            });
+            if JsFuture::from(listen_new_board(create_board.as_ref().unchecked_ref()))
+                .await
+                .is_ok()
+            {
+                create_board.forget();
+            } else {
+                self.warning.set(Some(
+                    "Could not register the New Kanban Board menu action.".into(),
+                ));
+            }
             let changed = Closure::<dyn FnMut(JsValue)>::new(move |_| self.refresh());
-            let closing = Closure::<dyn FnMut(js_sys::Function) -> Promise>::new(
-                move |on_flushed| {
+            let closing =
+                Closure::<dyn FnMut(js_sys::Function) -> Promise>::new(move |on_flushed| {
                     future_to_promise(async move {
                         Ok(JsValue::from_bool(self.prepare_exit(on_flushed).await))
                     })
-                },
-            );
+                });
             if JsFuture::from(listen_vault(changed.as_ref().unchecked_ref()))
                 .await
                 .is_ok()
@@ -255,7 +331,8 @@ impl App {
                 sync_event.forget();
                 self.sync.can_listen.set(true);
             } else {
-                self.warning.set(Some("Could not receive automatic sync events.".into()));
+                self.warning
+                    .set(Some("Could not receive automatic sync events.".into()));
             }
             match invoke::<Option<String>>("vault_warning", json!({})).await {
                 Ok(Some(message)) => self.warning.set(Some(message)),
@@ -332,6 +409,9 @@ impl App {
     }
 
     pub fn select(self, id: String) {
+        if id != TODO_TAB {
+            self.todo_undo.update(Vec::clear);
+        }
         self.show_trash.set(false);
         self.active.set(Some(id));
         self.persist();
@@ -343,12 +423,37 @@ impl App {
 
     pub async fn open_note(self, id: String) -> Result<(), Error> {
         if self.tab(&id).is_none() {
-            let document = invoke("read_note", json!({ "id": id })).await?;
-            self.tabs
-                .update(|tabs| tabs.push(Tab::new(document, false)));
+            let document: NoteDocument = invoke("read_note", json!({ "id": id })).await?;
+            let mode = if document.summary.is_kanban {
+                Mode::Board
+            } else {
+                Mode::Edit
+            };
+            self.tabs.update(|tabs| tabs.push(Tab::new(document, mode)));
         }
         self.select(id);
         Ok(())
+    }
+
+    pub fn selected_notebook(self) -> String {
+        self.active
+            .get_untracked()
+            .as_deref()
+            .and_then(|id| self.tab(id))
+            .map(|tab| tab.summary.notebook)
+            .unwrap_or_default()
+    }
+
+    pub fn open_shortcut(self, id: &'static str) {
+        if !self.ready.get_untracked() || self.busy.get_untracked() {
+            return;
+        }
+        if let Some(title) = shortcut_title(id) {
+            if self.tab(id).is_none() {
+                self.tabs.update(|tabs| tabs.push(Tab::shortcut(id, title)));
+            }
+            self.select(id.into());
+        }
     }
 
     pub fn run<Fut>(self, operation: impl FnOnce() -> Fut + 'static)
@@ -483,20 +588,24 @@ impl App {
         }
     }
 
-    async fn flush(self, ids: Vec<String>) -> bool {
+    pub async fn flush(self, ids: Vec<String>) -> bool {
         for _ in 0..3 {
             for id in &ids {
                 if !self.save(id, None).await {
                     self.select(id.clone());
                     if self.error.get_untracked().is_none() {
-                        self.error
-                            .set(Some("Resolve the note’s disk change before continuing.".into()));
+                        self.error.set(Some(
+                            "Resolve the note’s disk change before continuing.".into(),
+                        ));
                     }
                     return false;
                 }
             }
             // An IME commit can dirty an earlier tab while another tab is saving.
-            if ids.iter().all(|id| self.tab(id).is_none_or(|tab| !tab.dirty())) {
+            if ids
+                .iter()
+                .all(|id| self.tab(id).is_none_or(|tab| !tab.dirty()))
+            {
                 return true;
             }
         }
@@ -506,8 +615,9 @@ impl App {
         {
             self.select(id);
             if self.error.get_untracked().is_none() {
-                self.error
-                    .set(Some("The note still has unsaved changes. Try again.".into()));
+                self.error.set(Some(
+                    "The note still has unsaved changes. Try again.".into(),
+                ));
             }
         }
         false
@@ -580,9 +690,36 @@ impl App {
         self.persist();
     }
 
-    pub fn toggle_preview(self, id: &str) {
-        self.update_tab(id, |tab| tab.preview = !tab.preview);
-        self.persist();
+    pub fn toggle_preview(self, id: &str) -> bool {
+        if shortcut_title(id).is_some() || self.busy.get_untracked() {
+            return false;
+        }
+        let Some(tab) = self.tab(id) else {
+            return false;
+        };
+        let mode = match tab.mode {
+            Mode::Board | Mode::Preview => Mode::Edit,
+            Mode::Edit if tab.summary.is_kanban => Mode::Board,
+            Mode::Edit => Mode::Preview,
+        };
+        if mode == Mode::Board {
+            let id = id.to_owned();
+            self.run(move || async move {
+                if self.flush(vec![id.clone()]).await {
+                    self.update_tab(&id, |tab| {
+                        if tab.summary.is_kanban {
+                            tab.mode = Mode::Board;
+                        }
+                    });
+                    self.persist();
+                }
+                Ok(())
+            });
+        } else {
+            self.update_tab(id, |tab| tab.mode = mode);
+            self.persist();
+        }
+        true
     }
 
     pub fn keep_mine(self, id: String) {
@@ -614,7 +751,7 @@ impl App {
                     .await?;
                     self.remove_tab(&id);
                     self.tabs
-                        .update(|tabs| tabs.push(Tab::new(document, tab.preview)));
+                        .update(|tabs| tabs.push(Tab::new(document, tab.mode)));
                     self.select(new_id);
                 }
                 None => {}
@@ -666,6 +803,7 @@ impl App {
             Ok(listing) => {
                 if self.order.get_untracked() == order {
                     self.listing.set(listing);
+                    self.listing_revision.update(|revision| *revision += 1);
                 }
                 Ok(())
             }
@@ -682,7 +820,7 @@ impl App {
             }
         }
         for snapshot in self.tabs.get_untracked() {
-            if snapshot.saving {
+            if snapshot.saving || shortcut_title(&snapshot.summary.id).is_some() {
                 continue;
             }
             let id = &snapshot.summary.id;
@@ -709,6 +847,11 @@ impl App {
     }
 
     fn remove_tab(self, id: &str) {
+        if id == TODO_TAB {
+            self.todo_undo.update(Vec::clear);
+        } else if id == CALENDAR_TAB {
+            self.calendar_date.set(Date::now());
+        }
         let mut next = None;
         self.tabs.update(|tabs| {
             if let Some(index) = tabs.iter().position(|tab| tab.summary.id == id) {
@@ -732,7 +875,7 @@ impl App {
         let session = Session {
             tabs: self.tabs.with_untracked(|tabs| {
                 tabs.iter()
-                    .map(|tab| (tab.summary.id.clone(), tab.preview))
+                    .map(|tab| (tab.summary.id.clone(), SavedMode::Current(tab.mode)))
                     .collect()
             }),
             active: self.active.get_untracked(),
@@ -745,9 +888,16 @@ impl App {
     async fn restore_session(self) {
         let session: Session = load(SESSION_KEY).unwrap_or_default();
         let mut tabs = Vec::new();
-        for (id, preview) in session.tabs {
+        for (id, saved_mode) in session.tabs {
+            if let Some(title) = shortcut_title(&id) {
+                tabs.push(Tab::shortcut(&id, title));
+                continue;
+            }
             match invoke::<NoteDocument>("read_note", json!({ "id": id })).await {
-                Ok(document) => tabs.push(Tab::new(document, preview)),
+                Ok(document) => {
+                    let mode = saved_mode.resolve(document.summary.is_kanban);
+                    tabs.push(Tab::new(document, mode));
+                }
                 Err(error) if error.kind == ErrorKind::NotFound => {}
                 Err(error) => self.report(error),
             }
@@ -763,7 +913,9 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{DiskChange, NoteDocument, NoteSummary, Tab};
+    use super::{
+        shortcut_title, DiskChange, Mode, NoteDocument, NoteSummary, Session, Tab, TODO_TAB,
+    };
 
     fn note(text: &str) -> NoteDocument {
         NoteDocument {
@@ -783,8 +935,22 @@ mod tests {
     }
 
     #[test]
+    fn restores_legacy_previews_and_phase_three_modes() {
+        let session: Session = serde_json::from_str(
+            r#"{"tabs":[["old",true],["board","board"],["shortcut:todo","edit"]],"active":"shortcut:todo"}"#,
+        )
+        .unwrap();
+        assert!(session.tabs[0].1.resolve(false) == Mode::Preview);
+        assert!(session.tabs[0].1.resolve(true) == Mode::Board);
+        assert!(session.tabs[1].1.resolve(true) == Mode::Board);
+        assert!(session.tabs[1].1.resolve(false) == Mode::Edit);
+        assert_eq!(shortcut_title(&session.tabs[2].0), Some("Todo"));
+        assert_eq!(session.active.as_deref(), Some(TODO_TAB));
+    }
+
+    #[test]
     fn external_change_keeps_draft_and_recognizes_matching_disk_text() {
-        let mut tab = Tab::new(note("original"), false);
+        let mut tab = Tab::new(note("original"), Mode::Edit);
         tab.text = "draft".into();
         tab.reconcile(note("external"));
         assert_eq!(tab.text, "draft");
@@ -798,7 +964,7 @@ mod tests {
 
     #[test]
     fn rename_updates_the_base_before_the_next_edit() {
-        let mut tab = Tab::new(note("---\ntitle: Original\n---\nBody"), false);
+        let mut tab = Tab::new(note("---\ntitle: Original\n---\nBody"), Mode::Edit);
         let mut renamed = note("---\ntitle: Renamed\n---\nBody");
         renamed.summary.title = "Renamed".into();
         tab.reconcile(renamed.clone());

@@ -104,6 +104,14 @@ impl Sync {
             .with(|settings| settings.target != SyncTarget::None)
     }
 
+    pub fn can_prepare_todo(self) -> bool {
+        !self.manual_active.get()
+            && !self.auto_active.get()
+            && self.pending.with(Option::is_none)
+            && self.failure.with(Option::is_none)
+            && (!self.enabled() || self.last_sync.with(Option::is_some))
+    }
+
     pub fn status(self) -> String {
         if self.manual_active.get() || self.auto_active.get() {
             "Syncing".into()
@@ -212,8 +220,7 @@ impl Sync {
     }
 
     pub fn request(self, app: App) {
-        if !app.ready.get_untracked() || app.busy.get_untracked() || !untrack(|| self.enabled())
-        {
+        if !app.ready.get_untracked() || app.busy.get_untracked() || !untrack(|| self.enabled()) {
             return;
         }
         if self.pending.with_untracked(Option::is_some) {
