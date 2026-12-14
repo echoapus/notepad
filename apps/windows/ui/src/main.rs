@@ -92,6 +92,12 @@ fn Notepad() -> impl IntoView {
                         <button aria-label="Dismiss error" on:click=move |_| app.error.set(None)>"×"</button>
                     </div>
                 </Show>
+                <Show when=move || app.exported_path.with(Option::is_some)>
+                    <div class="notice export-notice" role="status">
+                        <span>{move || app.exported_path.get().map(|path| format!("Exported to {path}"))}</span>
+                        <button aria-label="Dismiss export status" on:click=move |_| app.exported_path.set(None)>"×"</button>
+                    </div>
+                </Show>
                 <Show when=move || app.show_trash.get()><Trash app=app/></Show>
                 <For each=move || active.get().into_iter() key=String::clone
                     children=move |id| view! { <ActivePanel app=app id=id/> }/>
@@ -145,6 +151,14 @@ fn Tabs(app: App) -> impl IntoView {
                 <For each=move || ids.get() key=String::clone
                     children=move |id| view! { <TabButton app=app id=id/> }/>
             </div>
+            <Show when=move || !app.show_trash.get() && app.active.with(|active| {
+                active.as_deref().is_some_and(|id| id != TODO_TAB && id != CALENDAR_TAB)
+            })>
+                <button type="button" disabled=move || !app.ready.get() || app.busy.get()
+                    on:click=move |_| if let Some(id) = app.active.get_untracked() {
+                        app.export_html(id);
+                    }>"Export HTML"</button>
+            </Show>
             <button type="button" disabled=move || !app.ready.get() || app.busy.get()
                 on:click=move |_| new_board(app, app.selected_notebook())>"New Kanban Board"</button>
         </div>

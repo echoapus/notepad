@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum TabMode: String, Codable, Equatable, Sendable {
     case edit
@@ -1140,7 +1141,30 @@ final class AppState: ObservableObject {
         updateTabMode(id: tab.id, mode: nextMode)
     }
 
-    // MARK: - Preview Printing
+    // MARK: - Export and Printing
+
+    func exportSelectedTabAsHTML() {
+        guard let core, let tab = selectedTab, !tab.mode.isShortcut else { return }
+        let panel = NSSavePanel()
+        panel.title = "Export as HTML"
+        panel.nameFieldStringValue = "\(tab.title).html"
+        panel.allowedContentTypes = [.html]
+        guard panel.runModal() == .OK, let url = panel.url, self.core === core else { return }
+        if let controller = editorControllers[tab.noteID], !controller.flushSaveSync() { return }
+
+        let id = tab.noteID
+        let theme = themeID
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    let html = try core.exportHtml(id: id, themeId: theme)
+                    try html.write(to: url, atomically: true, encoding: .utf8)
+                }.value
+            } catch {
+                self.presentError(error)
+            }
+        }
+    }
 
     func printSelectedTab() {
         guard let tab = selectedTab, !tab.mode.isShortcut else { return }
@@ -1176,13 +1200,12 @@ final class AppState: ObservableObject {
         }
     }
 
+    func hasPendingPrint(for tabID: String) -> Bool {
+        pendingPrintTabID == tabID && selectedTabID == tabID && selectedTab?.mode == .preview
+    }
+
     func consumePendingPrint(for tabID: String) -> Bool {
-        guard pendingPrintTabID == tabID,
-              selectedTabID == tabID,
-              selectedTab?.mode == .preview
-        else {
-            return false
-        }
+        guard hasPendingPrint(for: tabID) else { return false }
         pendingPrintTabID = nil
         return true
     }

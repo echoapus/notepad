@@ -10,8 +10,15 @@ struct NoteScreen: View {
     private let noteID: String
 
     @StateObject private var controller: NoteEditorController
-    @State private var isPreview: Bool = false
+    @State private var mode: Mode = .text
     @State private var hasAppliedInitialMode: Bool = false
+    @State private var backlinks: [NoteSummary] = []
+    @State private var exportFormat: NoteExportFormat?
+    @State private var exportedNote: ExportedNote?
+
+    private enum Mode: Equatable {
+        case text, preview, board
+    }
 
     init(noteID: String) {
         self.noteID = noteID
@@ -49,16 +56,29 @@ struct NoteScreen: View {
                 }
             } else if !controller.isLoaded {
                 ProgressView("Loading…")
-            } else if isPreview {
+            } else if mode == .board {
+                KanbanBoardScreen(controller: controller)
+            } else if mode == .preview, let core = model.core {
                 PreviewView(
+                    core: core,
+                    noteID: noteID,
                     markdown: controller.text,
                     themeID: resolvedThemeID,
                     vaultPath: model.vaultPath,
+                    vaultRevision: model.vaultRevision,
                     editorFontSize: model.editorFontSize,
                     onOpenNoteLink: { href in
-                        model.openNoteLink(href)
+                        model.openNoteLink(href, from: controller)
                     }
                 )
+                .task(id: model.vaultRevision) {
+                    let id = noteID
+                    let revision = model.vaultRevision
+                    let links = await Task.detached(priority: .utility) {
+                        (try? core.backlinks(id: id)) ?? []
+                    }.value
+                    if !Task.isCancelled, revision == model.vaultRevision { backlinks = links }
+                }
             } else {
                 MarkdownTextView(controller: controller)
             }
@@ -66,7 +86,7 @@ struct NoteScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // iOS 沒有狀態列，同步鎖定編輯時在上方提示
         .overlay(alignment: .top) {
-            if model.sync.status == .syncing, !isPreview, controller.isLoaded {
+            if model.sync.status == .syncing, mode != .preview, controller.isLoaded {
                 Label("Editing is paused during sync", systemImage: "arrow.triangle.2.circlepath")
                     .font(.footnote)
                     .padding(.horizontal, 12)
@@ -80,22 +100,58 @@ struct NoteScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    toggleMode()
-                } label: {
-                    Image(systemName: isPreview ? "pencil" : "eye")
+                if mode == .board {
+                    Button("Edit as Text") { mode = .text }
+                        .disabled(controller.isEditingLocked)
+                } else {
+                    if isKanbanNote {
+                        Button {
+                            controller.dismissKeyboard()
+                            if controller.flushSaveSync() { mode = .board }
+                        } label: {
+                            Label("Kanban Board", systemImage: "rectangle.split.3x1")
+                        }
+                        .disabled(!controller.isLoaded || controller.isEditingLocked)
+                    }
+
+                    Button {
+                        togglePreview()
+                    } label: {
+                        Image(systemName: mode == .preview ? "pencil" : "eye")
+                    }
+                    .accessibilityLabel(mode == .preview ? "Edit" : "Preview")
+                    .disabled(!controller.isLoaded)
                 }
-                .accessibilityLabel(isPreview ? "Edit" : "Preview")
-                .disabled(!controller.isLoaded)
+
+                Menu {
+                    Button("Export HTML") { exportFormat = .html }
+                    Button("Export PDF") { exportFormat = .pdf }
+                } label: {
+                    if exportFormat == nil {
+                        Label("Export", systemImage: "square.and.arrow.up")
+                    } else {
+                        ProgressView()
+                            .accessibilityLabel("Preparing export")
+                    }
+                }
+                .disabled(!controller.isLoaded || exportFormat != nil)
 
                 NoteMoreMenu(
                     sync: model.sync,
                     wordCount: controller.stats.total,
                     shareText: controller.text,
                     noteTitle: noteTitle,
-                    isLoaded: controller.isLoaded
+                    isLoaded: controller.isLoaded,
+                    backlinks: mode == .preview ? backlinks : [],
+                    openNote: { model.openNoteLink("notepad-note:\($0)", from: controller) }
                 )
             }
+        }
+        .sheet(item: $exportedNote) { note in
+            NoteShareSheet(url: note.url) { exportedNote = nil }
+        }
+        .task(id: exportFormat) {
+            if let exportFormat { await export(exportFormat) }
         }
         .alert("This note changed on disk", isPresented: $controller.hasSaveConflict) {
             Button("Load New Version", role: .destructive) {
@@ -110,11 +166,11 @@ struct NoteScreen: View {
         .onChange(of: coreIdentity, initial: true) { _, _ in
             configureControllerIfReady()
         }
-        // 只在剛載入時決定預設模式；編輯中加上 kanban: true 不會把人踢到預覽
+        // 只在剛載入時決定預設模式，編輯 front matter 時保留目前畫面
         .onChange(of: controller.isLoaded, initial: true) { _, isLoaded in
             guard isLoaded, !hasAppliedInitialMode else { return }
             hasAppliedInitialMode = true
-            if isKanbanNote { isPreview = true }
+            if isKanbanNote { mode = .board }
         }
         .onChange(of: resolvedThemeID) { _, newThemeID in
             controller.updateTheme(themeID: newThemeID)
@@ -134,6 +190,7 @@ struct NoteScreen: View {
         }
         .onAppear {
             model.activeEditor = controller
+            controller.reloadFromDiskIfClean()
         }
         .onDisappear {
             if model.activeEditor === controller {
@@ -165,12 +222,38 @@ struct NoteScreen: View {
         )
     }
 
-    private func toggleMode() {
-        if !isPreview {
+    private func togglePreview() {
+        if mode == .text {
             controller.dismissKeyboard()
             controller.flushSave()
         }
-        isPreview.toggle()
+        mode = mode == .preview ? .text : .preview
+    }
+
+    private func export(_ format: NoteExportFormat) async {
+        defer { exportFormat = nil }
+        controller.dismissKeyboard()
+        guard let core = model.core, await controller.flushSaveAsync(), !Task.isCancelled else { return }
+        let id = noteID
+        let theme = resolvedThemeID
+        let title = controller.summary?.title ?? noteTitle
+
+        do {
+            let html = try await Task.detached(priority: .userInitiated) {
+                try core.exportHtml(id: id, themeId: theme)
+            }.value
+            try Task.checkCancellation()
+
+            let data: Data
+            switch format {
+            case .html: data = Data(html.utf8)
+            case .pdf: data = try await NotePDFRenderer().render(html)
+            }
+            let note = try await NoteExportFiles.shared.write(data, title: title, format: format)
+            if !Task.isCancelled { exportedNote = note }
+        } catch {
+            if !Task.isCancelled { model.report(error) }
+        }
     }
 }
 
@@ -181,6 +264,8 @@ private struct NoteMoreMenu: View {
     let shareText: String
     let noteTitle: String
     let isLoaded: Bool
+    let backlinks: [NoteSummary]
+    let openNote: (String) -> Void
 
     private static let numberFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
@@ -198,6 +283,16 @@ private struct NoteMoreMenu: View {
             Section {
                 Text("Word count: \(formattedWordCount)")
                 Text("Sync status: \(sync.statusText)")
+            }
+
+            if !backlinks.isEmpty {
+                Menu("Linked from") {
+                    ForEach(backlinks, id: \.id) { note in
+                        Button(note.title.isEmpty ? "Untitled Note" : note.title) {
+                            openNote(note.id)
+                        }
+                    }
+                }
             }
 
             ShareLink(item: shareText, subject: Text(noteTitle)) {

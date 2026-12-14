@@ -126,10 +126,12 @@ struct PreviewView: NSViewRepresentable {
     @MainActor private static let dataStore = WKWebsiteDataStore.nonPersistent()
 
     let tabID: String
+    let noteID: String?
     let noteTitle: String
     let markdown: String
     let themeID: String
     let vaultPath: String
+    let vaultRevision: Int
     let initialScrollPosition: Double
     let appState: AppState
     var onScrollPositionChange: (@MainActor (Double) -> Void)?
@@ -174,9 +176,11 @@ struct PreviewView: NSViewRepresentable {
             onOpenNoteLink: onOpenNoteLink
         )
         context.coordinator.renderIfNeeded(
+            noteID: noteID,
             markdown: markdown,
             themeID: themeID,
             vaultPath: vaultPath,
+            vaultRevision: vaultRevision,
             fontCSS: fontCSS
         )
 
@@ -201,9 +205,11 @@ struct PreviewView: NSViewRepresentable {
         }
 
         coordinator.renderIfNeeded(
+            noteID: noteID,
             markdown: markdown,
             themeID: themeID,
             vaultPath: vaultPath,
+            vaultRevision: vaultRevision,
             fontCSS: fontCSS
         )
     }
@@ -229,8 +235,12 @@ struct PreviewView: NSViewRepresentable {
         private var lastRenderedMarkdown: String?
         private var lastRenderedThemeID: String?
         private var lastRenderedVaultPath: String?
+        private var lastRenderedVaultRevision: Int?
         private var lastRenderedFontCSS: String?
+        private var lastLoadedHTML: String?
+        private var lastLoadedBackgroundHex: String?
         private var previewBaseURL: URL?
+        private var pageNavigation: WKNavigation?
 
         private var renderTask: Task<Void, Never>?
         private var renderGeneration: UInt64 = 0
@@ -293,6 +303,8 @@ struct PreviewView: NSViewRepresentable {
             self.lastRenderedMarkdown = nil
             self.lastRenderedThemeID = nil
             self.lastRenderedVaultPath = nil
+            self.lastLoadedHTML = nil
+            self.pageNavigation = nil
             self.isPageReady = false
             self.hasRestoredInitialScroll = false
 
@@ -338,14 +350,19 @@ struct PreviewView: NSViewRepresentable {
             onOpenNoteLink = nil
         }
 
-        func renderIfNeeded(markdown: String, themeID: String, vaultPath: String, fontCSS: String) {
+        func renderIfNeeded(
+            noteID: String?, markdown: String, themeID: String, vaultPath: String,
+            vaultRevision: Int, fontCSS: String
+        ) {
             if lastRenderedVaultPath != vaultPath {
                 schemeHandler?.updateVaultPath(vaultPath)
+                lastLoadedHTML = nil
             }
 
             guard lastRenderedMarkdown != markdown
                 || lastRenderedThemeID != themeID
                 || lastRenderedVaultPath != vaultPath
+                || (noteID != nil && lastRenderedVaultRevision != vaultRevision)
                 || lastRenderedFontCSS != fontCSS
             else {
                 return
@@ -355,14 +372,12 @@ struct PreviewView: NSViewRepresentable {
             lastRenderedMarkdown = markdown
             lastRenderedThemeID = themeID
             lastRenderedVaultPath = vaultPath
+            lastRenderedVaultRevision = vaultRevision
             lastRenderedFontCSS = fontCSS
 
             renderTask?.cancel()
-            delayedPrintTask?.cancel()
-            delayedPrintTask = nil
             renderGeneration &+= 1
             let generation = renderGeneration
-            isPageReady = false
 
             renderTask = Task { [weak self] in
                 guard let self else { return }
@@ -372,13 +387,15 @@ struct PreviewView: NSViewRepresentable {
                         self.latestScrollY = currentY
                         self.reportScrollPosition(currentY)
                     }
-                    self.pendingScrollToRestore = self.latestScrollY
                 }
 
                 guard !Task.isCancelled, generation == self.renderGeneration else { return }
 
+                let core = self.appState?.core
                 let (content, backgroundHex) = await Task.detached(priority: .userInitiated) {
-                    let preview = renderPreview(markdown: markdown, themeId: themeID)
+                    let preview = noteID.flatMap { id in
+                        try? core?.renderNotePreview(id: id, markdown: markdown, themeId: themeID)
+                    } ?? renderPreview(markdown: markdown, themeId: themeID)
                     let palette = editorColors(themeId: themeID)
                     return (preview, palette.background)
                 }.value
@@ -390,11 +407,25 @@ struct PreviewView: NSViewRepresentable {
                     return
                 }
 
-                webView.underPageBackgroundColor = NSColor(hex: backgroundHex) ?? .textBackgroundColor
-
+                self.renderTask = nil
                 let built = PreviewHTMLBuilder.buildPage(content: content, fontCSS: fontCSS)
+                guard self.lastLoadedHTML != built.html || self.lastLoadedBackgroundHex != backgroundHex
+                else {
+                    self.schedulePrintAfterLoad()
+                    return
+                }
+
+                if self.hasRestoredInitialScroll {
+                    self.pendingScrollToRestore = self.latestScrollY
+                }
+                self.isPageReady = false
+                self.delayedPrintTask?.cancel()
+                self.delayedPrintTask = nil
+                webView.underPageBackgroundColor = NSColor(hex: backgroundHex) ?? .textBackgroundColor
                 self.previewBaseURL = built.baseURL
-                webView.loadHTMLString(built.html, baseURL: built.baseURL)
+                self.pageNavigation = webView.loadHTMLString(built.html, baseURL: built.baseURL)
+                self.lastLoadedHTML = self.pageNavigation == nil ? nil : built.html
+                self.lastLoadedBackgroundHex = backgroundHex
             }
         }
 
@@ -458,7 +489,7 @@ struct PreviewView: NSViewRepresentable {
         }
 
         private func triggerPrintIfReady() -> Bool {
-            guard isPageReady, webView != nil else { return false }
+            guard isPageReady, renderTask == nil, webView != nil else { return false }
             delayedPrintTask?.cancel()
             delayedPrintTask = nil
             performPrint()
@@ -466,14 +497,20 @@ struct PreviewView: NSViewRepresentable {
         }
 
         private func schedulePrintAfterLoad() {
-            delayedPrintTask?.cancel()
+            guard isPageReady, delayedPrintTask == nil,
+                  appState?.hasPendingPrint(for: tabID) == true
+            else { return }
             delayedPrintTask = Task { [weak self] in
                 do {
                     try await Task.sleep(nanoseconds: Self.printAfterLoadDelayNanoseconds)
                 } catch {
                     return
                 }
-                guard let self, !Task.isCancelled, self.isPageReady else { return }
+                guard let self, !Task.isCancelled else { return }
+                self.delayedPrintTask = nil
+                guard self.isPageReady, self.renderTask == nil, self.webView != nil,
+                      self.appState?.consumePendingPrint(for: self.tabID) == true
+                else { return }
                 self.performPrint()
             }
         }
@@ -496,6 +533,7 @@ struct PreviewView: NSViewRepresentable {
         // MARK: - WKNavigationDelegate
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard let navigation, navigation === pageNavigation else { return }
             isPageReady = true
             let restoreY = pendingScrollToRestore
             hasRestoredInitialScroll = true
@@ -506,13 +544,13 @@ struct PreviewView: NSViewRepresentable {
                 webView.evaluateJavaScript(script, completionHandler: nil)
             }
 
-            if let appState, appState.consumePendingPrint(for: tabID) {
-                schedulePrintAfterLoad()
-            }
+            schedulePrintAfterLoad()
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            guard let navigation, navigation === pageNavigation else { return }
             isPageReady = false
+            lastLoadedHTML = nil
         }
 
         func webView(
@@ -520,7 +558,7 @@ struct PreviewView: NSViewRepresentable {
             didFailProvisionalNavigation navigation: WKNavigation!,
             withError error: Error
         ) {
-            isPageReady = false
+            self.webView(webView, didFail: navigation, withError: error)
         }
 
         func webView(
@@ -534,6 +572,14 @@ struct PreviewView: NSViewRepresentable {
             }
 
             let scheme = requestURL.scheme?.lowercased()
+
+            if scheme == "notepad-note" {
+                decisionHandler(.cancel)
+                if navigationAction.navigationType == .linkActivated {
+                    openWikiLink(requestURL)
+                }
+                return
+            }
 
             if navigationAction.navigationType == .linkActivated || navigationAction.targetFrame == nil {
                 if scheme == "http" || scheme == "https" || scheme == "mailto" {
@@ -576,6 +622,9 @@ struct PreviewView: NSViewRepresentable {
                    scheme == "http" || scheme == "https" || scheme == "mailto"
                 {
                     NSWorkspace.shared.open(url)
+                } else if url.scheme?.lowercased() == "notepad-note",
+                          navigationAction.navigationType == .linkActivated {
+                    openWikiLink(url)
                 } else if isVaultMarkdownLink(url) {
                     handleVaultMarkdownLink(url)
                 }
@@ -584,6 +633,13 @@ struct PreviewView: NSViewRepresentable {
         }
 
         // MARK: - URL Policy Helpers
+
+        private func openWikiLink(_ url: URL) {
+            let id = String(url.absoluteString.dropFirst("notepad-note:".count))
+            if let appState, let note = appState.findNote(id: id) {
+                appState.openNote(note)
+            }
+        }
 
         private func isVaultMarkdownLink(_ url: URL) -> Bool {
             guard url.scheme?.lowercased() == VaultSchemeHandler.scheme else {

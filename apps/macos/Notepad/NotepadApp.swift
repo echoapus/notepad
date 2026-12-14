@@ -60,6 +60,17 @@ struct NotepadApp: App {
             NotepadWindowCommands(appState: appState)
 
             CommandGroup(replacing: .printItem) {
+                Button("Export as HTML…") {
+                    appState.exportSelectedTabAsHTML()
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(appState.core == nil || appState.selectedTab?.mode.isShortcut != false)
+
+                Button("Export as PDF…") {
+                    appState.printSelectedTab()
+                }
+                .disabled(appState.selectedTab?.mode.isShortcut != false)
+
                 Button("Print…") {
                     appState.printSelectedTab()
                 }
@@ -126,7 +137,7 @@ struct NotepadApp: App {
                     Button("Inline Code") {
                         appState.applyFormatToActiveEditor(.inlineCode)
                     }
-                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
                     .disabled(!appState.canFormatActiveEditor)
                 }
 

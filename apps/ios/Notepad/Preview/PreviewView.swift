@@ -101,9 +101,12 @@ struct PreviewView: UIViewRepresentable {
     /// 所有預覽共用同一個暫存資料區，避免每次切換預覽都新建一個
     @MainActor private static let dataStore = WKWebsiteDataStore.nonPersistent()
 
+    let core: NotepadCore
+    let noteID: String
     let markdown: String
     let themeID: String
     let vaultPath: String
+    let vaultRevision: Int
     let editorFontSize: Double
     var onOpenNoteLink: (@MainActor (String) -> Void)?
 
@@ -141,9 +144,12 @@ struct PreviewView: UIViewRepresentable {
             onOpenNoteLink: onOpenNoteLink
         )
         context.coordinator.renderIfNeeded(
+            core: core,
+            noteID: noteID,
             markdown: markdown,
             themeID: themeID,
             vaultPath: vaultPath,
+            vaultRevision: vaultRevision,
             fontCSS: fontCSS
         )
 
@@ -154,9 +160,12 @@ struct PreviewView: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onOpenNoteLink = onOpenNoteLink
         coordinator.renderIfNeeded(
+            core: core,
+            noteID: noteID,
             markdown: markdown,
             themeID: themeID,
             vaultPath: vaultPath,
+            vaultRevision: vaultRevision,
             fontCSS: fontCSS
         )
     }
@@ -172,9 +181,11 @@ struct PreviewView: UIViewRepresentable {
 
         var onOpenNoteLink: (@MainActor (String) -> Void)?
 
+        private var lastRenderedNoteID: String?
         private var lastRenderedMarkdown: String?
         private var lastRenderedThemeID: String?
         private var lastRenderedVaultPath: String?
+        private var lastRenderedVaultRevision: Int?
         private var lastRenderedFontCSS: String?
         private var previewBaseURL: URL?
 
@@ -203,22 +214,29 @@ struct PreviewView: UIViewRepresentable {
             onOpenNoteLink = nil
         }
 
-        func renderIfNeeded(markdown: String, themeID: String, vaultPath: String, fontCSS: String) {
+        func renderIfNeeded(
+            core: NotepadCore, noteID: String, markdown: String, themeID: String,
+            vaultPath: String, vaultRevision: Int, fontCSS: String
+        ) {
             if lastRenderedVaultPath != vaultPath {
                 schemeHandler?.updateVaultPath(vaultPath)
             }
 
-            guard lastRenderedMarkdown != markdown
+            guard lastRenderedNoteID != noteID
+                || lastRenderedMarkdown?.utf8.elementsEqual(markdown.utf8) != true
                 || lastRenderedThemeID != themeID
                 || lastRenderedVaultPath != vaultPath
+                || lastRenderedVaultRevision != vaultRevision
                 || lastRenderedFontCSS != fontCSS
             else {
                 return
             }
 
+            lastRenderedNoteID = noteID
             lastRenderedMarkdown = markdown
             lastRenderedThemeID = themeID
             lastRenderedVaultPath = vaultPath
+            lastRenderedVaultRevision = vaultRevision
             lastRenderedFontCSS = fontCSS
 
             renderTask?.cancel()
@@ -229,7 +247,8 @@ struct PreviewView: UIViewRepresentable {
                 guard let self else { return }
 
                 let (content, backgroundHex) = await Task.detached(priority: .userInitiated) {
-                    let preview = renderPreview(markdown: markdown, themeId: themeID)
+                    let preview = (try? core.renderNotePreview(id: noteID, markdown: markdown, themeId: themeID))
+                        ?? renderPreview(markdown: markdown, themeId: themeID)
                     let palette = editorColors(themeId: themeID)
                     return (preview, palette.background)
                 }.value
@@ -263,6 +282,13 @@ struct PreviewView: UIViewRepresentable {
 
             let scheme = requestURL.scheme?.lowercased()
 
+            if scheme == "notepad-note" {
+                if navigationAction.navigationType == .linkActivated {
+                    onOpenNoteLink?(requestURL.absoluteString)
+                }
+                return .cancel
+            }
+
             if navigationAction.navigationType == .linkActivated || navigationAction.targetFrame == nil {
                 if scheme == "http" || scheme == "https" || scheme == "mailto" {
                     _ = await UIApplication.shared.open(requestURL)
@@ -291,6 +317,10 @@ struct PreviewView: UIViewRepresentable {
                    scheme == "http" || scheme == "https" || scheme == "mailto"
                 {
                     UIApplication.shared.open(url)
+                } else if url.scheme?.lowercased() == "notepad-note" {
+                    if navigationAction.navigationType == .linkActivated {
+                        onOpenNoteLink?(url.absoluteString)
+                    }
                 } else if isVaultMarkdownLink(url) {
                     onOpenNoteLink?(url.absoluteString)
                 }

@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use notepad_vault::{fs as vault_fs, portable_path};
 
+use crate::engine::{case_key, recover_case_temps, rename_case_file};
 use crate::{Error, Result};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -102,6 +103,7 @@ impl LocalDirRemote {
 impl RemoteStorage for LocalDirRemote {
     fn list(&self) -> Result<Vec<RemoteEntry>> {
         let _guard = self.lock()?;
+        recover_case_temps(&self.root)?;
         vault_fs::walk(&self.root, &[])?
             .into_iter()
             .map(|(relative, is_dir)| {
@@ -168,6 +170,12 @@ impl RemoteStorage for LocalDirRemote {
         let _guard = self.lock()?;
         let source = self.path(from)?;
         let destination = self.path(to)?;
+        if from != to && source.parent() == destination.parent() && case_key(from) == case_key(to) {
+            recover_case_temps(&self.root)?;
+            return rename_case_file(&self.root, from, to, |source| {
+                Self::check_match(source, from, if_match)
+            });
+        }
         Self::check_match(&source, from, if_match)?;
         if destination.try_exists()? {
             return Err(Error::Changed(to.into()));

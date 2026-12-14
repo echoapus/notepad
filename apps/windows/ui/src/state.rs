@@ -12,8 +12,8 @@ use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 use wasm_bindgen_futures::{future_to_promise, spawn_local, JsFuture};
 
 use crate::bridge::{
-    decode, delay, invoke, listen_close, listen_new_board, listen_shortcuts, listen_sync,
-    listen_vault, load, store,
+    decode, delay, export_html_to_downloads, invoke, listen_close, listen_new_board,
+    listen_shortcuts, listen_sync, listen_vault, load, store,
 };
 use crate::sync::Sync;
 
@@ -184,6 +184,7 @@ pub(crate) struct App {
     pub palette: RwSignal<Option<EditorPalette>>,
     pub error: RwSignal<Option<String>>,
     pub warning: RwSignal<Option<String>>,
+    pub exported_path: RwSignal<Option<String>>,
     pub busy: Signal<bool>,
     pub sync: Sync,
     pub working: RwSignal<bool>,
@@ -219,6 +220,7 @@ impl App {
             palette: RwSignal::new(None),
             error: RwSignal::new(None),
             warning: RwSignal::new(None),
+            exported_path: RwSignal::new(None),
             busy: Signal::derive(move || {
                 closing.get() || working.get() || sync_working.get() || sync.auto_active.get()
             }),
@@ -244,14 +246,24 @@ impl App {
         });
         let sync_now = Closure::<dyn FnMut()>::new(move || self.sync.request(self));
         let undo_todo = Closure::<dyn FnMut() -> bool>::new(move || crate::todo::undo(self));
+        let open_note = Closure::<dyn FnMut(String)>::new(move |id| {
+            self.run(move || async move {
+                match self.open_note(id).await {
+                    Err(error) if error.kind == ErrorKind::NotFound => Ok(()),
+                    result => result,
+                }
+            });
+        });
         listen_shortcuts(
             toggle_preview.as_ref().unchecked_ref(),
             sync_now.as_ref().unchecked_ref(),
             undo_todo.as_ref().unchecked_ref(),
+            open_note.as_ref().unchecked_ref(),
         );
         toggle_preview.forget();
         sync_now.forget();
         undo_todo.forget();
+        open_note.forget();
 
         if let Ok(Some(media)) = window().match_media("(prefers-color-scheme: dark)") {
             self.system_dark.set(media.matches());
@@ -540,6 +552,17 @@ impl App {
     pub fn save_now(self, id: String) {
         self.run(move || async move {
             self.save(&id, None).await;
+            Ok(())
+        });
+    }
+
+    pub fn export_html(self, id: String) {
+        self.run(move || async move {
+            self.exported_path.set(None);
+            if self.flush(vec![id.clone()]).await {
+                let path = export_html_to_downloads(id, self.theme_id.get_untracked()).await?;
+                self.exported_path.set(Some(path));
+            }
             Ok(())
         });
     }

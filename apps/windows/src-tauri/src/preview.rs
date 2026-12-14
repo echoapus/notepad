@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use notepad_ffi::PreviewContent;
 use notepad_windows_api::Error;
 use percent_encoding::percent_decode_str;
 use tauri::http::{Method, Request, Response, StatusCode};
@@ -23,8 +24,7 @@ pub(crate) struct Previews {
 }
 
 impl Previews {
-    pub(crate) fn render(&self, markdown: String, theme_id: String) -> Result<String, Error> {
-        let content = notepad_ffi::render_preview(markdown, theme_id);
+    pub(crate) fn render(&self, content: PreviewContent) -> Result<String, Error> {
         let body = content
             .body_html
             .replace("src=\"vault://", "src=\"/vault/")
@@ -40,11 +40,18 @@ impl Previews {
                 "<script defer src=\"/preview-shortcut.js\"></script></head>",
             )
             .replace("<!--BODY-->", &body);
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut pages = self
             .pages
             .lock()
             .map_err(|_| io_error("Could not cache the preview."))?;
+        // Keep the iframe URL stable when a vault refresh leaves this preview unchanged.
+        if let Some((id, _)) = pages
+            .iter()
+            .find(|(_, page)| page.as_slice() == html.as_bytes())
+        {
+            return Ok(format!("http://notepad.localhost/preview-{id}.html"));
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
         if pages.len() == 8 {
             pages.pop_front();
         }

@@ -69,6 +69,10 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub fn created_at(&self) -> Option<OffsetDateTime> {
+        OffsetDateTime::parse(&self.created, &Rfc3339).ok()
+    }
+
     pub fn from_note(note: &Note, sync_state: SyncState) -> Self {
         // The hash is advisory. Sync compares the actual normalized bytes.
         let hash = note.text.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
@@ -360,11 +364,7 @@ impl Index {
         let mut entries = self.entries()?;
         match order {
             TreeOrder::Title => entries.sort_by(|left, right| left.title.cmp(&right.title)),
-            TreeOrder::Created => {
-                entries.sort_by_cached_key(|entry| {
-                    OffsetDateTime::parse(&entry.created, &Rfc3339).ok()
-                });
-            }
+            TreeOrder::Created => entries.sort_by_cached_key(Entry::created_at),
             TreeOrder::Modified => entries.sort_by(|left, right| {
                 right
                     .modified

@@ -3,6 +3,10 @@ import Foundation
 import SwiftUI
 import UIKit
 
+struct NoteRoute: Hashable {
+    let id: String
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var core: NotepadCore?
@@ -15,6 +19,7 @@ final class AppModel: ObservableObject {
     @Published var selectedNoteID: String? = UserDefaults.standard.string(forKey: "selectedNoteID") {
         didSet { UserDefaults.standard.set(selectedNoteID, forKey: "selectedNoteID") }
     }
+    @Published var notePath: [NoteRoute] = []
     @Published var themeFamily: String = UserDefaults.standard.string(forKey: "themeFamily") ?? "default" {
         didSet { UserDefaults.standard.set(themeFamily, forKey: "themeFamily") }
     }
@@ -176,25 +181,38 @@ final class AppModel: ObservableObject {
         notes.first { $0.id == id }
     }
 
-    func openNoteLink(_ href: String) {
+    func pushNote(_ id: String) {
+        let route = NoteRoute(id: id)
+        guard notePath.last != route else { return }
+        notePath.append(route)
+    }
+
+    func openNoteLink(_ href: String, from editor: NoteEditorController) {
         guard let core else { return }
+        let previousPath = notePath
         let previousSelection = selectedNoteID
-        Task {
-            let note = await Task.detached(priority: .userInitiated) {
-                core.resolveNoteLink(href: href)
+        Task { [weak editor] in
+            let id = await Task.detached(priority: .userInitiated) {
+                let prefix = "notepad-note:"
+                if href.prefix(prefix.count).lowercased() == prefix {
+                    let target = String(href.dropFirst(prefix.count))
+                    return (try? core.readNote(id: target))?.summary.id
+                }
+                return core.resolveNoteLink(href: href)?.id
             }.value
-            guard let note, selectedNoteID == previousSelection else { return }
-            selectedNoteID = note.id
+            guard let id, let editor, activeEditor === editor, id != editor.noteID,
+                  selectedNoteID == previousSelection, notePath == previousPath else { return }
+            pushNote(id)
         }
     }
 
     func noteSaved(_ summary: NoteSummary) {
-        refreshList()
+        refreshList(incrementRevision: true)
         sync.noteEdited()
     }
 
     func createNote(in notebook: String, title: String) {
-        changeVault { core in
+        changeVault(incrementRevision: true) { core in
             try core.createNote(title: title, notebook: notebook).id
         } onSuccess: { id in
             self.selectedNoteID = id
@@ -223,7 +241,7 @@ final class AppModel: ObservableObject {
         Task {
             // 先非同步存下編輯中的內容，垃圾桶裡才是最新版本，也不阻塞主執行緒
             guard await flushOpenNoteIfNeeded(matching: [id]) else { return }
-            await runVaultChange { core in
+            await runVaultChange(incrementRevision: true) { core in
                 try core.deleteNote(id: id)
             } onSuccess: { _ in
                 if self.selectedNoteID == id {
@@ -243,7 +261,7 @@ final class AppModel: ObservableObject {
         let confirmed = Set(noteIDs)
         Task {
             guard await flushOpenNoteIfNeeded(matching: confirmed) else { return }
-            await runVaultChange(refreshOnError: true) { core in
+            await runVaultChange(incrementRevision: true, refreshOnError: true) { core in
                 try core.deleteNotebook(id: id, notes: noteIDs)
             } onSuccess: { _ in
                 if let selected = self.selectedNoteID, confirmed.contains(selected) {
@@ -254,18 +272,21 @@ final class AppModel: ObservableObject {
     }
 
     func report(_ error: Error) {
+        errorMessage = Self.message(for: error)
+    }
+
+    static func message(for error: Error) -> String {
         guard let error = error as? CoreError else {
-            errorMessage = "The operation failed: \(error.localizedDescription)"
-            return
+            return "The operation failed: \(error.localizedDescription)"
         }
         switch error {
-        case .NotFound(let message): errorMessage = "Item not found: \(message)"
-        case .InvalidInput(let message): errorMessage = "Invalid input: \(message)"
-        case .Io(let message): errorMessage = "File error: \(message)"
-        case .Auth(let message): errorMessage = "Authentication failed: \(message)"
-        case .Sync(let message): errorMessage = "Sync failed: \(message)"
-        case .MassDeletion(let message, _, _, _, _, _): errorMessage = message
-        case .Unsupported(let message): errorMessage = "Unsupported on this platform: \(message)"
+        case .NotFound(let message): return "Item not found: \(message)"
+        case .InvalidInput(let message): return "Invalid input: \(message)"
+        case .Io(let message): return "File error: \(message)"
+        case .Auth(let message): return "Authentication failed: \(message)"
+        case .Sync(let message): return "Sync failed: \(message)"
+        case .MassDeletion(let message, _, _, _, _, _): return message
+        case .Unsupported(let message): return "Unsupported on this platform: \(message)"
         }
     }
 
@@ -309,7 +330,7 @@ final class AppModel: ObservableObject {
                     guard try await editor.performCoordinatedMutation(core: core, change) else {
                         return
                     }
-                    refreshList()
+                    refreshList(incrementRevision: true)
                     sync.noteEdited()
                 } catch {
                     refreshList(incrementRevision: true)
@@ -388,6 +409,12 @@ final class AppModel: ObservableObject {
                 // 開著的筆記被同步刪除時關閉；畫面消失時會保留未存的草稿
                 if let selected = self.selectedNoteID, self.summary(id: selected) == nil {
                     self.selectedNoteID = nil
+                }
+                if !self.notePath.isEmpty {
+                    let ids = Set(listing.notes.map(\.id))
+                    if let firstMissing = self.notePath.firstIndex(where: { !ids.contains($0.id) }) {
+                        self.notePath.removeSubrange(firstMissing...)
+                    }
                 }
             } catch {
                 self?.report(error)

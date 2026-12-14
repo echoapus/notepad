@@ -1,7 +1,8 @@
 use js_sys::{Promise, JSON};
 use leptos::prelude::window;
-use notepad_windows_api::{Error, ErrorKind, SyncFailure};
+use notepad_windows_api::{Error, ErrorKind, NoteSummary, SyncFailure};
 use serde::{de::DeserializeOwned, Serialize};
+use serde_json::json;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::HtmlTextAreaElement;
@@ -52,7 +53,7 @@ export async function listenClose(callback) {
         }
     });
 }
-export function listenShortcuts(togglePreview, syncNow, undoTodo) {
+export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote) {
     window.addEventListener('keydown', event => {
         if (event.isComposing || !event.ctrlKey || event.altKey || event.metaKey) return;
         const key = event.key.toLowerCase();
@@ -72,8 +73,17 @@ export function listenShortcuts(togglePreview, syncNow, undoTodo) {
             event.source === preview.contentWindow) {
             if (event.data === 'notepad:toggle-preview') togglePreview();
             if (event.data === 'notepad:sync-now') syncNow();
+            const id = event.data?.openNote;
+            if (typeof id === 'string' && id.length === 26 && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)) {
+                openNote(id);
+            }
         }
     });
+}
+export function printPreview() {
+    document.querySelector('iframe.preview')?.contentWindow?.postMessage(
+        'notepad:print-preview', 'http://notepad.localhost'
+    );
 }
 export function delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -106,7 +116,10 @@ extern "C" {
         toggle_preview: &js_sys::Function,
         sync_now: &js_sys::Function,
         undo_todo: &js_sys::Function,
+        open_note: &js_sys::Function,
     );
+    #[wasm_bindgen(js_name = printPreview)]
+    pub(crate) fn print_preview();
     #[wasm_bindgen(js_name = delay)]
     fn js_delay(ms: u32) -> Promise;
     #[wasm_bindgen(js_name = replaceText)]
@@ -125,6 +138,37 @@ pub(crate) async fn invoke<T: DeserializeOwned>(
     args: serde_json::Value,
 ) -> Result<T, Error> {
     invoke_with_error(command, args, io_error).await
+}
+
+pub(crate) async fn purge_trashed_note(id: String) -> Result<(), Error> {
+    invoke("purge_trashed_note", json!({ "id": id })).await
+}
+
+pub(crate) async fn render_preview(
+    id: Option<String>,
+    markdown: String,
+    theme_id: String,
+) -> Result<String, Error> {
+    invoke(
+        "render_preview",
+        json!({ "id": id, "markdown": markdown, "theme_id": theme_id }),
+    )
+    .await
+}
+
+pub(crate) async fn backlinks(id: String) -> Result<Vec<NoteSummary>, Error> {
+    invoke("backlinks", json!({ "id": id })).await
+}
+
+pub(crate) async fn export_html_to_downloads(
+    id: String,
+    theme_id: String,
+) -> Result<String, Error> {
+    invoke(
+        "export_html_to_downloads",
+        json!({ "id": id, "theme_id": theme_id }),
+    )
+    .await
 }
 
 pub(crate) async fn invoke_sync<T: DeserializeOwned>(

@@ -5,7 +5,12 @@ struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @State private var compactColumn: NavigationSplitViewColumn = .sidebar
     @State private var isShowingSettings = false
-    @State private var todoRoute: UUID?
+    @State private var shortcut: Shortcut?
+
+    private enum Shortcut {
+        case todo(UUID)
+        case calendar
+    }
 
     var body: some View {
         Group {
@@ -14,26 +19,25 @@ struct ContentView: View {
                     NoteListView(
                         isShowingSettings: $isShowingSettings,
                         selection: noteSelection,
-                        openTodo: openTodo
+                        openTodo: { openShortcut(.todo(UUID())) },
+                        openCalendar: { openShortcut(.calendar) }
                     )
                 } detail: {
-                    if let todoRoute {
-                        TodoListView()
-                            .id(todoRoute)
-                    } else if let noteID = model.selectedNoteID {
-                        NoteScreen(noteID: noteID)
-                            .id(noteID)
-                    } else {
-                        Text("Select or create a note")
-                            .foregroundStyle(.secondary)
+                    NavigationStack(path: $model.notePath) {
+                        detailRoot
+                            .navigationDestination(for: NoteRoute.self) { route in
+                                NoteScreen(noteID: route.id)
+                                    .id(route.id)
+                            }
                     }
                 }
                 .onAppear {
-                    if todoRoute != nil || model.selectedNoteID != nil { compactColumn = .detail }
+                    if shortcut != nil || model.selectedNoteID != nil { compactColumn = .detail }
                 }
                 .onChange(of: model.selectedNoteID) { _, id in
-                    if id != nil { todoRoute = nil }
-                    compactColumn = id == nil && todoRoute == nil ? .sidebar : .detail
+                    if id != nil { shortcut = nil }
+                    if shortcut == nil { model.notePath.removeAll() }
+                    compactColumn = id == nil && shortcut == nil ? .sidebar : .detail
                 }
             } else if model.isOpeningVault {
                 ProgressView("Opening notes folder…")
@@ -46,7 +50,7 @@ struct ContentView: View {
         .onOpenURL { url in
             guard url == TodoWidgetStore.todoURL else { return }
             isShowingSettings = false
-            openTodo()
+            openShortcut(.todo(UUID()))
         }
         .alert("Error", isPresented: Binding(
             get: { model.errorMessage != nil },
@@ -82,20 +86,39 @@ struct ContentView: View {
         }
     }
 
-    private func openTodo() {
-        todoRoute = UUID()
+    @ViewBuilder
+    private var detailRoot: some View {
+        switch shortcut {
+        case .todo(let id):
+            TodoListView().id(id)
+        case .calendar:
+            CalendarScreen()
+        case nil:
+            if let noteID = model.selectedNoteID {
+                NoteScreen(noteID: noteID).id(noteID)
+            } else {
+                Text("Select or create a note")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func openShortcut(_ shortcut: Shortcut) {
+        model.notePath.removeAll()
+        self.shortcut = shortcut
         compactColumn = .detail
     }
 
     private var noteSelection: Binding<String?> {
         Binding(
-            get: { todoRoute == nil ? model.selectedNoteID : nil },
+            get: { shortcut == nil ? model.selectedNoteID : nil },
             set: { id in
                 if id != nil {
-                    todoRoute = nil
+                    model.notePath.removeAll()
+                    shortcut = nil
                     compactColumn = .detail
                 }
-                if todoRoute == nil { model.selectedNoteID = id }
+                if shortcut == nil { model.selectedNoteID = id }
             }
         )
     }

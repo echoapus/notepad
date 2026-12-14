@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::fs::{self, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -109,6 +110,10 @@ pub(crate) fn sync_inner(
     let base = state_path(vault, "base")?;
     let cache_path = state_path(vault, "sync-etags")?;
     let journal = state_path(vault, "sync-pending")?;
+    if case_insensitive {
+        let _guard = vault.lock()?;
+        recover_case_temps(vault.root())?;
+    }
     if let Some(identity) = remote.identity() {
         let identity_path = state_path(vault, "sync-remote")?;
         if read_file(&identity_path)?.as_deref() != Some(identity.as_bytes()) {
@@ -123,6 +128,10 @@ pub(crate) fn sync_inner(
         }
     }
     fs::create_dir_all(&base)?;
+    if case_insensitive {
+        let _guard = vault.lock()?;
+        recover_case_temps(&base)?;
+    }
 
     let cached = read_file(&cache_path)?
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -151,31 +160,40 @@ pub(crate) fn sync_inner(
 }
 
 #[derive(Default)]
-struct Listing {
+pub(crate) struct Listing {
     files: BTreeSet<String>,
     dirs: BTreeSet<String>,
 }
 
 impl Listing {
-    fn disk(root: &Path) -> Result<Self> {
+    fn disk(root: &Path, case_insensitive: bool) -> Result<Self> {
         let mut listing = Self::default();
         for (path, is_dir) in vault_fs::walk(root, &[])? {
-            listing.insert(portable_path(&path), is_dir)?;
+            listing.insert(portable_path(&path), is_dir, case_insensitive)?;
         }
         Ok(listing)
     }
 
-    fn remote(remote: &dyn RemoteStorage) -> Result<Self> {
+    fn remote(remote: &dyn RemoteStorage, case_insensitive: bool) -> Result<Self> {
         let mut listing = Self::default();
         for entry in remote.list()? {
-            listing.insert(entry.path, entry.is_dir)?;
+            listing.insert(entry.path, entry.is_dir, case_insensitive)?;
         }
         Ok(listing)
     }
 
-    fn insert(&mut self, path: String, directory: bool) -> Result<()> {
+    pub(crate) fn insert(
+        &mut self,
+        path: String,
+        directory: bool,
+        case_insensitive: bool,
+    ) -> Result<()> {
         validate_path(&path)?;
-        if ignored(&path) {
+        if ignored(&path)
+            || (case_insensitive
+                && !directory
+                && case_temp_destination(file_name(Path::new(&path))).is_some())
+        {
             return Ok(());
         }
         if self.files.contains(&path) || self.dirs.contains(&path) {
@@ -216,62 +234,53 @@ struct Move<'a> {
 }
 
 impl Engine<'_> {
-    fn run(&mut self) -> Result<()> {
-        let local = {
-            let _guard = self.vault.lock()?;
-            Listing::disk(self.vault.root())?
-        };
-        let remote = Listing::remote(self.remote)?;
-        let mut base = Listing::disk(&self.base)?;
-        if self.check_deletions(&local, &remote, &base)? {
-            base = Listing::disk(&self.base)?;
-        }
+    fn local_listing(&self) -> Result<Listing> {
+        let _guard = self.vault.lock()?;
+        Listing::disk(self.vault.root(), self.case_insensitive)
+    }
 
-        let files: BTreeSet<_> = local
-            .files
-            .union(&remote.files)
-            .chain(base.files.iter())
-            .map(String::as_str)
-            .collect();
-        let dirs: BTreeSet<_> = local
-            .dirs
-            .union(&remote.dirs)
-            .chain(base.dirs.iter())
-            .map(String::as_str)
-            .collect();
-        for &path in &files {
-            if dirs.contains(path) {
-                return Err(Error::Invalid(format!(
-                    "file and directory share a path: {path}"
-                )));
-            }
-        }
+    fn run(&mut self) -> Result<()> {
+        let mut local = self.local_listing()?;
+        let mut remote = Listing::remote(self.remote, self.case_insensitive)?;
+        let mut base = Listing::disk(&self.base, self.case_insensitive)?;
         if self.case_insensitive {
-            let mut spellings = BTreeMap::new();
-            for &path in files.iter().chain(&dirs) {
-                // Also check ancestor directory prefixes so "Dir/a.md" and "dir/b.md"
-                // collide even if a remote did not emit explicit directory entries.
-                let mut prefix = path;
-                loop {
-                    if let Some(previous) = spellings
-                        .insert(case_key(prefix), prefix)
-                        .filter(|&previous| previous != prefix)
+            let renames = plan_case_renames(&local, &remote, &base)?;
+            if !renames.is_empty() {
+                self.apply_case_renames(&renames)?;
+                let new_local = self.local_listing()?;
+                let new_remote = Listing::remote(self.remote, true)?;
+                let new_base = Listing::disk(&self.base, true)?;
+                for rename in renames {
+                    if [&new_local, &new_remote, &new_base]
+                        .iter()
+                        .any(|listing| !listing.files.contains(rename.new))
                     {
-                        return Err(Error::Invalid(format!(
-                            "paths differ only by case: {previous}, {prefix}"
-                        )));
+                        return Err(Error::Changed(rename.new.into()));
                     }
-                    let Some((parent, _)) = prefix.rsplit_once('/') else {
-                        break;
-                    };
-                    prefix = parent;
+                }
+                (local, remote, base) = (new_local, new_remote, new_base);
+                if let Some(rename) = plan_case_renames(&local, &remote, &base)?.first() {
+                    return Err(Error::Changed(rename.new.into()));
                 }
             }
+            self.cached.retain(|path, _| base.files.contains(path));
         }
+        if self.check_deletions(&local, &remote, &base)? {
+            base = Listing::disk(&self.base, self.case_insensitive)?;
+        }
+
+        let (files, dirs) = sync_paths(&local, &remote, &base)?;
         {
             let _guard = self.vault.lock()?;
             for entry in self.index.entries()? {
-                if !checked(self.vault.root(), &portable_path(&entry.path))?.is_file() {
+                let path = portable_path(&entry.path);
+                // A filesystem lookup can still find an old spelling after a case rename.
+                let exists = if self.case_insensitive && !local.files.contains(&path) {
+                    has_exact_file(self.vault.root(), &path)?
+                } else {
+                    checked(self.vault.root(), &path)?.is_file()
+                };
+                if !exists {
                     self.index.remove(entry.id)?;
                 }
             }
@@ -317,6 +326,52 @@ impl Engine<'_> {
             .any(|path| !local.dirs.contains(path) || !remote.dirs.contains(path))
         {
             self.remove_empty_dirs(&base)?;
+        }
+        Ok(())
+    }
+
+    fn apply_case_renames(&mut self, renames: &[CaseRename<'_>]) -> Result<()> {
+        for rename in renames
+            .iter()
+            .filter(|rename| rename.side == CaseSide::Remote)
+        {
+            // Revalidate the base ETag so a remote edit can move with the file.
+            let file = self
+                .remote_file(rename.old)?
+                .ok_or_else(|| Error::Changed(rename.old.into()))?;
+            self.remote
+                .move_file(rename.old, rename.new, file.etag.as_deref())?;
+            self.report.moved += 1;
+        }
+        let _guard = self.vault.lock()?;
+        for rename in renames
+            .iter()
+            .filter(|rename| rename.side == CaseSide::Local)
+        {
+            rename_case_file(self.vault.root(), rename.old, rename.new, |_| Ok(()))?;
+            self.report.moved += 1;
+        }
+        for rename in renames {
+            if !has_exact_file(self.vault.root(), rename.new)? {
+                return Err(Error::Changed(rename.new.into()));
+            }
+        }
+        for rename in renames {
+            rename_case_file(&self.base, rename.old, rename.new, |_| Ok(()))?;
+            if let Some(version) = self.cached.remove(rename.old) {
+                self.cached.insert(rename.new.into(), version);
+            }
+            self.checkpoint_index(rename.new, self.base_file(rename.new)?.as_deref())?;
+            let old = Path::new(rename.old);
+            let old_id = note_id(old);
+            if old_id != note_id(Path::new(rename.new))
+                && self
+                    .index
+                    .get(old_id)?
+                    .is_some_and(|entry| entry.path.as_path() == old)
+            {
+                self.index.remove(old_id)?;
+            }
         }
         Ok(())
     }
@@ -775,6 +830,10 @@ impl Engine<'_> {
             vault_fs::remove_file(&base)?;
             self.cached.remove(path);
         }
+        self.checkpoint_index(path, bytes)
+    }
+
+    fn checkpoint_index(&self, path: &str, bytes: Option<&[u8]>) -> Result<()> {
         let relative = Path::new(path);
         if !is_markdown(relative)
             || ["assets", ".trash", ".notebooks"]
@@ -784,35 +843,37 @@ impl Engine<'_> {
             return Ok(());
         }
         if let Some(bytes) = bytes.filter(|bytes| str::from_utf8(bytes).is_ok()) {
-            let note = self.vault.read_path(relative)?;
-            let state = if note.text.as_bytes() == bytes {
-                SyncState::Synced
-            } else {
-                SyncState::Modified
-            };
-            let entry = Entry::from_note(&note, state);
-            if self.index.get(entry.id)?.as_ref() != Some(&entry) {
-                self.index.upsert(&entry)?;
+            match self.vault.read_path(relative) {
+                Ok(note) => {
+                    let state = if note.text.as_bytes() == bytes {
+                        SyncState::Synced
+                    } else {
+                        SyncState::Modified
+                    };
+                    let entry = Entry::from_note(&note, state);
+                    if self.index.get(entry.id)?.as_ref() != Some(&entry) {
+                        self.index.upsert(&entry)?;
+                    }
+                    return Ok(());
+                }
+                Err(notepad_vault::Error::Utf8(_)) => {}
+                Err(error) => return Err(error.into()),
             }
-        } else {
-            let id = note_id(relative);
-            if self
-                .index
-                .get(id)?
-                .is_some_and(|entry| entry.path.as_path() == relative)
-            {
-                self.index.remove(id)?;
-            }
+        }
+        let id = note_id(relative);
+        if self
+            .index
+            .get(id)?
+            .is_some_and(|entry| entry.path.as_path() == relative)
+        {
+            self.index.remove(id)?;
         }
         Ok(())
     }
 
     fn remove_empty_dirs(&self, old_base: &Listing) -> Result<()> {
-        let remote = Listing::remote(self.remote)?;
-        let local = {
-            let _guard = self.vault.lock()?;
-            Listing::disk(self.vault.root())?
-        };
+        let remote = Listing::remote(self.remote, self.case_insensitive)?;
+        let local = self.local_listing()?;
         let mut local_dirs = local.dirs;
         let mut remote_dirs = remote.dirs;
         for path in old_base.dirs.iter().rev() {
@@ -872,6 +933,288 @@ pub(crate) fn case_key(path: &str) -> String {
             folded.to_lowercase()
         })
         .collect()
+}
+
+fn sync_paths<'a>(
+    local: &'a Listing,
+    remote: &'a Listing,
+    base: &'a Listing,
+) -> Result<(BTreeSet<&'a str>, BTreeSet<&'a str>)> {
+    let files: BTreeSet<_> = local
+        .files
+        .union(&remote.files)
+        .chain(base.files.iter())
+        .map(String::as_str)
+        .collect();
+    let dirs: BTreeSet<_> = local
+        .dirs
+        .union(&remote.dirs)
+        .chain(base.dirs.iter())
+        .map(String::as_str)
+        .collect();
+    if let Some(path) = files.intersection(&dirs).next() {
+        return Err(Error::Invalid(format!(
+            "file and directory share a path: {path}"
+        )));
+    }
+    Ok((files, dirs))
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum CaseSide {
+    Remote,
+    Local,
+    BaseOnly,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct CaseRename<'a> {
+    pub(crate) old: &'a str,
+    pub(crate) new: &'a str,
+    pub(crate) side: CaseSide,
+}
+
+struct CaseGroup<'a> {
+    first: &'a str,
+    second: Option<&'a str>,
+    ambiguous: bool,
+    directory: bool,
+}
+
+pub(crate) fn plan_case_renames<'a>(
+    local: &'a Listing,
+    remote: &'a Listing,
+    base: &'a Listing,
+) -> Result<Vec<CaseRename<'a>>> {
+    let (files, dirs) = sync_paths(local, remote, base)?;
+    let mut groups = BTreeMap::<_, CaseGroup<'_>>::new();
+    let mut collisions = Vec::new();
+    for (path, mut directory) in files
+        .into_iter()
+        .map(|path| (path, false))
+        .chain(dirs.into_iter().map(|path| (path, true)))
+    {
+        let mut prefix = path;
+        loop {
+            let key = case_key(prefix);
+            let group = groups.entry(key.clone()).or_insert(CaseGroup {
+                first: prefix,
+                second: None,
+                ambiguous: false,
+                directory,
+            });
+            group.directory |= directory;
+            if group.first != prefix {
+                match group.second {
+                    Some(second) => group.ambiguous |= second != prefix,
+                    None => {
+                        group.second = Some(prefix);
+                        collisions.push(key);
+                    }
+                }
+            }
+            // A remote may omit explicit directory entries.
+            let Some((parent, _)) = prefix.rsplit_once('/') else {
+                break;
+            };
+            prefix = parent;
+            directory = true;
+        }
+    }
+
+    let mut renames = Vec::new();
+    for key in collisions {
+        let group = &groups[&key];
+        let first = group.first;
+        let second = group.second.expect("case collision has two spellings");
+        let collision = || Error::Invalid(format!("paths differ only by case: {first}, {second}"));
+        if group.directory || group.ambiguous {
+            return Err(collision());
+        }
+        let (old, new) = match (base.files.contains(first), base.files.contains(second)) {
+            (true, false) => (first, second),
+            (false, true) => (second, first),
+            _ => return Err(collision()),
+        };
+        let new_name = file_name(Path::new(new));
+        if old.rsplit_once('/').map(|(parent, _)| parent)
+            != new.rsplit_once('/').map(|(parent, _)| parent)
+            || new_name.len() > MAX_CASE_HEX_LEN / 2
+            || case_temp_destination(new_name).is_some()
+        {
+            return Err(collision());
+        }
+        let presence =
+            |listing: &Listing| (listing.files.contains(old), listing.files.contains(new));
+        let side = match (presence(local), presence(remote)) {
+            ((false, true), (true, false)) => CaseSide::Remote,
+            ((true, false), (false, true)) => CaseSide::Local,
+            ((false, true), (false, true)) => CaseSide::BaseOnly,
+            _ => return Err(collision()),
+        };
+        renames.push(CaseRename { old, new, side });
+    }
+    Ok(renames)
+}
+
+const CASE_TEMP_PREFIX: &str = ".notepad-case-";
+const MAX_CASE_HEX_LEN: usize = 200;
+
+fn file_name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+}
+
+fn case_temp_destination(name: &str) -> Option<String> {
+    let (id, hex) = name.strip_prefix(CASE_TEMP_PREFIX)?.split_once('-')?;
+    canonical_id(id)?;
+    let pairs = hex.as_bytes().chunks_exact(2);
+    if hex.is_empty()
+        || hex.len() > MAX_CASE_HEX_LEN
+        || !pairs.remainder().is_empty()
+        || !hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    let bytes = pairs
+        .map(|pair| {
+            let high = char::from(pair[0]).to_digit(16)?;
+            let low = char::from(pair[1]).to_digit(16)?;
+            Some((high * 16 + low) as u8)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
+pub(crate) fn recover_case_temps(root: &Path) -> Result<()> {
+    for (path, is_dir) in vault_fs::walk(root, &[])? {
+        if is_dir {
+            continue;
+        }
+        let Some(new) = case_temp_destination(file_name(&path)) else {
+            continue;
+        };
+        if new.contains('/')
+            || validate_path(&new).is_err()
+            || ignored(&new)
+            || case_temp_destination(&new).is_some()
+        {
+            return Err(Error::Invalid(format!(
+                "invalid case rename destination in {}",
+                root.join(&path).display()
+            )));
+        }
+        rename_case_temp(&root.join(&path), &root.join(path.with_file_name(new)))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn rename_case_file(
+    root: &Path,
+    old: &str,
+    new: &str,
+    check_source: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    if !has_exact_file(root, old)? {
+        return Err(Error::Changed(old.into()));
+    }
+    let source = checked(root, old)?;
+    let destination = checked(root, new)?;
+    let parent = source.parent().expect("case rename parent");
+    let new_name = file_name(&destination);
+    if new_name.len() > MAX_CASE_HEX_LEN / 2 || case_temp_destination(new_name).is_some() {
+        return Err(Error::Invalid(format!(
+            "invalid case rename destination: {new}"
+        )));
+    }
+    if has_case_alias(&destination, Some(file_name(&source)))? {
+        return Err(Error::Changed(new.into()));
+    }
+    check_source(&source)?;
+    let mut name = format!("{CASE_TEMP_PREFIX}{}-", NoteId::generate());
+    for byte in new_name.bytes() {
+        write!(name, "{byte:02x}").expect("writing into a String");
+    }
+    let temporary = parent.join(name);
+    rename_vacant(&source, &temporary)?;
+    if let Err(error) = rename_case_temp(&temporary, &destination) {
+        let _ = rename_vacant(&temporary, &source);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn has_exact_file(root: &Path, relative: &str) -> Result<bool> {
+    validate_path(relative)?;
+    let mut parent = root.to_owned();
+    let mut names = relative.split('/').peekable();
+    'components: while let Some(name) = names.next() {
+        let entries = match fs::read_dir(&parent) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(false);
+            }
+            result => result?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name().to_str() == Some(name) {
+                let kind = entry.file_type()?;
+                if names.peek().is_none() {
+                    return Ok(kind.is_file());
+                }
+                if !kind.is_dir() {
+                    return Ok(false);
+                }
+                parent.push(name);
+                continue 'components;
+            }
+        }
+        return Ok(false);
+    }
+    Ok(false)
+}
+
+fn rename_case_temp(temporary: &Path, destination: &Path) -> Result<()> {
+    let occupied = || {
+        Error::Invalid(format!(
+            "case rename destination is occupied for {}",
+            temporary.display()
+        ))
+    };
+    match rename_vacant(temporary, destination) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(occupied()),
+        result => Ok(result?),
+    }
+}
+
+fn has_case_alias(destination: &Path, except: Option<&str>) -> io::Result<bool> {
+    let key = case_key(file_name(destination));
+    for entry in fs::read_dir(destination.parent().expect("case rename parent"))? {
+        if entry?
+            .file_name()
+            .to_str()
+            .is_some_and(|name| Some(name) != except && case_key(name) == key)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn rename_vacant(source: &Path, destination: &Path) -> io::Result<()> {
+    if destination.try_exists()? || has_case_alias(destination, None)? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    // shortcut: another program could create the destination between the check and the rename; acceptable because the window is tiny and the source is our own temp
+    fs::rename(source, destination)
 }
 
 fn has_child(files: &BTreeSet<String>, dirs: &BTreeSet<String>, prefix: &str) -> bool {

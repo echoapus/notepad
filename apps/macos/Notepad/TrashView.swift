@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 垃圾桶檢視：列出已刪除的筆記，提供救回與永久刪除全部功能（ARCHITECTURE 3.4、5.3）
+/// 垃圾桶檢視：列出已刪除的筆記，提供救回與永久刪除功能（ARCHITECTURE 5.5）
 @MainActor
 struct TrashView: View {
     @EnvironmentObject private var appState: AppState
@@ -13,6 +13,9 @@ struct TrashView: View {
     @State private var isLoading: Bool = false
     @State private var restoringID: String?
     @State private var isEmptying: Bool = false
+    @State private var isDeletingNote = false
+    @State private var isConfirmingDeleteNote = false
+    @State private var deleteConfirmation: (core: NotepadCore, entry: TrashEntry)?
     @State private var isConfirmingEmptyTrash: Bool = false
     @State private var emptyConfirmationCore: NotepadCore?
     @State private var errorMessage: String?
@@ -32,7 +35,7 @@ struct TrashView: View {
     }
 
     private var isWorking: Bool {
-        restoringID != nil || isEmptying
+        restoringID != nil || isEmptying || isDeletingNote
     }
 
     var body: some View {
@@ -92,6 +95,18 @@ struct TrashView: View {
         } message: { _ in
             Text("This can’t be undone. The deletions will sync to your other devices.")
         }
+        .alert(
+            "Delete this note permanently?",
+            isPresented: $isConfirmingDeleteNote,
+            presenting: deleteConfirmation
+        ) { confirmation in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete Permanently", role: .destructive) {
+                deletePermanently(confirmation.entry, core: confirmation.core)
+            }
+        } message: { _ in
+            Text("This note will be deleted permanently. This can't be undone.")
+        }
     }
 
     // MARK: - Subviews
@@ -145,9 +160,15 @@ struct TrashView: View {
                         entry: entry,
                         notebookTitle: appState.notebookTitle(for: entry.originalNotebook) ?? "Unfiled",
                         isRestoring: restoringID == entry.id,
-                        isDisabled: isWorking || isLoading
-                    ) {
-                        restore(entry)
+                        isDisabled: isWorking || isLoading,
+                        onRestore: { restore(entry) },
+                        onDelete: { confirmDelete(entry) }
+                    )
+                    .contextMenu {
+                        Button("Delete Permanently…", role: .destructive) {
+                            confirmDelete(entry)
+                        }
+                        .disabled(isWorking || isLoading)
                     }
                 }
             }
@@ -181,7 +202,7 @@ struct TrashView: View {
 
             Spacer()
 
-            if isEmptying {
+            if isEmptying || isDeletingNote {
                 ProgressView()
                     .controlSize(.small)
             }
@@ -283,6 +304,38 @@ struct TrashView: View {
         }
     }
 
+    private func confirmDelete(_ entry: TrashEntry) {
+        guard let core = activeCore, !isWorking, !isLoading else { return }
+        deleteConfirmation = (core, entry)
+        isConfirmingDeleteNote = true
+    }
+
+    private func deletePermanently(_ entry: TrashEntry, core: NotepadCore) {
+        guard activeCore === core, !isWorking else { return }
+        isDeletingNote = true
+        errorMessage = nil
+        statusMessage = nil
+
+        let id = entry.id
+        let title = displayTitle(for: entry)
+        Task {
+            defer { isDeletingNote = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try core.purgeTrashedNote(id: id)
+                }.value
+                guard activeCore === core else { return }
+                entries.removeAll { $0.id == id }
+                statusMessage = "Permanently deleted “\(title)”."
+                notifyChanged()
+                await loadEntries()
+            } catch {
+                guard activeCore === core else { return }
+                errorMessage = formatError(error, fallback: "Couldn’t delete “\(title)”.")
+            }
+        }
+    }
+
     private func notifyChanged() {
         if let onChanged {
             onChanged()
@@ -324,6 +377,7 @@ private struct TrashEntryRow: View {
     let isRestoring: Bool
     let isDisabled: Bool
     let onRestore: () -> Void
+    let onDelete: () -> Void
 
     private var titleText: String {
         entry.title.isEmpty ? "Untitled Note" : entry.title
@@ -374,6 +428,12 @@ private struct TrashEntryRow: View {
             }
 
             Button("Restore", action: onRestore)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isDisabled)
+
+            Button("Delete Permanently…", role: .destructive, action: onDelete)
+                .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(isDisabled)
         }

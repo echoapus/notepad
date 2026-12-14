@@ -1,5 +1,12 @@
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use base64::prelude::{Engine, BASE64_STANDARD};
 use notepad_markdown::RenderOptions;
 use notepad_theme::{builtin_registry, Appearance, Theme};
+use notepad_vault::{fs::checked_path, Note};
+use percent_encoding::percent_decode_str;
 
 #[derive(uniffi::Record)]
 pub struct PreviewContent {
@@ -26,17 +33,97 @@ pub struct EditorPalette {
 
 #[uniffi::export]
 pub fn render_preview(markdown: String, theme_id: String) -> PreviewContent {
-    let theme = theme_by_id(&theme_id);
+    render_with_theme(&markdown, &theme_id, RenderOptions::default())
+}
+
+pub(crate) fn render_with_theme(
+    markdown: &str,
+    theme_id: &str,
+    options: RenderOptions<'_>,
+) -> PreviewContent {
+    let theme = theme_by_id(theme_id);
     let options = RenderOptions {
         theme: theme.id.clone(),
         appearance: theme.appearance,
-        ..RenderOptions::default()
+        ..options
     };
     PreviewContent {
-        body_html: notepad_markdown::render(&markdown, &options),
+        body_html: notepad_markdown::render(markdown, &options),
         theme_css: theme.to_css_variables(),
         data_theme: theme.appearance.as_str().to_owned(),
     }
+}
+
+pub(crate) fn render_export(
+    note: &Note,
+    theme_id: &str,
+    root: &Path,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    let inline = |url: &str| inline_image(root, url);
+    let preview = render_with_theme(
+        &note.text,
+        theme_id,
+        RenderOptions {
+            asset_base_url: String::new(),
+            wiki_link: Some(resolve),
+            inline_image: Some(&inline),
+            standalone: true,
+            ..Default::default()
+        },
+    );
+    let title = notepad_codehl::escape_html(&note.title);
+    let css = include_str!("../../../resources/style.css");
+    let PreviewContent {
+        body_html,
+        theme_css,
+        data_theme,
+    } = preview;
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"{data_theme}\">\n<head>\n\
+         <meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <title>{title}</title>\n<style>\n{css}\n{theme_css}</style>\n</head>\n\
+         <body><main id=\"content\">{body_html}</main></body>\n</html>\n"
+    )
+}
+
+fn inline_image(root: &Path, url: &str) -> Option<String> {
+    const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+    let path = url.split(['?', '#']).next()?;
+    let decoded = percent_decode_str(path).decode_utf8().ok()?;
+    let relative = Path::new(decoded.trim_start_matches("./"));
+    if relative
+        .components()
+        .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
+    {
+        return None;
+    }
+    let mime = match relative
+        .extension()?
+        .to_str()?
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    };
+    let path = checked_path(root, relative).ok()?;
+    let metadata = path.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_IMAGE_BYTES)
+        .then(|| format!("data:{mime};base64,{}", BASE64_STANDARD.encode(bytes)))
 }
 
 #[uniffi::export]

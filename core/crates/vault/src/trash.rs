@@ -267,6 +267,16 @@ impl Vault {
         Ok(original)
     }
 
+    pub fn purge_note(&self, id: NoteId) -> Result<()> {
+        let _guard = self.lock()?;
+        let item = self
+            .trash_items()?
+            .into_iter()
+            .find(|item| item.id == id && !item.is_image)
+            .ok_or(Error::Missing(id))?;
+        self.purge_item(&item)
+    }
+
     pub fn purge_trash(&self, now: SystemTime) -> Result<usize> {
         self.purge(|item| {
             now.duration_since(item.deleted_at)
@@ -282,21 +292,26 @@ impl Vault {
         let _guard = self.lock()?;
         let mut count = 0;
         for item in self.trash_items()?.into_iter().filter(expired) {
-            let metadata = item.metadata_path();
-            let mut operation = TrashOperation(vec![
-                Step::Write(metadata.with_extension("purged"), item.encode()),
-                Step::Remove(item.payload_path()),
-            ]);
-            if !item.is_image {
-                operation.0.push(Step::Remove(
-                    Path::new(".trash/assets").join(item.id.to_string()),
-                ));
-            }
-            operation.0.push(Step::Remove(metadata));
-            operation.run(self)?;
+            self.purge_item(&item)?;
             count += 1;
         }
         Ok(count)
+    }
+
+    // Callers hold the vault lock.
+    fn purge_item(&self, item: &TrashItem) -> Result<()> {
+        let metadata = item.metadata_path();
+        let mut operation = TrashOperation(vec![
+            Step::Write(metadata.with_extension("purged"), item.encode()),
+            Step::Remove(item.payload_path()),
+        ]);
+        if !item.is_image {
+            operation.0.push(Step::Remove(
+                Path::new(".trash/assets").join(item.id.to_string()),
+            ));
+        }
+        operation.0.push(Step::Remove(metadata));
+        operation.run(self)
     }
 }
 

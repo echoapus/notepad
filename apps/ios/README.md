@@ -54,3 +54,10 @@ The English interface, Todo screen, and interactive WidgetKit widget have been i
 6. Queue a completion with the app in the background, then insert a different Markdown item above it in Files. On returning to Notepad, check that the uniquely matching item completes. Repeat with two matching texts away from the original index and verify that neither is completed. Try several widget checkboxes in quick succession and verify that all queued changes apply.
 7. To verify retry behavior, use a disposable vault and make the note unwritable or change it between the app’s read and conditional save. Confirm that the app leaves the change pending, restore write access, and reactivate the app to verify that it retries.
 8. With the widget configured, save a non-todo note and check that the App Group’s `todo.json` keeps its modification time. Remove the snapshot file and refresh Notes. Check that the app recreates it even if there are no open todos.
+
+## Kanban, Calendar, links, and export
+
+- Notes with `kanban: true` open as boards. Use **Edit as Text** to switch to Markdown. Touch and hold a card to edit, move, or delete it. Moving a card into the last column marks it complete, and moving it out reopens it.
+- **Calendar** opens a Monday-first month grid. Select a marked date to see notes created or modified on that date in your local time zone.
+- In Preview, follow `[[wiki links]]` or open **More Actions → Linked from** to see notes that link to the current note. The menu appears when there are backlinks.
+- Open **Export** in the note toolbar to share the saved note as an HTML or PDF file.

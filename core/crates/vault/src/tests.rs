@@ -350,6 +350,42 @@ fn trash_persists_deletion_time_restores_and_purges_on_open() -> Result<()> {
 }
 
 #[test]
+fn purging_one_trashed_note_leaves_other_notes_and_images() -> Result<()> {
+    let scratch = Scratch::new()?;
+    let vault = Vault::open(&scratch.0)?;
+    let first = vault.create_note("First", None)?;
+    let second = vault.create_note("Second", None)?;
+    let live = vault.create_note("Live", None)?;
+    let bundled = vault.add_asset(first, b"bundled", "png")?;
+    let unused = PathBuf::from(vault.add_asset(live, b"unused", "png")?);
+    let image = canonical_id(stem(&unused)).unwrap();
+    vault.trash_unused_images(&[unused])?;
+    vault.delete_note(first)?;
+    vault.delete_note(second)?;
+
+    let before = vault.list_trash()?;
+    for id in [live, image, NoteId::generate()] {
+        assert!(matches!(vault.purge_note(id), Err(Error::Missing(missing)) if missing == id));
+    }
+    assert_eq!(vault.list_trash()?, before);
+    assert_eq!(vault.read_note(live)?.title, "Live");
+
+    vault.purge_note(first)?;
+    assert!(matches!(vault.restore(first), Err(Error::Missing(id)) if id == first));
+    assert!(!vault.root().join(format!(".trash/{first}.md")).exists());
+    assert!(!vault.root().join(".trash").join(bundled).exists());
+    assert!(vault
+        .root()
+        .join(format!(".trash/{first}.purged"))
+        .is_file());
+    assert_eq!(vault.list_trash()?.len(), 2);
+    vault.restore(second)?;
+    assert_eq!(vault.read_note(second)?.title, "Second");
+    assert_eq!(vault.list_trash()?[0].id, image);
+    Ok(())
+}
+
+#[test]
 fn imported_note_with_assets_keeps_its_id_when_restored_to_root() -> Result<()> {
     let scratch = Scratch::new()?;
     let vault = Vault::open(&scratch.0)?;

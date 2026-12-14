@@ -159,6 +159,16 @@ a:focus-visible {
   color: var(--link-hover);
 }
 
+.wikilink {
+  color: var(--link);
+}
+
+.wikilink.missing {
+  color: var(--muted);
+  text-decoration: underline dashed;
+  text-underline-offset: 0.18em;
+}
+
 a:focus-visible,
 button:focus-visible {
   outline: 2px solid var(--accent);

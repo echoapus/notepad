@@ -110,7 +110,7 @@ struct FormatToolbar: View {
                         FormatIconButton(
                             systemImage: "chevron.left.forwardslash.chevron.right",
                             accessibilityLabel: "Inline Code",
-                            helpText: "Inline Code (⌘⇧E)",
+                            helpText: "Inline Code (⌘⇧I)",
                             isActive: controller.formatState.inlineCode,
                             isDisabled: isDisabled
                         ) {

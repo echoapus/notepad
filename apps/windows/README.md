@@ -2,7 +2,7 @@
 
 Phase 1 covers notebooks, multiple editor tabs, Markdown formatting and preview, light and dark themes, and trash. The app creates its vault at `%USERPROFILE%\Documents\Notepad` on first launch. It uses the repository's Rust core and stores notes as UTF-8 Markdown.
 
-Phase 2 implements WebDAV and local folder sync. Phase 3 adds Kanban boards and the All Notes, Kanban, Todo, and Calendar sidebar shortcuts. The Windows app has yet to be built. Trash supports restoring notes and permanently emptying the entire trash. Single-note permanent deletion requires a core API that is currently unavailable.
+Phase 2 implements WebDAV and local folder sync. Phase 3 adds Kanban boards and the All Notes, Kanban, Todo, and Calendar sidebar shortcuts. The Windows app has yet to be built. In Markdown preview, click a resolved wiki link such as `[[Note title]]` or a title under **Linked from** to open that note in a tab. Trash supports restoring notes, permanently deleting individual notes, and emptying Trash. **Export HTML** saves a standalone HTML file to `%USERPROFILE%\Downloads` and reveals it in File Explorer. Use **Print / Save as PDF** in preview to open the print dialog.
 
 ## Build on Windows
 

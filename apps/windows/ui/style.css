@@ -130,6 +130,7 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .image-picker input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
 .notice { gap: 8px; padding: 8px 12px; background: var(--notice); border-bottom: 1px solid var(--line); }
 .notice span { flex: 1; }
+.export-notice span { overflow-wrap: anywhere; }
 .empty { margin: auto; color: var(--muted); }
 
 .editor {
@@ -165,6 +166,10 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .editor textarea:focus-visible { outline-offset: -2px; }
 .editor textarea::selection { background: var(--selection, var(--selected)); color: var(--editor-fg, var(--text)); }
 .preview { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--editor-bg, var(--surface)); }
+.backlinks { max-height: 144px; overflow: auto; padding: 6px 12px; border-top: 1px solid var(--line); }
+.backlinks h2 { margin: 0 0 4px; font-size: 13px; }
+.backlinks ul { list-style: none; margin: 0; padding: 0; }
+.backlinks button { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .status {
     justify-content: space-between;
     gap: 10px;
@@ -182,6 +187,8 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .trash h1 { margin: 0; font-size: 19px; }
 .trash ul { padding: 0; }
 .trash li { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.trash li > div:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.trash-actions { display: flex; gap: 6px; }
 .trash small { display: block; color: var(--muted); }
 
 @media (forced-colors: active) {

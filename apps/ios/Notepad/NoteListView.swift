@@ -7,6 +7,7 @@ struct NoteListView: View {
     @Binding var isShowingSettings: Bool
     @Binding var selection: String?
     let openTodo: () -> Void
+    let openCalendar: () -> Void
     @State private var nameRequest: NameRequest?
     @State private var name = ""
     @State private var isNaming = false
@@ -21,6 +22,9 @@ struct NoteListView: View {
         List(selection: $selection) {
             Button(action: openTodo) {
                 Label("Todo", systemImage: "checklist")
+            }
+            Button(action: openCalendar) {
+                Label("Calendar", systemImage: "calendar")
             }
             ForEach(model.notebooks, id: \.id) { notebook in
                 let notebookNotes = groups.byNotebook[notebook.id] ?? []

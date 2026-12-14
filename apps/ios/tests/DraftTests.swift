@@ -75,4 +75,30 @@ final class DraftTests: XCTestCase {
         XCTAssertTrue(doc.text.contains("before move"))
         XCTAssertTrue(doc.text.contains("after move"))
     }
+
+    @MainActor
+    func testBoardConflictReloadsCanonicallyEquivalentDiskText() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try NotepadCore.open(vaultPath: directory.path)
+        let note = try core.createNote(title: "Board", notebook: "")
+        let header = "---\nkanban: true\n---\n## To Do\n"
+        _ = try core.saveNote(id: note.id, text: header + "- [ ] Caf\u{00E9}\n")
+        let editor = NoteEditorController(noteID: note.id)
+        editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(editor.isLoaded)
+
+        let snapshot = editor.text
+        _ = try core.saveNote(id: note.id, text: header + "- [ ] Cafe\u{0301}\n")
+        let updated = try kanbanAddCard(text: snapshot, column: 0, cardText: "New Card")
+        XCTAssertThrowsError(try core.saveNoteIfUnchanged(id: note.id, text: updated, expected: snapshot)) { error in
+            XCTAssertTrue(NoteEditorController.isExternalModificationError(error))
+        }
+
+        await editor.reloadFromDiskIfClean()?.value
+        XCTAssertEqual(Array(editor.text.utf8), Array(try core.readNote(id: note.id).text.utf8))
+    }
 }

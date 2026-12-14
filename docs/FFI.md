@@ -62,6 +62,12 @@ impl NotepadCore {
     pub fn move_note(&self, id: String, notebook: String) -> Result<NoteSummary, CoreError>;    // 只改 front matter 的 notebook；檔案不動；筆記本不存在時 NotFound
     pub fn delete_note(&self, id: String) -> Result<(), CoreError>;                              // 移到垃圾桶（連同圖片）
 
+    // Wiki 連結、筆記預覽與匯出（ARCHITECTURE 6.3.1、6.3.2）
+    pub fn render_note_preview(&self, id: String, markdown: String, theme_id: String) -> Result<PreviewContent, CoreError>; // markdown 可傳入未儲存的內容；依來源筆記解析 wiki 連結
+    pub fn backlinks(&self, id: String) -> Result<Vec<NoteSummary>, CoreError>;                 // 解析後指向此筆記的其他現存筆記，依標題、ID 排序
+    pub fn resolve_wiki_link(&self, from_id: String, title: String) -> Result<Option<String>, CoreError>; // 回傳目標筆記的 ULID；找不到目標時為 None
+    pub fn export_html(&self, id: String, theme_id: String) -> Result<String, CoreError>;        // 將已儲存的筆記匯出為含樣式與可內嵌圖片的完整 HTML 文件
+
     // 圖片
     pub fn add_asset(&self, note_id: String, bytes: Vec<u8>, ext: String) -> Result<String, CoreError>;        // 回傳 Markdown 用的相對路徑
     pub fn add_asset_from_path(&self, note_id: String, path: String) -> Result<String, CoreError>;
@@ -71,6 +77,7 @@ impl NotepadCore {
     // 垃圾桶
     pub fn list_trash(&self) -> Result<Vec<TrashEntry>, CoreError>;
     pub fn restore_note(&self, id: String) -> Result<NoteSummary, CoreError>;
+    pub fn purge_trashed_note(&self, id: String) -> Result<(), CoreError>;                     // 永久刪除一則垃圾桶筆記及隨附圖片；垃圾桶內沒有此筆記時為 NotFound
     pub fn empty_trash(&self) -> Result<u32, CoreError>;
     pub fn purge_trash(&self) -> Result<u32, CoreError>;                                         // 清掉超過 30 天的；App 啟動時呼叫
 
@@ -211,6 +218,8 @@ WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_
 ```
 
 Swift 端組預覽頁：讀 App bundle 內的 `preview.html`，把 `/*THEME_VARS*/` 換成 `theme_css`、`<!--BODY-->` 換成 `body_html`、`<html data-theme>` 設成 `data_theme`；`style.css`、`mermaid.min.js` 以相對路徑從 bundle 載入（`mermaid.min.js` 只在頁面有 `pre.mermaid` 時由內嵌腳本動態載入）（不改動內嵌腳本，CSP 雜湊才有效）。`vault://` 由 `WKURLSchemeHandler` 對應到 Vault 資料夾。
+
+`render_note_preview`、`backlinks`、`resolve_wiki_link` 與 `export_html` 都要求傳入仍在 Vault 內的筆記 ID。ID 格式錯誤時回傳 `InvalidInput`，找不到筆記時回傳 `NotFound`。`render_note_preview` 把已解析的 wiki 連結輸出為 `notepad-note:<ULID>`。獨立的 `render_preview` 將 wiki 連結顯示為未解析的文字標籤。
 
 ## 6. 執行緒
 

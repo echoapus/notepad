@@ -2,31 +2,44 @@
 
 pub use notepad_theme::Appearance;
 
+use std::ops::Range;
+
 use pulldown_cmark::html;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 
+type Resolver<'a> = dyn Fn(&str) -> Option<String> + 'a;
+
 /// Markdown 預覽渲染選項。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RenderOptions {
+#[derive(Clone)]
+pub struct RenderOptions<'a> {
     /// 相對圖片與連結路徑的基底位址（預設為 `"vault://"`）。
     pub asset_base_url: String,
     /// 配色主題名稱或 ID（例如 `"default"`、`"solarized"`、`"nord"`，預設為 `"default"`）。
     pub theme: String,
     /// 外觀模式（淺色／深色，預設為 `Appearance::Light`）。
     pub appearance: Appearance,
+    /// 依筆記標題查找 wiki 連結的目標 ID。
+    pub wiki_link: Option<&'a Resolver<'a>>,
+    /// 將相對圖片路徑替換成內嵌圖片 URL。
+    pub inline_image: Option<&'a Resolver<'a>>,
+    /// 輸出可獨立開啟的 HTML，不依賴 App 的連結或腳本。
+    pub standalone: bool,
 }
 
-impl Default for RenderOptions {
+impl Default for RenderOptions<'_> {
     fn default() -> Self {
         Self {
             asset_base_url: "vault://".to_string(),
             theme: "default".to_string(),
             appearance: Appearance::Light,
+            wiki_link: None,
+            inline_image: None,
+            standalone: false,
         }
     }
 }
 
-impl RenderOptions {
+impl RenderOptions<'_> {
     /// 依主題與外觀解析對應的 `syntect` 程式碼上色主題名稱。
     pub fn syntect_theme_name(&self) -> String {
         if let Some(theme) = notepad_theme::get(&self.theme, self.appearance) {
@@ -80,6 +93,181 @@ fn split_first_line(s: &str) -> Option<(&str, &str)> {
     Some((line, &s[idx + 1..]))
 }
 
+/// 依出現順序擷取一般文字中的 wiki 連結標題。
+pub fn wiki_links(md: &str) -> Vec<String> {
+    let mut titles = Vec::new();
+    for (event, wiki_text) in markdown_events(strip_front_matter(md)) {
+        if let (Event::Text(text), true) = (event, wiki_text) {
+            titles.extend(wiki_matches(&text).map(|(_, title, _)| title.to_owned()));
+        }
+    }
+    titles
+}
+
+fn markdown_events(body: &str) -> impl Iterator<Item = (Event<'_>, bool)> {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_FOOTNOTES;
+    let mut events: Vec<(Event<'_>, bool, usize)> = Vec::new();
+    let mut excluded_depth = 0;
+    let mut inline_tags = Vec::new();
+    // Only paired inline HTML tags suppress wiki links in their contents.
+    for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
+        match &event {
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => {
+                inline_tags.clear();
+                excluded_depth += 1;
+            }
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => excluded_depth += 1,
+            Event::End(TagEnd::CodeBlock | TagEnd::HtmlBlock | TagEnd::Link | TagEnd::Image) => {
+                excluded_depth -= 1;
+            }
+            Event::InlineHtml(raw) if excluded_depth == 0 => match inline_html_tag(raw) {
+                Some((name, false)) => inline_tags.push((name, events.len())),
+                Some((name, true)) => {
+                    if let Some(index) = inline_tags.iter().rposition(|(open, _)| *open == name) {
+                        let opening = inline_tags[index].1;
+                        events[opening].2 = events.len();
+                        inline_tags.truncate(index);
+                    }
+                }
+                None => {}
+            },
+            Event::Start(
+                Tag::Paragraph
+                | Tag::Heading { .. }
+                | Tag::TableCell
+                | Tag::Item
+                | Tag::List(_)
+                | Tag::BlockQuote(_)
+                | Tag::FootnoteDefinition(_),
+            )
+            | Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::TableCell
+                | TagEnd::Item
+                | TagEnd::List(_)
+                | TagEnd::BlockQuote(_)
+                | TagEnd::FootnoteDefinition(_),
+            ) => {
+                inline_tags.clear();
+            }
+            _ => {}
+        }
+        let wiki_text = excluded_depth == 0
+            && matches!(&event, Event::Text(_))
+            && !escaped_bracket(body, range.start);
+        events.push((event, wiki_text, 0));
+    }
+    let mut events = events
+        .into_iter()
+        .enumerate()
+        .scan(0, |html_end, (index, (event, wiki_text, closing))| {
+            *html_end = (*html_end).max(closing);
+            Some((event, wiki_text && index >= *html_end))
+        })
+        .peekable();
+    std::iter::from_fn(move || {
+        match events.next()? {
+            (Event::Text(text), true) => {
+                // 方括號可能分成數個 Text 事件，合併時保留逸出方括號的邊界。
+                let mut merged = None;
+                while let Some((Event::Text(next), true)) = events.peek() {
+                    merged
+                        .get_or_insert_with(|| text.to_string())
+                        .push_str(next);
+                    events.next();
+                }
+                Some((Event::Text(merged.map_or(text, CowStr::from)), true))
+            }
+            (event, _) => Some((event, false)),
+        }
+    })
+}
+
+fn escaped_bracket(body: &str, start: usize) -> bool {
+    let bytes = body.as_bytes();
+    if !matches!(bytes.get(start), Some(b'[' | b']')) {
+        return false;
+    }
+    let backslashes = bytes[..start]
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'\\')
+        .count();
+    backslashes % 2 == 1
+}
+
+fn inline_html_tag(raw: &str) -> Option<(String, bool)> {
+    let raw = raw.strip_prefix('<')?;
+    let closing = raw.starts_with('/');
+    let tag = raw.strip_prefix('/').unwrap_or(raw);
+    if !tag.starts_with(|c: char| c.is_ascii_alphabetic()) || tag.ends_with("/>") {
+        return None;
+    }
+    let name = tag
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))
+        .next()?
+        .to_ascii_lowercase();
+    (!matches!(
+        name.as_str(),
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    ))
+    .then_some((name, closing))
+}
+
+fn wiki_matches(text: &str) -> impl Iterator<Item = (Range<usize>, &str, &str)> {
+    let mut offset = 0;
+    std::iter::from_fn(move || loop {
+        let mut start = offset + text[offset..].find("[[")?;
+        let end = start + 2 + text[start + 2..].find("]]")?;
+        if let Some(inner) = text[start + 1..end].rfind("[[") {
+            start += 1 + inner;
+        }
+        offset = end + 2;
+        let inner = &text[start + 2..end];
+        let (title, label) = match inner.split_once('|') {
+            Some((title, label)) => (title.trim(), label),
+            None => (inner.trim(), inner.trim()),
+        };
+        if !title.is_empty() {
+            let label = if label.trim().is_empty() {
+                title
+            } else {
+                label
+            };
+            return Some((start..offset, title, label));
+        }
+    })
+}
+
+fn render_wiki_link(title: &str, label: &str, opts: &RenderOptions<'_>) -> String {
+    let label = notepad_codehl::escape_html(label);
+    match opts.wiki_link.and_then(|resolve| resolve(title)) {
+        Some(_) if opts.standalone => format!("<span class=\"wikilink\">{label}</span>"),
+        Some(id) => {
+            let id = notepad_codehl::escape_html(&id);
+            format!("<a class=\"wikilink\" href=\"notepad-note:{id}\">{label}</a>")
+        }
+        None => format!("<span class=\"wikilink missing\">{label}</span>"),
+    }
+}
+
 struct CodeBlockBuffer {
     lang: String,
     code: String,
@@ -93,22 +281,15 @@ struct CodeBlockBuffer {
 /// - 其他程式碼區塊輸出為含語言標籤與複製按鈕的 `.codebox`，並由 `notepad-codehl` 上色
 /// - 相對圖片與連結路徑補上 `opts.asset_base_url` 並做必要的百分比編碼
 /// - 筆記內的原始 HTML 一律逸出為純文字，並中和危險協定（如 `javascript:`）
-pub fn render(md: &str, opts: &RenderOptions) -> String {
+pub fn render(md: &str, opts: &RenderOptions<'_>) -> String {
     let body = strip_front_matter(md);
     let syntect_theme = opts.syntect_theme_name();
 
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_TASKLISTS);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_FOOTNOTES);
-
-    let parser = Parser::new_ext(body, options);
     let mut transformed: Vec<Event<'_>> = Vec::new();
     let mut in_code_block: Option<CodeBlockBuffer> = None;
     let mut in_html_block: Option<String> = None;
 
-    for event in parser {
+    for (event, wiki_text) in markdown_events(body) {
         if in_code_block.is_some() {
             match event {
                 Event::Text(text) => {
@@ -118,7 +299,12 @@ pub fn render(md: &str, opts: &RenderOptions) -> String {
                 }
                 Event::End(TagEnd::CodeBlock) => {
                     if let Some(done) = in_code_block.take() {
-                        let html_chunk = render_code_block(&done.lang, &done.code, &syntect_theme);
+                        let html_chunk = render_code_block(
+                            &done.lang,
+                            &done.code,
+                            &syntect_theme,
+                            opts.standalone,
+                        );
                         transformed.push(Event::Html(CowStr::from(html_chunk)));
                     }
                 }
@@ -167,6 +353,21 @@ pub fn render(md: &str, opts: &RenderOptions) -> String {
             Event::Html(raw) | Event::InlineHtml(raw) => {
                 transformed.push(Event::Text(raw));
             }
+            Event::Text(text) if wiki_text => {
+                let mut offset = 0;
+                for (range, title, label) in wiki_matches(&text) {
+                    if offset < range.start {
+                        transformed.push(Event::Text(text[offset..range.start].to_owned().into()));
+                    }
+                    transformed.push(Event::Html(render_wiki_link(title, label, opts).into()));
+                    offset = range.end;
+                }
+                if offset == 0 {
+                    transformed.push(Event::Text(text));
+                } else if offset < text.len() {
+                    transformed.push(Event::Text(text[offset..].to_owned().into()));
+                }
+            }
             Event::Start(Tag::Link {
                 link_type,
                 dest_url,
@@ -176,7 +377,7 @@ pub fn render(md: &str, opts: &RenderOptions) -> String {
                 let rewritten = if matches!(link_type, LinkType::Email) {
                     dest_url
                 } else {
-                    CowStr::from(rewrite_url(&dest_url, &opts.asset_base_url, false))
+                    CowStr::from(rewrite_url(&dest_url, opts, false))
                 };
                 transformed.push(Event::Start(Tag::Link {
                     link_type,
@@ -191,7 +392,7 @@ pub fn render(md: &str, opts: &RenderOptions) -> String {
                 title,
                 id,
             }) => {
-                let rewritten = CowStr::from(rewrite_url(&dest_url, &opts.asset_base_url, true));
+                let rewritten = CowStr::from(rewrite_url(&dest_url, opts, true));
                 transformed.push(Event::Start(Tag::Image {
                     link_type,
                     dest_url: rewritten,
@@ -212,7 +413,7 @@ fn extract_fence_lang(info: &str) -> &str {
     info.split_whitespace().next().unwrap_or("")
 }
 
-fn render_code_block(lang: &str, code: &str, syntect_theme: &str) -> String {
+fn render_code_block(lang: &str, code: &str, syntect_theme: &str, standalone: bool) -> String {
     if lang.eq_ignore_ascii_case("mermaid") {
         let escaped = notepad_codehl::escape_html(code);
         return format!("<pre class=\"mermaid\">{escaped}</pre>\n");
@@ -227,14 +428,18 @@ fn render_code_block(lang: &str, code: &str, syntect_theme: &str) -> String {
     out.push_str(&escaped_lang);
     out.push_str("\"><div class=\"codebox-header\"><span class=\"codebox-lang\">");
     out.push_str(&escaped_lang);
-    out.push_str("</span><button class=\"codebox-copy\" type=\"button\">Copy</button>");
+    out.push_str("</span>");
+    if !standalone {
+        out.push_str("<button class=\"codebox-copy\" type=\"button\">Copy</button>");
+    }
     out.push_str("</div><pre><code>");
     out.push_str(&highlighted);
     out.push_str("</code></pre></div>\n");
     out
 }
 
-fn rewrite_url(url: &str, asset_base_url: &str, is_image: bool) -> String {
+fn rewrite_url(url: &str, opts: &RenderOptions<'_>, is_image: bool) -> String {
+    let asset_base_url = &opts.asset_base_url;
     let trimmed = url.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -249,6 +454,7 @@ fn rewrite_url(url: &str, asset_base_url: &str, is_image: bool) -> String {
     if let Some(scheme) = extract_scheme(trimmed) {
         return match scheme.as_str() {
             "javascript" | "vbscript" => neutralized_url(is_image),
+            "notepad-note" if opts.standalone => neutralized_url(is_image),
             "data" => {
                 if !is_image && is_dangerous_data_url(trimmed) {
                     neutralized_url(is_image)
@@ -260,6 +466,14 @@ fn rewrite_url(url: &str, asset_base_url: &str, is_image: bool) -> String {
         };
     }
 
+    if is_image {
+        if let Some(inlined) = opts.inline_image.and_then(|inline| inline(trimmed)) {
+            return inlined;
+        }
+    }
+    if opts.standalone {
+        return trimmed.to_string();
+    }
     join_asset_url(asset_base_url, trimmed)
 }
 
@@ -359,6 +573,126 @@ fn percent_encode_relative_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wiki_links_render_with_escaped_labels_and_missing_targets() {
+        let md = "Before [[ One ]][[筆記|< & >]] [[Missing|Unknown]] [[ |blank]] after.";
+        let resolve = |title: &str| match title {
+            "One" => Some("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            "筆記" => Some("escaped\"&".to_owned()),
+            _ => None,
+        };
+        let html = render(
+            md,
+            &RenderOptions {
+                wiki_link: Some(&resolve),
+                ..Default::default()
+            },
+        );
+        assert!(html.contains(concat!(
+            "<a class=\"wikilink\" href=\"notepad-note:01ARZ3NDEKTSV4RRFFQ69G5FAV\">One</a>",
+            "<a class=\"wikilink\" href=\"notepad-note:escaped&quot;&amp;\">&lt; &amp; &gt;</a>"
+        )));
+        assert!(html.contains("<span class=\"wikilink missing\">Unknown</span> [[ |blank]]"));
+        assert_eq!(wiki_links(md), ["One", "筆記", "Missing"]);
+        assert!(render("[[One]]", &RenderOptions::default())
+            .contains("<span class=\"wikilink missing\">One</span>"));
+        assert!(render("[One](notepad-note:123)", &RenderOptions::default())
+            .contains("<a href=\"notepad-note:123\">One</a>"));
+    }
+
+    #[test]
+    fn wiki_links_skip_code_links_images_front_matter_and_html() {
+        let md = r#"---
+title: [[Metadata]]
+---
+`[[Inline code]]` [label [[Link text]]](https://example.com) ![alt [[Image text]]](a.png)
+
+```
+[[Fenced code]]
+```
+
+    [[Indented code]]
+
+<div>[[HTML block]]</div>
+
+Text <span title="[[Attribute]]">[[Inline HTML]]</span> \[[Escaped]] [[Visible]]
+"#;
+        assert_eq!(wiki_links(md), ["Visible"]);
+        let html = render(md, &RenderOptions::default());
+        assert_eq!(html.matches("class=\"wikilink missing\"").count(), 1);
+        assert!(html.contains("[[Escaped]]"));
+        assert!(html.contains("[[Inline HTML]]"));
+    }
+
+    #[test]
+    fn wiki_links_find_inner_openings_and_use_titles_for_blank_labels() {
+        let md = "See [[draft and [[Target]], [[[Target]]], [[ |blank [[Target]], \
+                  [[Target|]], and [[Missing|   ]].";
+        assert_eq!(
+            wiki_links(md),
+            ["Target", "Target", "Target", "Target", "Missing"]
+        );
+        let resolve = |title: &str| (title == "Target").then(|| "id".to_owned());
+        let html = render(
+            md,
+            &RenderOptions {
+                wiki_link: Some(&resolve),
+                ..Default::default()
+            },
+        );
+        let link = "<a class=\"wikilink\" href=\"notepad-note:id\">Target</a>";
+        assert_eq!(html.matches(link).count(), 4);
+        assert!(html.contains(&format!("[[draft and {link}, [{link}], [[ |blank {link}")));
+        assert!(html.contains("<span class=\"wikilink missing\">Missing</span>"));
+    }
+
+    #[test]
+    fn wiki_links_only_skip_contents_of_paired_inline_html() {
+        let md = "# Vec<T> [[Heading]]\n\n\
+                  Use Option<String> [[Prose]] or notepad-note:<ULID> [[Placeholder]].\n\n\
+                  - Use Vec<T> [[Parent]]\n  - See [[Child]] </T>\n\n\
+                  | Header |\n| --- |\n| Vec<T> [[Cell]] |\n\n\
+                  Text <SPAN><b>[[HTML]]</b> [[Still HTML]]</span> [[After]].";
+        assert_eq!(
+            wiki_links(md),
+            [
+                "Heading",
+                "Prose",
+                "Placeholder",
+                "Parent",
+                "Child",
+                "Cell",
+                "After"
+            ]
+        );
+        let html = render(md, &RenderOptions::default());
+        assert_eq!(html.matches("class=\"wikilink missing\"").count(), 7);
+        assert!(html.contains("[[HTML]]"));
+        assert!(html.contains("[[Still HTML]]"));
+    }
+
+    #[test]
+    fn wiki_links_respect_escapes_on_each_bracket() {
+        for escaped in [
+            r"\[[Escaped]]",
+            r"\[\[Escaped]]",
+            r"\[\[Escaped\]\]",
+            r"[\[Escaped]]",
+            r"[[Escaped\]]",
+            r"[[Escaped]\]",
+        ] {
+            let md = format!(r"{escaped} [[Visible]] \\[[Even]]");
+            assert_eq!(wiki_links(&md), ["Visible", "Even"], "{md}");
+            let html = render(&md, &RenderOptions::default());
+            assert!(html.contains("[[Escaped]]"), "{html}");
+            assert_eq!(
+                html.matches("class=\"wikilink missing\"").count(),
+                2,
+                "{html}"
+            );
+        }
+    }
 
     #[test]
     fn front_matter_is_skipped_at_file_start() {

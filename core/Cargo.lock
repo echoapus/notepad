@@ -1414,6 +1414,7 @@ dependencies = [
 name = "notepad-ffi"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "notepad-codehl",
  "notepad-format",
  "notepad-highlight",

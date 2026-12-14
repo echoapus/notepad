@@ -180,6 +180,7 @@ private struct EditorTabContentView: View {
 
 private struct PreviewTabContentView: View {
     @EnvironmentObject private var appState: AppState
+    @State private var backlinks: [NoteSummary] = []
 
     let tab: NoteTab
     @ObservedObject var controller: EditorController
@@ -196,10 +197,12 @@ private struct PreviewTabContentView: View {
                 if controller.isLoaded {
                     PreviewView(
                         tabID: tab.id,
+                        noteID: tab.noteID,
                         noteTitle: tab.title,
                         markdown: controller.text,
                         themeID: appState.themeID,
                         vaultPath: vaultPath,
+                        vaultRevision: appState.vaultRevision,
                         initialScrollPosition: tab.scrollPosition,
                         appState: appState,
                         onScrollPositionChange: { scrollY in
@@ -227,6 +230,47 @@ private struct PreviewTabContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if controller.isLoaded && !backlinks.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Linked from")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(backlinks, id: \.id) { note in
+                                Button {
+                                    appState.openNote(note)
+                                } label: {
+                                    Text(note.title.isEmpty ? "Untitled Note" : note.title)
+                                        .lineLimit(1)
+                                        .frame(height: 22)
+                                }
+                                .buttonStyle(.link)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: CGFloat(min(backlinks.count, 4)) * 22)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+        }
+        .task(id: appState.vaultRevision) {
+            guard let core = appState.core else {
+                backlinks = []
+                return
+            }
+            let revision = appState.vaultRevision
+            let id = tab.noteID
+            let notes = await Task.detached(priority: .userInitiated) {
+                (try? core.backlinks(id: id)) ?? []
+            }.value
+            guard !Task.isCancelled, appState.core === core, appState.vaultRevision == revision else { return }
+            backlinks = notes
         }
         .onAppear {
             if !controller.isLoaded && controller.loadError == nil {

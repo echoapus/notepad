@@ -3,7 +3,7 @@ use notepad_windows_api::{NoteSummary, NotebookInfo, TreeOrder};
 use serde_json::json;
 use wasm_bindgen::JsCast;
 
-use crate::bridge::invoke;
+use crate::bridge::{invoke, purge_trashed_note};
 use crate::kanban::new_board;
 use crate::state::{App, CALENDAR_TAB, TODO_TAB};
 
@@ -438,20 +438,30 @@ pub(crate) fn Trash(app: App) -> impl IntoView {
                 <For each=move || app.trash.get() key=|item| (item.id.clone(), item.deleted_unix, item.title.clone())
                     children=move |item| {
                         let id = item.id;
+                        let purge_id = id.clone();
                         let deleted = js_sys::Date::new(&((item.deleted_unix as f64 * 1000.0).into()));
                         view! {
                             <li>
                                 <div><strong>{item.title}</strong><small>{String::from(deleted.to_locale_date_string("en", &js_sys::Object::new().into()))}</small></div>
-                                <button type="button" disabled=move || app.busy.get()
-                                    on:click=move |_| {
-                                        app.mutate::<NoteSummary>(
-                                            "restore_note",
-                                            json!({ "id": id }),
-                                            vec![],
-                                        );
-                                    }>
-                                    "Restore"
-                                </button>
+                                <div class="trash-actions">
+                                    <button type="button" disabled=move || app.busy.get()
+                                        on:click=move |_| {
+                                            app.mutate::<NoteSummary>(
+                                                "restore_note",
+                                                json!({ "id": id }),
+                                                vec![],
+                                            );
+                                        }>
+                                        "Restore"
+                                    </button>
+                                    <button type="button" disabled=move || app.busy.get()
+                                        on:click=move |_| if confirm("This note will be deleted permanently. This can't be undone.") {
+                                            let id = purge_id.clone();
+                                            app.run(move || purge_trashed_note(id));
+                                        }>
+                                        "Delete permanently"
+                                    </button>
+                                </div>
                             </li>
                         }
                     }/>

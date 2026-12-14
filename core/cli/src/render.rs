@@ -242,6 +242,7 @@ fn cmd_render(args: &[String]) -> Result<(), CliError> {
         theme: render_theme,
         appearance: theme.appearance,
         asset_base_url: local_asset_base(&parsed.input)?,
+        ..RenderOptions::default()
     };
     let body_html = notepad_markdown::render(&markdown, &opts);
     let html = assemble_standalone_html(&template, &style_css, &mermaid_js, &theme, &body_html)?;

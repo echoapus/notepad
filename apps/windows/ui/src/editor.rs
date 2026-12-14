@@ -4,14 +4,15 @@ use js_sys::{Date, Uint8Array};
 use leptos::html::{self, Textarea};
 use leptos::prelude::*;
 use notepad_windows_api::{
-    FormatCommand, FormatStateInfo, HighlightResult, ListType, StyledSpan, TextEdit, WordStats,
+    FormatCommand, FormatStateInfo, HighlightResult, ListType, NoteSummary, StyledSpan, TextEdit,
+    WordStats,
 };
 use serde_json::json;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{HtmlTextAreaElement, KeyboardEvent};
 
-use crate::bridge::{delay, invoke, io_error, replace_text};
+use crate::bridge::{self, delay, invoke, io_error, print_preview, replace_text};
 use crate::editor_keys::{byte_offset, key_edit};
 use crate::state::{App, DiskChange, Mode};
 
@@ -27,11 +28,13 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     };
     let text = Memo::new(move |_| tab().map(|tab| tab.text).unwrap_or_default());
     let preview = Memo::new(move |_| tab().is_some_and(|tab| tab.mode == Mode::Preview));
-    let deleted = move || tab().is_some_and(|tab| matches!(tab.disk, Some(DiskChange::Deleted)));
+    let deleted =
+        Memo::new(move |_| tab().is_some_and(|tab| matches!(tab.disk, Some(DiskChange::Deleted))));
     let textarea = NodeRef::<Textarea>::new();
     let overlay = NodeRef::<html::Pre>::new();
     let spans = RwSignal::new(None::<(String, String, Vec<StyledSpan>)>);
     let preview_url = RwSignal::new(None::<String>);
+    let backlinks = RwSignal::new(Vec::<NoteSummary>::new());
     let stats = RwSignal::new(0);
     let cursor = RwSignal::new(0);
     let format = RwSignal::new(FormatStateInfo::default());
@@ -56,31 +59,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             }
         });
 
-        if preview.get() {
-            spawn_local(async move {
-                delay(90).await;
-                if text.try_get_untracked().as_deref() != Some(value.as_str())
-                    || preview.try_get_untracked() != Some(true)
-                {
-                    return;
-                }
-                let result = invoke(
-                    "render_preview",
-                    json!({ "markdown": value, "theme_id": theme_id }),
-                )
-                .await;
-                if text.try_get_untracked().as_deref() == Some(value.as_str())
-                    && preview.try_get_untracked() == Some(true)
-                    && app.theme_id.get_untracked() == theme_id
-                {
-                    match result {
-                        Ok(url) => preview_url.set(Some(url)),
-                        Err(error) => app.report(error),
-                    }
-                }
-            });
-        } else {
-            preview_url.set(None);
+        if !preview.get() {
             spawn_local(async move {
                 delay(65).await;
                 if text.try_get_untracked().as_deref() != Some(value.as_str())
@@ -104,6 +83,61 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                 }
             });
         }
+    });
+
+    Effect::new(move |_| {
+        if !preview.get() {
+            preview_url.set(None);
+            return;
+        }
+        let value = text.get();
+        let theme_id = app.theme_id.get();
+        let revision = app.listing_revision.get();
+        let is_deleted = deleted.get();
+        let id = (!is_deleted).then(|| note_id.get_value());
+        spawn_local(async move {
+            let current = || {
+                preview.try_get_untracked() == Some(true)
+                    && deleted.try_get_untracked() == Some(is_deleted)
+                    && text.try_get_untracked().as_deref() == Some(value.as_str())
+                    && app.theme_id.get_untracked() == theme_id
+                    && app.listing_revision.get_untracked() == revision
+            };
+            delay(90).await;
+            if !current() {
+                return;
+            }
+            let result = bridge::render_preview(id, value.clone(), theme_id.clone()).await;
+            if current() {
+                match result {
+                    Ok(url)
+                        if preview_url.with_untracked(|current| current.as_ref() != Some(&url)) =>
+                    {
+                        preview_url.set(Some(url));
+                    }
+                    Ok(_) => {}
+                    Err(error) => app.report(error),
+                }
+            }
+        });
+    });
+
+    Effect::new(move |_| {
+        if !preview.get() || deleted.get() {
+            backlinks.set(Vec::new());
+            return;
+        }
+        let revision = app.listing_revision.get();
+        let id = note_id.get_value();
+        spawn_local(async move {
+            let result = bridge::backlinks(id).await;
+            if preview.try_get_untracked() == Some(true)
+                && deleted.try_get_untracked() == Some(false)
+                && app.listing_revision.get_untracked() == revision
+            {
+                backlinks.set(result.unwrap_or_default());
+            }
+        });
     });
 
     Effect::new(move |_| {
@@ -247,10 +281,14 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                     on:click=move |_| { note_id.with_value(|id| app.toggle_preview(id)); }>
                     {move || if preview.get() { "Edit" } else if tab().is_some_and(|tab| tab.summary.is_kanban) { "Board" } else { "Preview" }}
                 </button>
+                <Show when=move || preview.get()>
+                    <button type="button" disabled=move || preview_url.with(Option::is_none)
+                        on:click=move |_| print_preview()>"Print / Save as PDF"</button>
+                </Show>
             </header>
             <Show when=move || tab().is_some_and(|tab| tab.disk.is_some())>
                 <div class="notice conflict" role="alert">
-                    <span>{move || if deleted() {
+                    <span>{move || if deleted.get() {
                         "This note was deleted elsewhere. Keep mine saves a new note."
                     } else {
                         "This note was changed elsewhere."
@@ -259,7 +297,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                         on:click=move |_| app.keep_mine(note_id.get_value())>"Keep mine"</button>
                     <button type="button" disabled=move || app.busy.get()
                         on:click=move |_| app.use_disk(note_id.get_value())>
-                        {move || if deleted() { "Discard draft" } else { "Use disk version" }}
+                        {move || if deleted.get() { "Discard draft" } else { "Use disk version" }}
                     </button>
                 </div>
             </Show>
@@ -325,8 +363,26 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             <Show when=move || preview.get()>
                 {move || preview_url.get().map(|url| view! {
                     <iframe class="preview" title="Markdown preview" src=url
-                        sandbox="allow-scripts allow-same-origin" allow="clipboard-write"/>
+                        sandbox="allow-scripts allow-same-origin allow-modals" allow="clipboard-write"/>
                 })}
+                <Show when=move || !backlinks.with(Vec::is_empty)>
+                    <section class="backlinks" aria-labelledby="backlinks-title">
+                        <h2 id="backlinks-title">"Linked from"</h2>
+                        <ul>
+                            <For each=move || backlinks.get() key=|note| (note.id.clone(), note.title.clone())
+                                children=move |note| {
+                                    let id = note.id;
+                                    let title = if note.title.is_empty() { "Untitled Note".to_owned() } else { note.title };
+                                    view! {
+                                        <li>
+                                            <button type="button" disabled=move || app.busy.get()
+                                                on:click=move |_| app.open(id.clone())>{title}</button>
+                                        </li>
+                                    }
+                                }/>
+                        </ul>
+                    </section>
+                </Show>
             </Show>
             <footer class="status">
                 <span>{move || format!("{} words", stats.get())}</span>

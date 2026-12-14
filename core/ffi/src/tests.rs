@@ -51,6 +51,37 @@ fn conditional_save_preserves_changed_disk_content() {
 }
 
 #[test]
+fn purge_trashed_note_rejects_active_and_missing_ids() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let first = core.create_note("First".into(), String::new()).unwrap();
+    let second = core.create_note("Second".into(), String::new()).unwrap();
+    let live = core.create_note("Live".into(), String::new()).unwrap();
+    core.delete_note(first.id.clone()).unwrap();
+    core.delete_note(second.id.clone()).unwrap();
+
+    for id in [live.id.clone(), NoteId::generate().to_string()] {
+        assert!(matches!(
+            core.purge_trashed_note(id),
+            Err(CoreError::NotFound { .. })
+        ));
+    }
+    assert_eq!(core.read_note(live.id).unwrap().summary.title, "Live");
+    assert_eq!(core.list_trash().unwrap().len(), 2);
+
+    core.purge_trashed_note(first.id.clone()).unwrap();
+    assert!(matches!(
+        core.restore_note(first.id),
+        Err(CoreError::NotFound { .. })
+    ));
+    let trash = core.list_trash().unwrap();
+    assert_eq!(trash.len(), 1);
+    assert_eq!(trash[0].id, second.id);
+    assert_eq!(core.restore_note(second.id).unwrap().title, "Second");
+    assert!(core.list_trash().unwrap().is_empty());
+}
+
+#[test]
 fn note_lifecycle_updates_the_index_and_moves_assets_with_trash() {
     let scratch = Scratch::new();
     let core = scratch.open();
@@ -699,6 +730,175 @@ fn bold_round_trips_with_a_utf16_selection() {
     );
     assert_eq!(apply_edit(&bold, &remove), text);
     assert_eq!((remove.sel_start, remove.sel_end), (0, 3));
+}
+
+#[test]
+fn wiki_resolution_prefers_notebook_then_creation_instant_then_id() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let notebook = core.create_notebook("Local".into()).unwrap().id;
+    let source = core
+        .create_note("Source".into(), notebook.clone())
+        .unwrap()
+        .id;
+    let elsewhere = core
+        .create_note("Elsewhere".into(), String::new())
+        .unwrap()
+        .id;
+    let root = PathBuf::from(core.vault_path());
+    let outside = NoteId::from(1_u128).to_string();
+    let preferred = NoteId::from(3_u128).to_string();
+    for (id, date, book) in [
+        (1_u128, "2023-12-31T00:00:00Z", ""),
+        (2, "2026-12-01T00:30:00Z", notebook.as_str()),
+        (3, "2026-12-01T08:00:00+08:00", notebook.as_str()),
+        (4, "2026-11-30T16:00:00-08:00", notebook.as_str()),
+    ] {
+        let id = NoteId::from(id);
+        fs::write(
+            root.join(format!("{id}.md")),
+            format!("---\ntitle: \" Älpha \"\ncreated: {date}\nnotebook: {book}\n---\n"),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        core.resolve_wiki_link(source.clone(), "  äLPHA ".into())
+            .unwrap(),
+        Some(preferred.clone())
+    );
+    assert_eq!(
+        core.resolve_wiki_link(elsewhere, "Älpha".into()).unwrap(),
+        Some(outside)
+    );
+    assert_eq!(
+        core.resolve_wiki_link(source.clone(), "Source".into())
+            .unwrap(),
+        Some(source.clone())
+    );
+    assert_eq!(
+        core.resolve_wiki_link(source.clone(), "Missing".into())
+            .unwrap(),
+        None
+    );
+
+    let preview = core
+        .render_note_preview(
+            source,
+            "[[älpha|Open]] [[Missing]]".into(),
+            "nord-dark".into(),
+        )
+        .unwrap();
+    assert_eq!(preview.data_theme, "dark");
+    assert!(preview
+        .body_html
+        .contains(&format!("href=\"notepad-note:{preferred}\">Open</a>")));
+    assert!(preview
+        .body_html
+        .contains("<span class=\"wikilink missing\">Missing</span>"));
+}
+
+#[test]
+fn backlinks_use_the_same_resolution_and_sort_by_title_then_id() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let local = core.create_notebook("Local".into()).unwrap().id;
+    let remote = core.create_notebook("Other".into()).unwrap().id;
+    let target = core
+        .create_note_with_text("Target".into(), local.clone(), "[[Target]]")
+        .unwrap();
+    core.create_note("Target".into(), remote.clone()).unwrap();
+    let zulu = core
+        .create_note_with_text("Zulu".into(), local.clone(), "[[Target|Open]]")
+        .unwrap();
+    let alpha = core
+        .create_note_with_text("Alpha".into(), local.clone(), "[[Target]]")
+        .unwrap();
+    let second_alpha = core
+        .create_note_with_text("Alpha".into(), local.clone(), "[[target]]")
+        .unwrap();
+    let trashed = core
+        .create_note_with_text("Trashed".into(), local.clone(), "[[Target]]")
+        .unwrap();
+    core.create_note_with_text("Other notebook".into(), remote, "[[Target]]")
+        .unwrap();
+    core.create_note_with_text("Code only".into(), local, "`[[Target]]`")
+        .unwrap();
+    core.delete_note(trashed.id).unwrap();
+
+    let mut expected = vec![alpha.id, second_alpha.id];
+    expected.sort();
+    expected.push(zulu.id);
+    let found: Vec<_> = core
+        .backlinks(target.id.clone())
+        .unwrap()
+        .into_iter()
+        .map(|note| note.id)
+        .collect();
+    assert_eq!(found, expected);
+    core.delete_note(target.id.clone()).unwrap();
+    assert!(matches!(
+        core.backlinks(target.id),
+        Err(CoreError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn html_export_inlines_contained_images_and_omits_scripts_and_app_links() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let note = core
+        .create_note("<筆記> & \"title\"".into(), String::new())
+        .unwrap();
+    let target = core.create_note("Target".into(), String::new()).unwrap();
+    let root = PathBuf::from(core.vault_path());
+    let asset = core
+        .add_asset(note.id.clone(), vec![1, 2, 3], "png".into())
+        .unwrap();
+    fs::write(scratch.0.join("outside.png"), [4, 5, 6]).unwrap();
+    fs::write(root.join("outside.png"), [7, 8, 9]).unwrap();
+    for dir in [".trash/assets/deleted", "assets/.private"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+        fs::write(root.join(dir).join("hidden.png"), [10, 11, 12]).unwrap();
+    }
+    fs::File::create(root.join("large.png"))
+        .unwrap()
+        .set_len(20 * 1024 * 1024 + 1)
+        .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(scratch.0.join("outside.png"), root.join("linked.png")).unwrap();
+    let md = format!(
+        "[[Target|Open]] [[Missing]] [App link](notepad-note:{})\n\n\
+         ![local](./{asset}) ![outside](../outside.png) ![encoded](%2E%2E/outside.png)\n\n\
+         ![trashed](.trash/assets/deleted/hidden.png) ![hidden](assets/%2Eprivate/hidden.png)\n\n\
+         ![missing](missing.gif) ![large](large.png) ![linked](linked.png)\n\n\
+         ```mermaid\ngraph TD\n```\n\n<script>alert(1)</script>",
+        target.id
+    );
+    core.save_note(note.id.clone(), md).unwrap();
+
+    let html = core.export_html(note.id, "nord-dark".into()).unwrap();
+    assert!(html.starts_with("<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"dark\">"));
+    assert!(html.contains("<meta charset=\"utf-8\">"));
+    assert!(html.contains("<title>&lt;筆記&gt; &amp; &quot;title&quot;</title>"));
+    assert!(html.contains("<style>"));
+    assert!(html.contains("<span class=\"wikilink\">Open</span>"));
+    assert!(html.contains("<span class=\"wikilink missing\">Missing</span>"));
+    assert!(html.contains("src=\"data:image/png;base64,AQID\""));
+    assert_eq!(html.matches("data:image/").count(), 1);
+    for src in [
+        "../outside.png",
+        "%2E%2E/outside.png",
+        ".trash/assets/deleted/hidden.png",
+        "assets/%2Eprivate/hidden.png",
+        "missing.gif",
+        "large.png",
+        "linked.png",
+    ] {
+        assert!(html.contains(&format!("src=\"{src}\"")));
+    }
+    assert!(html.contains("<pre class=\"mermaid\">graph TD"));
+    assert!(!html.contains("<script"));
+    assert!(!html.contains("notepad-note:"));
 }
 
 #[test]

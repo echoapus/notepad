@@ -198,15 +198,18 @@ final class NoteEditorController: ObservableObject {
         }
     }
 
-    func reloadFromDiskIfClean() {
-        guard isLoaded, !isDirty, !isSaving, !hasSaveConflict, !isEditingLocked, loadTask == nil, let core else { return }
+    @discardableResult
+    func reloadFromDiskIfClean() -> Task<Void, Never>? {
+        guard isLoaded, !isDirty, !isSaving, !hasSaveConflict, !isEditingLocked, loadTask == nil, let core else {
+            return nil
+        }
         let id = noteID
         let coreRef = core
         reloadGeneration &+= 1
         let generation = reloadGeneration
         let startVersion = editVersion
 
-        Task { [weak self] in
+        return Task { [weak self] in
             guard let doc = try? await Task.detached(priority: .utility, operation: {
                 try coreRef.readNote(id: id)
             }).value else {
@@ -226,7 +229,7 @@ final class NoteEditorController: ObservableObject {
             }
 
             self.summary = doc.summary
-            guard doc.text != self.text else { return }
+            guard !doc.text.utf8.elementsEqual(self.text.utf8) else { return }
 
             let previousSelection = self.selection
             self.applyFreshDocument(doc, resetSelection: false)
@@ -873,7 +876,7 @@ final class NoteEditorController: ObservableObject {
         }
     }
 
-    private static func isExternalModificationError(_ error: Error) -> Bool {
+    static func isExternalModificationError(_ error: Error) -> Bool {
         guard case .Io(let message) = error as? CoreError else {
             return false
         }

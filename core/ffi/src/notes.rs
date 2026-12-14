@@ -7,6 +7,7 @@ use notepad_index::{Entry, Index, SyncState};
 use notepad_sync::Scheduler;
 use notepad_vault::{canonical_id, note_id, portable_path, Note, NoteId, Notebook, Vault};
 
+use crate::preview::{render_export, render_with_theme, PreviewContent};
 use crate::watch::VaultWatch;
 use crate::{count_u32, CoreError};
 
@@ -246,6 +247,85 @@ impl NotepadCore {
         Ok(())
     }
 
+    pub fn render_note_preview(
+        &self,
+        id: String,
+        markdown: String,
+        theme_id: String,
+    ) -> Result<PreviewContent, CoreError> {
+        let id = parse_id(&id)?;
+        let (entries, known) = {
+            let mut state = self.lock()?;
+            let _guard = state.vault.lock()?;
+            state.wiki_entries()?
+        };
+        let source = wiki_source(&entries, id)?;
+        let resolve = |title: &str| {
+            resolve_wiki_title(&entries, &known, source, title).map(|id| id.to_string())
+        };
+        Ok(render_with_theme(
+            &markdown,
+            &theme_id,
+            notepad_markdown::RenderOptions {
+                wiki_link: Some(&resolve),
+                ..Default::default()
+            },
+        ))
+    }
+
+    pub fn backlinks(&self, id: String) -> Result<Vec<NoteSummary>, CoreError> {
+        let id = parse_id(&id)?;
+        let mut state = self.lock()?;
+        let _guard = state.vault.lock()?;
+        let (entries, known) = state.wiki_entries()?;
+        let target_title = wiki_source(&entries, id)?.title.trim().to_lowercase();
+        let mut backlinks = Vec::new();
+        // shortcut: scans every note per call, add an index if vaults get large.
+        for entry in entries.iter().filter(|entry| entry.id != id) {
+            let note = state.vault.read_path(&entry.path)?;
+            if notepad_markdown::wiki_links(&note.text)
+                .iter()
+                .any(|title| title.to_lowercase() == target_title)
+                && resolve_wiki_title(&entries, &known, entry, &target_title) == Some(id)
+            {
+                backlinks.push(entry_summary(entry, &known));
+            }
+        }
+        backlinks.sort_by(|left, right| (&left.title, &left.id).cmp(&(&right.title, &right.id)));
+        Ok(backlinks)
+    }
+
+    pub fn resolve_wiki_link(
+        &self,
+        from_id: String,
+        title: String,
+    ) -> Result<Option<String>, CoreError> {
+        let id = parse_id(&from_id)?;
+        let mut state = self.lock()?;
+        let _guard = state.vault.lock()?;
+        let (entries, known) = state.wiki_entries()?;
+        let source = wiki_source(&entries, id)?;
+        Ok(resolve_wiki_title(&entries, &known, source, &title).map(|id| id.to_string()))
+    }
+
+    pub fn export_html(&self, id: String, theme_id: String) -> Result<String, CoreError> {
+        let id = parse_id(&id)?;
+        let mut state = self.lock()?;
+        let _guard = state.vault.lock()?;
+        let (entries, known) = state.wiki_entries()?;
+        let source = wiki_source(&entries, id)?;
+        let note = state.vault.read_path(&source.path)?;
+        let resolve = |title: &str| {
+            resolve_wiki_title(&entries, &known, source, title).map(|id| id.to_string())
+        };
+        Ok(render_export(
+            &note,
+            &theme_id,
+            state.vault.root(),
+            &resolve,
+        ))
+    }
+
     pub fn add_asset(
         &self,
         note_id: String,
@@ -329,6 +409,12 @@ impl NotepadCore {
         }
         let path = state.vault.restore(id)?;
         state.update_note(note_id(&path))
+    }
+
+    pub fn purge_trashed_note(&self, id: String) -> Result<(), CoreError> {
+        let id = parse_id(&id)?;
+        self.lock()?.vault.purge_note(id)?;
+        Ok(())
     }
 
     pub fn empty_trash(&self) -> Result<u32, CoreError> {
@@ -437,6 +523,11 @@ impl State {
                     .map_or(SyncState::Modified, |entry| entry.sync_state)
             })?;
         Ok(())
+    }
+
+    fn wiki_entries(&mut self) -> Result<(Vec<Entry>, BTreeSet<String>), CoreError> {
+        self.refresh_index()?;
+        Ok((self.index.entries()?, self.notebook_ids()?))
     }
 
     fn update_note(&self, id: NoteId) -> Result<NoteSummary, CoreError> {
@@ -560,6 +651,35 @@ fn entry_summary(entry: &Entry, known: &BTreeSet<String>) -> NoteSummary {
         is_todo: entry.is_todo,
         daily: entry.daily.clone(),
     }
+}
+
+fn wiki_source(entries: &[Entry], id: NoteId) -> Result<&Entry, CoreError> {
+    entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| notepad_vault::Error::Missing(id).into())
+}
+
+fn resolve_wiki_title(
+    entries: &[Entry],
+    known: &BTreeSet<String>,
+    source: &Entry,
+    title: &str,
+) -> Option<NoteId> {
+    let title = title.trim().to_lowercase();
+    if title.is_empty() {
+        return None;
+    }
+    let source_notebook = known.get(&source.notebook);
+    entries
+        .iter()
+        .filter(|entry| entry.title.trim().to_lowercase() == title)
+        .min_by_key(|entry| {
+            let other_notebook = known.get(&entry.notebook) != source_notebook;
+            let created = entry.created_at();
+            (other_notebook, created.is_none(), created, entry.id)
+        })
+        .map(|entry| entry.id)
 }
 
 fn is_conflict_date(date: &[u8]) -> bool {

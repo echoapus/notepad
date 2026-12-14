@@ -7,7 +7,7 @@ use notepad_merge::{conflict_text, merge, MergeResult};
 use notepad_vault::{canonical_id, stem, NoteId, Vault};
 use tempfile::{tempdir, TempDir};
 
-use crate::engine::{case_key, sync_inner};
+use crate::engine::{case_key, plan_case_renames, sync_inner, CaseRename, CaseSide, Listing};
 use crate::journal::{ConflictCopy, Pending, Resolution};
 use crate::remote::etag;
 use crate::{
@@ -723,6 +723,7 @@ struct CheckedRemote<'a> {
     inner: &'a LocalDirRemote,
     vault: &'a Vault,
     on_request: RequestHook<'a>,
+    extra_entries: Vec<crate::RemoteEntry>,
     downloads: std::sync::atomic::AtomicUsize,
     cache_hits: std::sync::atomic::AtomicUsize,
 }
@@ -733,6 +734,7 @@ impl<'a> CheckedRemote<'a> {
             inner,
             vault,
             on_request: Box::new(|_, _| {}),
+            extra_entries: Vec::new(),
             downloads: std::sync::atomic::AtomicUsize::new(0),
             cache_hits: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -752,7 +754,9 @@ impl<'a> CheckedRemote<'a> {
 impl RemoteStorage for CheckedRemote<'_> {
     fn list(&self) -> crate::Result<Vec<crate::RemoteEntry>> {
         self.request("list", "");
-        self.inner.list()
+        let mut entries = self.inner.list()?;
+        entries.extend(self.extra_entries.iter().cloned());
+        Ok(entries)
     }
 
     fn get(&self, path: &str) -> crate::Result<Option<crate::RemoteFile>> {
@@ -957,7 +961,7 @@ fn sync_case_insensitive(
     sync_inner(
         vault,
         remote,
-        Deletions::Allow,
+        Deletions::Ask,
         DeletionLimit::default(),
         true,
     )
@@ -1056,21 +1060,502 @@ fn case_insensitive_sync_rejects_ntfs_upcase_aliases() {
     assert!(message.contains("paths differ only by case"), "{message}");
 }
 
-#[test]
-fn case_insensitive_sync_rejects_base_only_case_collision() {
-    let pair = Fixture::new();
-    fs::write(pair.a.root().join("Note.md"), "note\n").unwrap();
+fn seed_case_file(pair: &Fixture, path: &str, content: &str) {
+    let path = pair.a.root().join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
     sync_case_insensitive(&pair.a, &pair.remote).unwrap();
+}
 
-    fs::remove_file(pair.a.root().join("Note.md")).unwrap();
-    fs::write(pair.a.root().join("note.md"), "note\n").unwrap();
-    pair.remote.delete("Note.md", None).unwrap();
-    pair.remote.create("note.md", b"note\n").unwrap();
+fn rename_on_disk(root: &Path, old: &str, new: &str) {
+    let source = root.join(old);
+    let temporary = source.with_extension("moving");
+    fs::rename(source, &temporary).unwrap();
+    fs::rename(temporary, root.join(new)).unwrap();
+}
+
+fn has_spelling(root: &Path, path: &str) -> bool {
+    let path = root.join(path);
+    fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .any(|entry| entry.unwrap().file_name() == path.file_name().unwrap())
+}
+
+fn assert_case_file(pair: &Fixture, old: &str, new: &str, content: &str) {
+    for root in [
+        pair.a.root(),
+        pair.remote.local_root().unwrap(),
+        &pair.a.root().join(".notepad/base"),
+    ] {
+        assert!(has_spelling(root, new), "{}", root.display());
+        assert!(!has_spelling(root, old), "{}", root.display());
+        assert_eq!(fs::read_to_string(root.join(new)).unwrap(), content);
+    }
+}
+
+#[test]
+fn local_case_rename_moves_remote_and_base() {
+    let pair = Fixture::new();
+    seed_case_file(&pair, "note.md", "note\n");
+    rename_on_disk(pair.a.root(), "note.md", "Note.md");
+
+    assert_eq!(
+        sync_case_insensitive(&pair.a, &pair.remote).unwrap(),
+        crate::SyncReport {
+            moved: 1,
+            ..Default::default()
+        }
+    );
+    assert_case_file(&pair, "note.md", "Note.md", "note\n");
+    assert!(matches!(
+        pair.remote.move_file("note.md", "NOTE.md", None),
+        Err(Error::Changed(path)) if path == "note.md"
+    ));
+    assert_eq!(
+        sync_case_insensitive(&pair.a, &pair.remote).unwrap(),
+        crate::SyncReport::default()
+    );
+}
+
+#[test]
+fn remote_case_rename_updates_local_spelling_base_and_index() {
+    let pair = Fixture::new();
+    seed_case_file(&pair, "notes/note.md", "note\n");
+    rename_on_disk(
+        pair.remote.local_root().unwrap(),
+        "notes/note.md",
+        "notes/Note.md",
+    );
+
+    let report = sync_case_insensitive(&pair.a, &pair.remote).unwrap();
+    assert_eq!(
+        report,
+        crate::SyncReport {
+            moved: 1,
+            ..Default::default()
+        }
+    );
+    assert_case_file(&pair, "notes/note.md", "notes/Note.md", "note\n");
+    let entries = Index::open(&pair.a).unwrap().entries().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path, Path::new("notes/Note.md"));
+    assert_eq!(entries[0].sync_state, SyncState::Synced);
+}
+
+#[test]
+fn case_rename_merges_concurrent_edits_at_the_new_path() {
+    for local_moved in [false, true] {
+        let pair = Fixture::new();
+        seed_case_file(&pair, "note.md", "first\n\nmiddle\n\nlast\n");
+        let remote_root = pair.remote.local_root().unwrap();
+        let moved_root = if local_moved {
+            pair.a.root()
+        } else {
+            remote_root
+        };
+        rename_on_disk(moved_root, "note.md", "Note.md");
+        let (local, remote) = if local_moved {
+            ("Note.md", "note.md")
+        } else {
+            ("note.md", "Note.md")
+        };
+        fs::write(pair.a.root().join(local), "local\n\nmiddle\n\nlast\n").unwrap();
+        pair.remote
+            .put(remote, b"first\n\nmiddle\n\nremote\n", None)
+            .unwrap();
+
+        let report = sync_case_insensitive(&pair.a, &pair.remote).unwrap();
+        assert_eq!(report.moved, 1);
+        assert_eq!(report.merged, 1);
+        assert_eq!(report.deleted_local, 0);
+        assert_eq!(report.deleted_remote, 0);
+        assert!(report.conflicts.is_empty());
+        assert_case_file(&pair, "note.md", "Note.md", "local\n\nmiddle\n\nremote\n");
+    }
+}
+
+#[test]
+fn case_rename_aborts_when_the_remote_changes_during_move() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let pair = Fixture::new();
+    seed_case_file(&pair, "note.md", "note\n");
+    rename_on_disk(pair.a.root(), "note.md", "Note.md");
+    let edited = AtomicBool::new(false);
+    let mut remote = CheckedRemote::new(&pair.remote, &pair.a);
+    remote.on_request = Box::new(|operation, path| {
+        if operation == "move" && !edited.swap(true, SeqCst) {
+            pair.remote.put(path, b"edited\n", None).unwrap();
+        }
+    });
+    assert!(matches!(
+        sync_case_insensitive(&pair.a, &remote),
+        Err(Error::Changed(_))
+    ));
+    assert!(has_spelling(
+        &pair.a.root().join(".notepad/base"),
+        "note.md"
+    ));
+    assert_eq!(pair.remote_bytes("note.md"), b"edited\n");
+
+    sync_case_insensitive(&pair.a, &remote).unwrap();
+    assert_case_file(&pair, "note.md", "Note.md", "edited\n");
+}
+
+#[test]
+fn case_rename_resumes_when_only_base_has_the_old_spelling() {
+    use std::sync::atomic::Ordering::SeqCst;
+    for local_moved_first in [false, true] {
+        let pair = Fixture::new();
+        seed_case_file(&pair, "note.md", "note\n");
+        let local = pair.a.root();
+        let remote_root = pair.remote.local_root().unwrap();
+        let sides = if local_moved_first {
+            [local, remote_root]
+        } else {
+            [remote_root, local]
+        };
+        for root in sides {
+            rename_on_disk(root, "note.md", "Note.md");
+        }
+
+        let remote = CheckedRemote::new(&pair.remote, &pair.a);
+        assert_eq!(
+            sync_case_insensitive(&pair.a, &remote).unwrap(),
+            crate::SyncReport::default()
+        );
+        assert_eq!(remote.downloads.load(SeqCst), 0);
+        assert_case_file(&pair, "note.md", "Note.md", "note\n");
+        let cache = fs::read(local.join(".notepad/sync-etags")).unwrap();
+        let cache: serde_json::Value = serde_json::from_slice(&cache).unwrap();
+        assert!(cache.get("note.md").is_none());
+        assert!(cache.get("Note.md").is_some());
+    }
+}
+
+#[test]
+fn different_case_renames_abort_the_whole_plan() {
+    let pair = Fixture::new();
+    seed_case_file(&pair, "alpha.md", "alpha\n");
+    seed_case_file(&pair, "note.md", "note\n");
+    let remote = pair.remote.local_root().unwrap();
+    rename_on_disk(pair.a.root(), "alpha.md", "Alpha.md");
+    rename_on_disk(pair.a.root(), "note.md", "nOte.md");
+    rename_on_disk(remote, "note.md", "noTE.md");
 
     let Err(Error::Invalid(message)) = sync_case_insensitive(&pair.a, &pair.remote) else {
-        panic!("expected a case-collision error when only .notepad/base retains Note.md");
+        panic!("expected a case collision for different renames");
     };
-    assert!(message.contains("paths differ only by case"), "{message}");
-    assert!(message.contains("Note.md"), "{message}");
-    assert!(message.contains("note.md"), "{message}");
+    assert_eq!(message, "paths differ only by case: nOte.md, noTE.md");
+    let base = pair.a.root().join(".notepad/base");
+    for (root, paths) in [
+        (pair.a.root(), ["Alpha.md", "nOte.md"]),
+        (remote, ["alpha.md", "noTE.md"]),
+        (base.as_path(), ["alpha.md", "note.md"]),
+    ] {
+        assert!(paths.into_iter().all(|path| has_spelling(root, path)));
+    }
+}
+
+#[test]
+fn directory_case_rename_still_collides() {
+    let pair = Fixture::new();
+    seed_case_file(&pair, "Dir/note.md", "note\n");
+    rename_on_disk(pair.a.root(), "Dir", "dir");
+
+    let Err(Error::Invalid(message)) = sync_case_insensitive(&pair.a, &pair.remote) else {
+        panic!("expected a case collision for a directory rename");
+    };
+    assert_eq!(
+        message,
+        "paths differ only by case: Dir/note.md, dir/note.md"
+    );
+    assert!(has_spelling(pair.remote.local_root().unwrap(), "Dir"));
+    assert!(has_spelling(&pair.a.root().join(".notepad/base"), "Dir"));
+    assert!(has_spelling(pair.a.root(), "dir"));
+}
+
+#[test]
+fn stranded_case_temps_recover_in_vault_base_and_local_remote() {
+    let pair = Fixture::new();
+    let old = "notes/σ.md";
+    let new = "notes/Σ.md";
+    seed_case_file(&pair, old, "note\n");
+    rename_on_disk(pair.remote.local_root().unwrap(), old, new);
+    let temp = "notes/.notepad-case-00000000000000000000000000-cea32e6d64";
+    let base = pair.a.root().join(".notepad/base");
+    let remote = pair.remote.local_root().unwrap();
+
+    for (root, name) in [(pair.a.root(), old), (base.as_path(), new), (remote, new)] {
+        fs::rename(root.join(name), root.join(temp)).unwrap();
+        assert_eq!(
+            sync_case_insensitive(&pair.a, &pair.remote).unwrap(),
+            crate::SyncReport::default()
+        );
+        assert_case_file(&pair, old, new, "note\n");
+        assert!(!has_spelling(root, temp));
+    }
+}
+
+#[test]
+fn case_temp_recovery_preserves_an_occupied_destination() {
+    for (location, occupied) in [
+        ("vault", "Note.md"),
+        ("base", "NOTE.md"),
+        ("remote", "NOTE.md"),
+    ] {
+        let pair = Fixture::new();
+        seed_case_file(&pair, "note.md", "note\n");
+        let base = pair.a.root().join(".notepad/base");
+        let root = match location {
+            "vault" => pair.a.root(),
+            "base" => base.as_path(),
+            "remote" => pair.remote.local_root().unwrap(),
+            _ => unreachable!(),
+        };
+        let temp = ".notepad-case-00000000000000000000000000-4e6f74652e6d64";
+        fs::rename(root.join("note.md"), root.join(temp)).unwrap();
+        fs::write(root.join(occupied), "occupant\n").unwrap();
+
+        let Err(Error::Invalid(message)) = sync_case_insensitive(&pair.a, &pair.remote) else {
+            panic!("expected an occupied case rename destination");
+        };
+        assert!(message.contains(temp), "{message}");
+        assert_eq!(fs::read_to_string(root.join(temp)).unwrap(), "note\n");
+        assert_eq!(
+            fs::read_to_string(root.join(occupied)).unwrap(),
+            "occupant\n"
+        );
+    }
+}
+
+#[test]
+fn case_insensitive_sync_ignores_remote_case_temps_with_lowercase_hex() {
+    let pair = Fixture::new();
+    let temp = ".notepad-case-00000000000000000000000000-4e6f74652e6d64";
+    let ordinary = ".notepad-case-00000000000000000000000000-4E6F74652E6D64";
+    pair.remote.create(ordinary, b"ordinary\n").unwrap();
+    let mut remote = CheckedRemote::new(&pair.remote, &pair.a);
+    remote.extra_entries.push(crate::RemoteEntry {
+        path: temp.into(),
+        is_dir: false,
+        etag: None,
+        modified: None,
+        size: 0,
+    });
+    remote.on_request = Box::new(|_, path| assert_ne!(path, temp));
+
+    assert_eq!(
+        sync_case_insensitive(&pair.a, &remote).unwrap().downloaded,
+        1
+    );
+    assert_eq!(
+        sync_case_insensitive(&pair.a, &remote).unwrap(),
+        crate::SyncReport::default()
+    );
+    assert!(!has_spelling(pair.a.root(), temp));
+    assert!(!pair.a.root().join("Note.md").exists());
+    assert_eq!(
+        fs::read(pair.a.root().join(ordinary)).unwrap(),
+        b"ordinary\n"
+    );
+}
+
+#[test]
+fn case_renamed_markdown_with_invalid_utf8_does_not_abort_the_batch() {
+    for local_moved in [false, true] {
+        let pair = Fixture::new();
+        seed_case_file(&pair, "a.md", "a\n");
+        seed_case_file(&pair, "b.md", "b\n");
+        let remote = pair.remote.local_root().unwrap();
+        let (moved_root, local_a) = if local_moved {
+            (pair.a.root(), "A.md")
+        } else {
+            (remote, "a.md")
+        };
+        rename_on_disk(moved_root, "a.md", "A.md");
+        rename_on_disk(moved_root, "b.md", "B.md");
+        let bytes = b"invalid \xff\n";
+        fs::write(pair.a.root().join(local_a), bytes).unwrap();
+
+        let report = sync_case_insensitive(&pair.a, &pair.remote).unwrap();
+        assert_eq!(report.moved, 2);
+        for root in [pair.a.root(), remote, &pair.a.root().join(".notepad/base")] {
+            assert!(!has_spelling(root, "a.md"));
+            assert!(has_spelling(root, "A.md"));
+            assert_eq!(fs::read(root.join("A.md")).unwrap(), bytes);
+        }
+        assert_case_file(&pair, "b.md", "B.md", "b\n");
+        let entries = Index::open(&pair.a).unwrap().entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, Path::new("B.md"));
+    }
+}
+
+#[test]
+fn switching_remotes_discards_stranded_case_temps_in_old_base() {
+    let pair = Fixture::new();
+    seed_case_file(&pair, "note.md", "note\n");
+    let base = pair.a.root().join(".notepad/base");
+    let temp = ".notepad-case-00000000000000000000000000-4e6f74652e6d64";
+    fs::rename(base.join("note.md"), base.join(temp)).unwrap();
+    fs::write(base.join("Note.md"), "stale\n").unwrap();
+
+    let new_remote = LocalDirRemote::open(pair.temp.path().join("new-remote")).unwrap();
+    let report = sync_case_insensitive(&pair.a, &new_remote).unwrap();
+    assert_eq!(
+        report,
+        crate::SyncReport {
+            uploaded: 1,
+            ..Default::default()
+        }
+    );
+    assert!(!has_spelling(&base, temp));
+    assert_eq!(new_remote.get("note.md").unwrap().unwrap().bytes, b"note\n");
+}
+
+#[test]
+fn case_rename_reports_changed_if_local_parent_disappears_during_remote_move() {
+    for replace_with_file in [false, true] {
+        let pair = Fixture::new();
+        seed_case_file(&pair, "notes/note.md", "note\n");
+        rename_on_disk(pair.a.root(), "notes/note.md", "notes/Note.md");
+        let parent = pair.a.root().join("notes");
+        let mut remote = CheckedRemote::new(&pair.remote, &pair.a);
+        remote.on_request = Box::new(|operation, _| {
+            if operation == "move" {
+                fs::remove_dir_all(&parent).unwrap();
+                if replace_with_file {
+                    fs::write(&parent, "replacement\n").unwrap();
+                }
+            }
+        });
+
+        assert!(matches!(
+            sync_case_insensitive(&pair.a, &remote),
+            Err(Error::Changed(path)) if path == "notes/Note.md"
+        ));
+        assert!(has_spelling(
+            &pair.a.root().join(".notepad/base"),
+            "notes/note.md"
+        ));
+    }
+}
+
+#[test]
+fn first_sync_removes_stale_index_entry_after_directory_case_rename() {
+    let pair = Fixture::new();
+    fs::create_dir(pair.a.root().join("Sub")).unwrap();
+    fs::write(pair.a.root().join("Sub/note.md"), "note\n").unwrap();
+    let note = pair.a.read_path(Path::new("Sub/note.md")).unwrap();
+    let index = Index::open(&pair.a).unwrap();
+    index
+        .upsert(&notepad_index::Entry::from_note(&note, SyncState::Modified))
+        .unwrap();
+    rename_on_disk(pair.a.root(), "Sub", "sub");
+
+    sync_case_insensitive(&pair.a, &pair.remote).unwrap();
+    let entries = index.entries().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path, Path::new("sub/note.md"));
+}
+
+fn listing(files: &[&str], dirs: &[&str]) -> Listing {
+    let mut listing = Listing::default();
+    for (paths, directory) in [(files, false), (dirs, true)] {
+        for &path in paths {
+            listing.insert(path.into(), directory, false).unwrap();
+        }
+    }
+    listing
+}
+
+#[test]
+fn case_rename_planner_covers_all_presence_combinations() {
+    let (old, new) = ("notes/note.md", "notes/Note.md");
+    let base = listing(&[old], &[]);
+    let sets: [&[&str]; 4] = [&[], &[old], &[new], &[old, new]];
+    for (l, local) in sets.into_iter().enumerate() {
+        for (r, remote) in sets.into_iter().enumerate() {
+            let local = listing(local, &[]);
+            let remote = listing(remote, &[]);
+            let plan = plan_case_renames(&local, &remote, &base);
+            let side = match (l, r) {
+                (2, 1) => CaseSide::Remote,
+                (1, 2) => CaseSide::Local,
+                (2, 2) => CaseSide::BaseOnly,
+                (0 | 1, 0 | 1) => {
+                    assert!(plan.unwrap().is_empty());
+                    continue;
+                }
+                _ => {
+                    assert!(matches!(plan, Err(Error::Invalid(message)) if message ==
+                        "paths differ only by case: notes/Note.md, notes/note.md"));
+                    continue;
+                }
+            };
+            assert_eq!(plan.unwrap(), [CaseRename { old, new, side }]);
+        }
+    }
+}
+
+#[test]
+fn case_rename_planner_rejects_ambiguous_groups() {
+    let old = "note.md";
+    let new = "Note.md";
+    for (local, remote, base) in [
+        (
+            listing(&[new], &[]),
+            listing(&[old], &[]),
+            listing(&[], &[]),
+        ),
+        (
+            listing(&[new], &[]),
+            listing(&[old], &[]),
+            listing(&[old, new], &[]),
+        ),
+        (
+            listing(&[new], &[]),
+            listing(&["NOTE.md"], &[]),
+            listing(&[old], &[]),
+        ),
+        (
+            listing(&[new], &[]),
+            listing(&[], &[old]),
+            listing(&[new], &[]),
+        ),
+        (
+            listing(&[new], &[]),
+            listing(&["note.md/child"], &[]),
+            listing(&[new], &[]),
+        ),
+        (
+            listing(&["Dir/a.md"], &[]),
+            listing(&["dir/b.md"], &[]),
+            listing(&[], &[]),
+        ),
+    ] {
+        assert!(matches!(plan_case_renames(&local, &remote, &base),
+            Err(Error::Invalid(message)) if message.starts_with("paths differ only by case: ")));
+    }
+
+    for count in [48, 49] {
+        let old = format!("a{}.md", "é".repeat(count));
+        let new = format!("A{}.md", "é".repeat(count));
+        let local = listing(&[&new], &[]);
+        let remote = listing(&[&old], &[]);
+        let plan = plan_case_renames(&local, &remote, &remote);
+        assert_eq!(plan.is_ok(), count == 48);
+    }
+}
+
+#[test]
+fn case_rename_planner_rejects_a_case_temp_as_the_destination() {
+    let old = ".NOTEPAD-CASE-00000000000000000000000000-4e6f74652e6d64";
+    let new = ".notepad-case-00000000000000000000000000-4e6f74652e6d64";
+    let base = listing(&[old], &[]);
+    let remote = listing(&[new], &[]);
+    assert!(matches!(
+        plan_case_renames(&base, &remote, &base),
+        Err(Error::Invalid(message)) if message.starts_with("paths differ only by case: ")
+    ));
 }
