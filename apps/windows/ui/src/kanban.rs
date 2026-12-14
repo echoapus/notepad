@@ -43,7 +43,7 @@ pub(crate) fn NewBoardDialog(app: App) -> impl IntoView {
 
     view! {
         <dialog node_ref=dialog class="sync-dialog" aria-labelledby="new-board-title"
-            on:cancel:undelegated=move |event: web_sys::Event| {
+            on:cancel=move |event: web_sys::Event| {
                 event.prevent_default();
                 if !app.busy.get_untracked() {
                     app.new_board_notebook.set(None);
@@ -297,7 +297,7 @@ fn BoardContents(
                                 disabled=move || disabled.get() || index == 0
                                 on:click=move |_| actions.apply(BoardEdit::MoveColumn { from: index, to: index.saturating_sub(1) })>"←"</button>
                             <button type="button" aria-label="Move column right"
-                                disabled=move || disabled.get() || index + 1 >= count
+                                disabled=move || { disabled.get() || index + 1 >= count }
                                 on:click=move |_| actions.apply(BoardEdit::MoveColumn { from: index, to: index + 1 })>"→"</button>
                             <button type="button" disabled=move || disabled.get()
                                 on:click=move |_| {
@@ -433,7 +433,7 @@ fn board_card(
                     disabled=move || disabled.get() || index == 0
                     on:click=move |_| move_card(column, index.saturating_sub(1))>"↑"</button>
                 <button type="button" aria-label="Move card down"
-                    disabled=move || disabled.get() || index + 1 >= card_count
+                    disabled=move || { disabled.get() || index + 1 >= card_count }
                     on:click=move |_| move_card(column, index + 1)>"↓"</button>
                 <select aria-label="Move card to column" disabled=move || disabled.get()
                     on:change=move |event: web_sys::Event| {

@@ -186,10 +186,14 @@ pub(crate) fn Calendar(app: App) -> impl IntoView {
                                 <h3>"Todos Due"</h3>
                                 <ul class="todo-list">
                                     {due.into_iter().map(|entry| {
+                                        let done = entry.item.done;
                                         let text = entry.item.text.clone();
                                         view! {
-                                            <li class="todo-row" class:completed=entry.item.done>
-                                                <label class="feature-actions">{todo_checkbox(app, todo_disabled, entry)}<span>{text}</span></label>
+                                            <li class="todo-row" class:completed=done>
+                                                <label class="feature-actions">
+                                                    {todo_checkbox(app, todo_disabled, entry)}
+                                                    <span>{text}</span>
+                                                </label>
                                             </li>
                                         }
                                     }).collect_view()}

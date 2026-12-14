@@ -181,8 +181,9 @@ fn TabButton(app: App, id: String) -> impl IntoView {
                 .active
                 .with(|active| active.as_ref() == Some(&selected_id))
     };
+    let aria_selected = selected.clone();
     view! {
-        <div class="tab" role="presentation" class:selected=selected.clone() draggable="true"
+        <div class="tab" role="presentation" class:selected=selected draggable="true"
             on:dragstart=move |event: web_sys::DragEvent| {
                 if let Some(data) = event.data_transfer() {
                     let _ = data.set_data("application/x-notepad-tab", &drag_id);
@@ -199,7 +200,7 @@ fn TabButton(app: App, id: String) -> impl IntoView {
                 }
             }>
             <button role="tab" id=format!("tab-{id}") aria-controls="note-panel"
-                aria-selected=move || if selected() { "true" } else { "false" }
+                aria-selected=move || if aria_selected() { "true" } else { "false" }
                 title=move || title.get()
                 on:click=move |_| app.select(click_id.clone())
                 on:keydown=move |event: web_sys::KeyboardEvent| {

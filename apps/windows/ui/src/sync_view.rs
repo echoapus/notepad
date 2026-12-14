@@ -24,7 +24,7 @@ pub(crate) fn SyncBar(app: App) -> impl IntoView {
                 <button type="button" disabled=move || app.busy.get()
                     on:click=move |_| sync.request(app)>"Review Deletions"</button>
             </Show>
-            <Show when=move || count.get() > 0>
+            <Show when=move || { count.get() > 0 }>
                 <button type="button" title="Review sync conflicts"
                     on:click=move |_| show_conflicts.set(true)>
                     {move || {
@@ -36,7 +36,7 @@ pub(crate) fn SyncBar(app: App) -> impl IntoView {
         </footer>
 
         <dialog node_ref=conflicts_dialog class="sync-dialog" aria-labelledby="sync-conflicts-title"
-            on:cancel:undelegated=move |event: Event| {
+            on:cancel=move |event: Event| {
                 event.prevent_default();
                 show_conflicts.set(false);
             }>
@@ -74,7 +74,7 @@ pub(crate) fn SyncBar(app: App) -> impl IntoView {
 
         <dialog node_ref=deletion_dialog class="sync-dialog" aria-labelledby="sync-deletion-title"
             aria-describedby="sync-deletion-counts"
-            on:cancel:undelegated=move |event: Event| {
+            on:cancel=move |event: Event| {
                 event.prevent_default();
                 sync.show_deletions.set(false);
             }>
@@ -238,7 +238,7 @@ pub(crate) fn SyncSettingsButton(app: App) -> impl IntoView {
             }>"Sync Settings"</button>
 
         <dialog node_ref=dialog class="sync-dialog" aria-labelledby="sync-settings-title"
-            on:cancel:undelegated=move |event: Event| {
+            on:cancel=move |event: Event| {
                 event.prevent_default();
                 close();
             }>

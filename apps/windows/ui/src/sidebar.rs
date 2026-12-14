@@ -266,21 +266,25 @@ fn Notebook(
                             }}>"Rename Notebook"</button>
                         <select aria-label="Merge notebook into"
                             disabled=move || app.busy.get()
-                            on:change={let from = merge_id.clone(); move |event: web_sys::Event| {
+                            on:change=move |event: web_sys::Event| {
                                 let into = event_target_value(&event);
                                 if !into.is_empty() && confirm("Merge this notebook into the selected notebook?") {
-                                    let notes = notebook_notes(app, &from);
+                                    let notes = notebook_notes(app, &merge_id);
                                     context.set(None);
-                                    app.mutate::<NotebookInfo>("merge_notebook", json!({ "from": from, "into": into }), notes);
+                                    app.mutate::<NotebookInfo>(
+                                        "merge_notebook",
+                                        json!({ "from": merge_id, "into": into }),
+                                        notes,
+                                    );
                                 }
                                 if let Some(select) = event.target()
                                     .and_then(|target| target.dyn_into::<web_sys::HtmlSelectElement>().ok())
                                 {
                                     select.set_value("");
                                 }
-                            }}>
+                            }>
                             <option value="">"Merge into…"</option>
-                            {move || notebook_options(app, &merge_id)}
+                            {move || notebook_options(app, &id)}
                         </select>
                         <button disabled=move || app.busy.get()
                             on:click={let id = delete_id.clone(); move |_| {
@@ -439,7 +443,15 @@ pub(crate) fn Trash(app: App) -> impl IntoView {
                             <li>
                                 <div><strong>{item.title}</strong><small>{String::from(deleted.to_locale_date_string("en", &js_sys::Object::new().into()))}</small></div>
                                 <button type="button" disabled=move || app.busy.get()
-                                    on:click=move |_| app.mutate::<NoteSummary>("restore_note", json!({ "id": id }), vec![])>"Restore"</button>
+                                    on:click=move |_| {
+                                        app.mutate::<NoteSummary>(
+                                            "restore_note",
+                                            json!({ "id": id }),
+                                            vec![],
+                                        );
+                                    }>
+                                    "Restore"
+                                </button>
                             </li>
                         }
                     }/>

@@ -81,7 +81,7 @@ fn sorted_entries(mut sources: Vec<TodoSource>) -> Vec<TodoEntry> {
 }
 
 pub(crate) fn use_todos(app: App) -> (RwSignal<Vec<TodoEntry>>, Signal<bool>) {
-    let entries = RwSignal::new(Vec::new());
+    let entries = RwSignal::new(Vec::<TodoEntry>::new());
     let loaded = RwSignal::new(None);
     let disabled = Signal::derive(move || {
         app.busy.get()
