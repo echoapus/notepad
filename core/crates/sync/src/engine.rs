@@ -1069,10 +1069,10 @@ fn file_name(path: &Path) -> &str {
 fn case_temp_destination(name: &str) -> Option<String> {
     let (id, hex) = name.strip_prefix(CASE_TEMP_PREFIX)?.split_once('-')?;
     canonical_id(id)?;
-    let pairs = hex.as_bytes().chunks_exact(2);
+    let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
     if hex.is_empty()
         || hex.len() > MAX_CASE_HEX_LEN
-        || !pairs.remainder().is_empty()
+        || !remainder.is_empty()
         || !hex
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
@@ -1080,6 +1080,7 @@ fn case_temp_destination(name: &str) -> Option<String> {
         return None;
     }
     let bytes = pairs
+        .iter()
         .map(|pair| {
             let high = char::from(pair[0]).to_digit(16)?;
             let low = char::from(pair[1]).to_digit(16)?;
