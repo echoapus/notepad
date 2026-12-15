@@ -158,6 +158,7 @@ fn main() {
             commands::format_state,
             commands::render_preview,
             commands::backlinks,
+            commands::search_notes,
             commands::export_html_to_downloads,
             commands::list_themes,
             commands::resolve_theme,

@@ -65,6 +65,7 @@ impl NotepadCore {
     // Wiki 連結、筆記預覽與匯出（ARCHITECTURE 6.3.1、6.3.2）
     pub fn render_note_preview(&self, id: String, markdown: String, theme_id: String) -> Result<PreviewContent, CoreError>; // markdown 可傳入未儲存的內容；依來源筆記解析 wiki 連結
     pub fn backlinks(&self, id: String) -> Result<Vec<NoteSummary>, CoreError>;                 // 解析後指向此筆記的其他現存筆記，依標題、ID 排序
+    pub fn search_notes(&self, query: String, limit: u32) -> Result<Vec<SearchHit>, CoreError>; // 搜尋標題與正文（排除 front matter），標題命中優先、再依修改時間排序；Swift：searchNotes(query:limit:)
     pub fn resolve_wiki_link(&self, from_id: String, title: String) -> Result<Option<String>, CoreError>; // 回傳目標筆記的 ULID；找不到目標時為 None
     pub fn export_html(&self, id: String, theme_id: String) -> Result<String, CoreError>;        // 將已儲存的筆記匯出為含樣式與可內嵌圖片的完整 HTML 文件
 
@@ -92,6 +93,7 @@ impl NotepadCore {
 #[derive(uniffi::Record)] pub struct NotebookInfo { pub id: String, pub title: String, pub created: String, pub note_count: u32 }
 #[derive(uniffi::Record)] pub struct VaultListing { pub notebooks: Vec<NotebookInfo>, pub notes: Vec<NoteSummary> }
 #[derive(uniffi::Record)] pub struct NoteSummary { pub id: String, pub title: String, pub notebook: String, pub path: String, pub created: String, pub modified_unix: i64, pub is_kanban: bool, pub is_todo: bool, pub daily: String }   // is_todo：front matter 有 `todo: true`；daily：front matter `daily` 的 YYYY-MM-DD，不是每日筆記或格式不對時為 ""；notebook：筆記本 ULID；沒有或指向不存在的筆記本時為 ""（Unfiled）；is_kanban：front matter 有 `kanban: true`；path：相對 Vault 的檔案路徑（外部建立的 .md 不一定是 <id>.md）
+#[derive(uniffi::Record)] pub struct SearchHit { pub note: NoteSummary, pub snippet: String } // 約 80 字元的單行正文摘要
 #[derive(uniffi::Record)] pub struct NoteDocument { pub summary: NoteSummary, pub text: String }   // text：完整檔案內容（含 front matter）
 #[derive(uniffi::Enum)]   pub enum TreeOrder { Title, Created, Modified }
 #[derive(uniffi::Record)] pub struct TrashEntry { pub id: String, pub title: String, pub original_notebook: String, pub deleted_unix: i64 }   // original_notebook：筆記本 ULID，"" = Unfiled 或已刪除

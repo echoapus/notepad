@@ -17,18 +17,23 @@ struct NoteListView: View {
     @State private var collapsedNotebooks: Set<String> = []
     @State private var isUncategorizedExpanded = true
     @State private var searchText = ""
+    @State private var searchHits: [SearchHit] = []
+    @State private var searchedQuery = ""
     @State private var noteAction: NoteActionRequest?
     @State private var newNoteTitle = ""
 
     var body: some View {
         let groups = groupedNotes
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = NoteListData.matching(model.notes, query: query)
         let notebookNames = Dictionary(uniqueKeysWithValues: model.notebooks.map { ($0.id, $0.title) })
+        let notesByID = Dictionary(uniqueKeysWithValues: model.notes.map { ($0.id, $0) })
         List(selection: $selection) {
             if !query.isEmpty {
-                ForEach(matches, id: \.id) { note in
-                    noteRow(note, notebookName: notebookNames[note.notebook] ?? "Unfiled")
+                ForEach(searchHits, id: \.note.id) { hit in
+                    // 用列表裡的最新摘要，改名立即更新，刪除立即消失
+                    if let note = notesByID[hit.note.id] {
+                        noteRow(note, notebookName: notebookNames[note.notebook] ?? "Unfiled", snippet: hit.snippet)
+                    }
                 }
             } else {
                 Button(action: openAllNotes) {
@@ -98,9 +103,24 @@ struct NoteListView: View {
             onMoved: { expandNotebook($0) }
         ))
         .navigationTitle("Notes")
-        .searchable(text: $searchText, prompt: "Search note titles")
+        .searchable(text: $searchText, prompt: "Search notes…")
+        .task(id: "\(model.vaultRevision) \(query)") {
+            guard !query.isEmpty, let core = model.core else {
+                searchHits = []
+                searchedQuery = ""
+                return
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled else { return }
+            let result = try? await Task.detached(priority: .userInitiated) {
+                try core.searchNotes(query: query, limit: 200)
+            }.value
+            guard !Task.isCancelled else { return }
+            searchHits = result ?? []
+            searchedQuery = query
+        }
         .overlay {
-            if !query.isEmpty && matches.isEmpty {
+            if !query.isEmpty && searchedQuery == query && searchHits.isEmpty {
                 ContentUnavailableView.search
             }
         }
@@ -173,10 +193,11 @@ struct NoteListView: View {
         return (byNotebook, uncategorized)
     }
 
-    private func noteRow(_ note: NoteSummary, notebookName: String? = nil) -> some View {
+    private func noteRow(_ note: NoteSummary, notebookName: String? = nil, snippet: String? = nil) -> some View {
         NoteActionRow(
             note: note,
             notebookName: notebookName,
+            snippet: snippet,
             onRename: { requestAction(.rename, for: note) },
             onMove: { requestAction(.move, for: note) },
             onDelete: { requestAction(.delete, for: note) }

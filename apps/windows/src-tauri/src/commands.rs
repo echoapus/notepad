@@ -152,6 +152,12 @@ vault_command!(backlinks(id: String) -> Vec<api::NoteSummary>, |core| core
     .backlinks(id)
     .map(|notes| notes.into_iter().map(Convert::convert).collect()));
 vault_command!(
+    search_notes(query: String, limit: u32) -> Vec<api::SearchHit>,
+    |core| core
+        .search_notes(query, limit)
+        .map(|hits| hits.into_iter().map(Convert::convert).collect())
+);
+vault_command!(
     add_asset(note_id: String, bytes: Vec<u8>, ext: String) -> String,
     edit | core | core.add_asset(note_id, bytes, ext)
 );

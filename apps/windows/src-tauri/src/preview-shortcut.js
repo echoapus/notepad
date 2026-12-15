@@ -2,6 +2,7 @@ window.addEventListener('keydown', event => {
     if (event.isComposing || !event.ctrlKey || event.altKey || event.metaKey) return;
     const key = event.key.toLowerCase();
     const action = key === 'o' && !event.shiftKey ? 'notepad:quick-open'
+        : key === 'f' && event.shiftKey ? 'notepad:focus-search'
         : key === 'p' && !event.shiftKey ? 'notepad:toggle-preview'
         : key === 's' && event.shiftKey ? 'notepad:sync-now' : null;
     if (action) {

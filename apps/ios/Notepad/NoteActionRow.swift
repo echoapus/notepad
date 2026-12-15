@@ -8,15 +8,6 @@ enum NoteListData {
         return formatter
     }()
 
-    static func matching(_ notes: [NoteSummary], query: String) -> [NoteSummary] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return notes }
-        return notes.filter { note in
-            let title = note.title.isEmpty ? "Untitled Note" : note.title
-            return title.localizedCaseInsensitiveContains(trimmed)
-        }
-    }
-
     static func newestFirst(_ notes: [NoteSummary]) -> [NoteSummary] {
         notes.sorted {
             if $0.modifiedUnix != $1.modifiedUnix { return $0.modifiedUnix > $1.modifiedUnix }
@@ -142,6 +133,7 @@ struct AllNotesScreen: View {
 struct NoteActionRow: View {
     let note: NoteSummary
     var notebookName: String? = nil
+    var snippet: String? = nil
     var showModifiedDate = false
     let onRename: () -> Void
     let onMove: () -> Void
@@ -154,6 +146,7 @@ struct NoteActionRow: View {
 
     private var rowLabel: String {
         guard let notebookName else { return displayTitle }
+        if let snippet { return "\(displayTitle), \(notebookName), \(snippet)" }
         guard showModifiedDate, let modified = NoteListData.modifiedDescription(note.modifiedUnix) else {
             return "\(displayTitle), \(notebookName)"
         }
@@ -217,6 +210,12 @@ struct NoteActionRow: View {
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                }
+                if let snippet, !snippet.isEmpty {
+                    Text(snippet)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
             }
         }

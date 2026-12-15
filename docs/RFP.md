@@ -38,11 +38,11 @@ A note-taking app
 - ✅ 匯出 HTML：macOS 用 ⇧⌘E，Windows 存至下載資料夾，iOS／iPadOS 用分享面板
 - macOS／Windows 可從預覽列印並存成 PDF，iOS／iPadOS 可從分享面板匯出 PDF
 - iOS／iPadOS 新筆記立即以 `Untitled Note` 建立並聚焦內文末端，可在筆記畫面重新命名
-- iOS／iPadOS 筆記列表支援跨筆記本的標題搜尋；`All Notes` 依最近修改時間顯示全部筆記與來源筆記本，有效修改時間以相對日期呈現；搜尋結果變動時筆記操作提示仍可完成
+- macOS／iOS／Windows 既有搜尋欄支援跨筆記本的標題與正文全文搜尋，顯示摘要，支援中文短詞與多詞 AND；此變更尚未建置或執行測試。iOS `All Notes` 依最近修改時間顯示全部筆記與來源筆記本，有效修改時間以相對日期呈現；搜尋結果變動時筆記操作提示仍可完成
 
 ### 第一版暫不做
 
-- 全文搜尋、iOS 快速切換筆記
+- iOS 快速切換筆記
 - 端對端加密
 - Android／Linux
 

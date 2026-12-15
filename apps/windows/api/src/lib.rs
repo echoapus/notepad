@@ -30,6 +30,12 @@ pub struct NoteSummary {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SearchHit {
+    pub note: NoteSummary,
+    pub snippet: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct NoteDocument {
     pub summary: NoteSummary,
     pub text: String,

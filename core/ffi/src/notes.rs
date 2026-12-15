@@ -38,6 +38,23 @@ pub struct NoteSummary {
 }
 
 #[derive(uniffi::Record)]
+pub struct SearchHit {
+    pub note: NoteSummary,
+    pub snippet: String,
+}
+
+fn search_snippet(line: &str, position: usize) -> String {
+    let start = position.saturating_sub(30);
+    line.chars()
+        .skip(start)
+        .take(80)
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[derive(uniffi::Record)]
 pub struct NoteDocument {
     pub summary: NoteSummary,
     pub text: String,
@@ -303,6 +320,71 @@ impl NotepadCore {
         }
         backlinks.sort_by(|left, right| (&left.title, &left.id).cmp(&(&right.title, &right.id)));
         Ok(backlinks)
+    }
+
+    pub fn search_notes(&self, query: String, limit: u32) -> Result<Vec<SearchHit>, CoreError> {
+        let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        if terms.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (vault, entries, known) = {
+            let mut state = self.lock()?;
+            let _guard = state.vault.lock()?;
+            let (entries, known) = state.wiki_entries()?;
+            (state.vault.clone(), entries, known)
+        };
+        let mut hits = Vec::new();
+        // shortcut: scans every note per search, add an index if vaults get large
+        for entry in entries {
+            let Ok(note) = vault.read_path(&entry.path) else {
+                continue;
+            };
+            let body = notepad_markdown::strip_front_matter(&note.text);
+            let title = note.title.to_lowercase();
+            let body_lower = body.to_lowercase();
+            if !terms
+                .iter()
+                .all(|term| title.contains(term) || body_lower.contains(term))
+            {
+                continue;
+            }
+            let title_match = terms.iter().any(|term| title.contains(term));
+            // 位置取自小寫化後的文字；少數字元小寫後字數會變，只影響摘要起點
+            let matched_line = body.lines().find_map(|line| {
+                let lower = line.to_lowercase();
+                terms
+                    .iter()
+                    .filter_map(|term| lower.find(term.as_str()))
+                    .min()
+                    .map(|byte| (line, lower[..byte].chars().count()))
+            });
+            let snippet = if let Some((line, position)) = matched_line {
+                search_snippet(line, position)
+            } else {
+                body.lines()
+                    .find(|line| !line.trim().is_empty())
+                    .map(|line| search_snippet(line, 0))
+                    .unwrap_or_default()
+            };
+            hits.push((
+                title_match,
+                SearchHit {
+                    note: entry_summary(&entry, &known),
+                    snippet,
+                },
+            ));
+        }
+        hits.sort_by(|(left_title, left), (right_title, right)| {
+            right_title
+                .cmp(left_title)
+                .then_with(|| right.note.modified_unix.cmp(&left.note.modified_unix))
+                .then_with(|| left.note.id.cmp(&right.note.id))
+        });
+        Ok(hits
+            .into_iter()
+            .take(limit as usize)
+            .map(|(_, hit)| hit)
+            .collect())
     }
 
     pub fn resolve_wiki_link(

@@ -75,6 +75,9 @@ export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote, quic
         if (key === 'o' && !event.shiftKey) {
             event.preventDefault();
             if (!event.repeat) showQuickOpen();
+        } else if (key === 'f' && event.shiftKey) {
+            event.preventDefault();
+            document.getElementById('sidebar-search')?.focus();
         } else if (key === 'p' && !event.shiftKey && (event.repeat || togglePreview())) {
             event.preventDefault();
         } else if (key === 's' && event.shiftKey) {
@@ -92,6 +95,7 @@ export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote, quic
             if (event.data === 'notepad:toggle-preview') togglePreview();
             if (event.data === 'notepad:sync-now') syncNow();
             if (event.data === 'notepad:quick-open') showQuickOpen();
+            if (event.data === 'notepad:focus-search') document.getElementById('sidebar-search')?.focus();
             const id = event.data?.openNote;
             if (typeof id === 'string' && id.length === 26 && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)) {
                 openNote(id);

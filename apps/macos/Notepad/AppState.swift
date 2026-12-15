@@ -153,6 +153,13 @@ final class AppState: ObservableObject {
     @Published var isLoadingTree: Bool = false
     @Published var isShowingTrash: Bool = false
     @Published var isShowingQuickOpen: Bool = false
+    @Published private(set) var searchFocusRequest = 0
+
+    func focusSearch() {
+        columnVisibility = .all
+        searchFocusRequest += 1
+    }
+
     weak var quickOpenPreviousResponder: NSResponder?
     var quickOpenShouldRestoreFocus = true
 

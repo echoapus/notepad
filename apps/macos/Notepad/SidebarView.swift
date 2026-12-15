@@ -52,6 +52,12 @@ private enum NotebookConfirmation {
 }
 
 struct SidebarView: View {
+    private struct SearchKey: Equatable {
+        let query: String
+        let notes: [NoteSummary]
+        let vaultPath: String?
+    }
+
     private enum FlatList: Equatable {
         case allNotes
         case kanban
@@ -60,23 +66,18 @@ struct SidebarView: View {
     @EnvironmentObject private var appState: AppState
 
     @State private var filterText: String = ""
+    @State private var searchHits: [SearchHit] = []
+    @State private var searchedQuery = ""
     @State private var activePrompt: SidebarPrompt?
     @State private var notebookConfirmation: NotebookConfirmation?
     @State private var isRootDropTargeted: Bool = false
     @State private var collapsedNotebooks: Set<String> = []
     @State private var flatList: FlatList?
     @FocusState private var isTreeFocused: Bool
+    @FocusState private var isSearchFocused: Bool
 
     private var trimmedFilter: String {
         filterText.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var filteredNotes: [NoteSummary] {
-        let query = trimmedFilter
-        return appState.notes.filter { note in
-            let title = note.title.isEmpty ? "Untitled Note" : note.title
-            return query.isEmpty || title.localizedCaseInsensitiveContains(query)
-        }
     }
 
     var body: some View {
@@ -125,10 +126,32 @@ struct SidebarView: View {
             }
         }
         .onChange(of: appState.vaultPath) {
+            searchHits = []
+            searchedQuery = ""
             collapsedNotebooks.removeAll()
             flatList = nil
             activePrompt = nil
             notebookConfirmation = nil
+        }
+        .onChange(of: appState.searchFocusRequest) {
+            // 側邊欄剛展開時，搜尋欄要到下一輪才能取得焦點
+            Task { @MainActor in isSearchFocused = true }
+        }
+        .task(id: SearchKey(query: trimmedFilter, notes: appState.notes, vaultPath: appState.vaultPath)) {
+            guard !trimmedFilter.isEmpty, let core = appState.core else {
+                searchHits = []
+                searchedQuery = ""
+                return
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled else { return }
+            let query = trimmedFilter
+            let result = try? await Task.detached(priority: .userInitiated) {
+                try core.searchNotes(query: query, limit: 200)
+            }.value
+            guard !Task.isCancelled else { return }
+            searchHits = result ?? []
+            searchedQuery = query
         }
     }
 
@@ -141,9 +164,11 @@ struct SidebarView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                TextField("Filter by title…", text: $filterText)
+                TextField("Search notes…", text: $filterText)
                     .textFieldStyle(.plain)
                     .font(.callout)
+                    .accessibilityLabel("Search notes")
+                    .focused($isSearchFocused)
 
                 if !filterText.isEmpty {
                     Button {
@@ -290,13 +315,21 @@ struct SidebarView: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
+    @ViewBuilder
     private var treeContent: some View {
-        let filtered = filteredNotes
+        if trimmedFilter.isEmpty {
+            notebookTree
+        } else {
+            searchContent
+        }
+    }
+
+    private var notebookTree: some View {
         let notebookIDs = Set(appState.notebooks.map(\.id))
-        let groups = Dictionary(grouping: filtered) { notebookIDs.contains($0.notebook) ? $0.notebook : "" }
-        let notebooks = appState.notebooks.filter { flatList != nil || trimmedFilter.isEmpty || groups[$0.id] != nil }
+        let groups = Dictionary(grouping: appState.notes) { notebookIDs.contains($0.notebook) ? $0.notebook : "" }
+        let notebooks = appState.notebooks
         let flatNotes = flatList.map { mode in
-            filtered.filter { mode == .allNotes || $0.isKanban }
+            appState.notes.filter { mode == .allNotes || $0.isKanban }
                 .sorted {
                     if $0.modifiedUnix != $1.modifiedUnix { return $0.modifiedUnix > $1.modifiedUnix }
                     if $0.title != $1.title { return $0.title < $1.title }
@@ -345,7 +378,7 @@ struct SidebarView: View {
                 .onMoveCommand { direction in
                     let sectionIDs = notebooks.map(\.id) + [""]
                     let visibleNotes = flatNotes ?? sectionIDs
-                        .filter { !trimmedFilter.isEmpty || !collapsedNotebooks.contains($0) }
+                        .filter { !collapsedNotebooks.contains($0) }
                         .flatMap { groups[$0] ?? [] }
                     if let note = adjacentVisibleNote(direction, notes: visibleNotes) {
                         selectNote(note)
@@ -372,6 +405,44 @@ struct SidebarView: View {
         }
     }
 
+    private var searchContent: some View {
+        // 用列表裡的最新摘要，改名立即更新，刪除立即消失
+        let notesByID = Dictionary(uniqueKeysWithValues: appState.notes.map { ($0.id, $0) })
+        let hits = searchHits.compactMap { hit in
+            notesByID[hit.note.id].map { SearchHit(note: $0, snippet: hit.snippet) }
+        }
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(hits, id: \.note.id) { hit in
+                        NoteRowView(
+                            note: hit.note,
+                            searchDetail: (appState.notebookTitle(for: hit.note.notebook) ?? "Unfiled", hit.snippet),
+                            onPrompt: { activePrompt = $0 },
+                            onOpenNote: selectNote
+                        )
+                        .id(hit.note.id)
+                    }
+                    if hits.isEmpty && searchedQuery == trimmedFilter {
+                        Text("No notes match “\(trimmedFilter)”")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .padding(8)
+                    }
+                }
+                .padding(8)
+            }
+            .focusable()
+            .focused($isTreeFocused)
+            .onMoveCommand { direction in
+                if let note = adjacentVisibleNote(direction, notes: hits.map(\.note)) {
+                    selectNote(note)
+                    proxy.scrollTo(note.id)
+                }
+            }
+        }
+    }
+
     private var emptyDropArea: some View {
         Rectangle()
             .fill(isRootDropTargeted ? Color.accentColor.opacity(0.08) : Color.clear)
@@ -390,29 +461,22 @@ struct SidebarView: View {
 
     private var emptyTreePlaceholder: some View {
         VStack(spacing: 8) {
-            if trimmedFilter.isEmpty {
-                Text(flatList == .kanban ? "No kanban boards" : "No notes")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                if flatList != .kanban {
-                    Button("New Note") {
-                        appState.createNote()
-                    }
-                    .buttonStyle(.link)
-                    .font(.callout)
-                }
-
-                Button("New Kanban Board") {
-                    appState.createBoard()
+            Text(flatList == .kanban ? "No kanban boards" : "No notes")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            if flatList != .kanban {
+                Button("New Note") {
+                    appState.createNote()
                 }
                 .buttonStyle(.link)
                 .font(.callout)
-            } else {
-                Text("No notes match “\(trimmedFilter)”")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
             }
+
+            Button("New Kanban Board") {
+                appState.createBoard()
+            }
+            .buttonStyle(.link)
+            .font(.callout)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 28)
@@ -458,7 +522,6 @@ struct SidebarView: View {
         NotebookSectionView(
             notebook: notebook,
             notes: notes,
-            forceExpanded: !trimmedFilter.isEmpty,
             onReturnToGrouped: flatList == nil ? nil : {
                 collapsedNotebooks.remove(notebook?.id ?? "")
                 flatList = nil
@@ -491,7 +554,6 @@ private struct NotebookSectionView: View {
 
     let notebook: NotebookInfo?
     let notes: [NoteSummary]
-    let forceExpanded: Bool
     let onReturnToGrouped: (() -> Void)?
     @Binding var collapsedNotebooks: Set<String>
     let onPrompt: (SidebarPrompt) -> Void
@@ -504,13 +566,12 @@ private struct NotebookSectionView: View {
 
     private var expandedBinding: Binding<Bool> {
         Binding(
-            get: { onReturnToGrouped == nil && (forceExpanded || !collapsedNotebooks.contains(notebookID)) },
+            get: { onReturnToGrouped == nil && !collapsedNotebooks.contains(notebookID) },
             set: { isExpanded in
                 if let onReturnToGrouped {
                     onReturnToGrouped()
                     return
                 }
-                guard !forceExpanded else { return }
                 if isExpanded {
                     collapsedNotebooks.remove(notebookID)
                 } else {
@@ -629,6 +690,7 @@ private struct NoteRowView: View {
     @EnvironmentObject private var appState: AppState
 
     let note: NoteSummary
+    var searchDetail: (notebook: String, snippet: String)? = nil
     let onPrompt: (SidebarPrompt) -> Void
     let onOpenNote: (NoteSummary) -> Void
 
@@ -667,11 +729,25 @@ private struct NoteRowView: View {
                         : (isSelected ? Color.accentColor : Color.secondary)
                 )
 
-            Text(displayTitle)
-                .font(.callout)
-                .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.9))
-                .lineLimit(1)
-                .truncationMode(.tail)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(displayTitle)
+                    .font(.callout)
+                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.9))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let searchDetail {
+                    Text(searchDetail.notebook)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if !searchDetail.snippet.isEmpty {
+                        Text(searchDetail.snippet)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+            }
 
             Spacer(minLength: 0)
         }

@@ -6,7 +6,7 @@ The text editor keeps accepting typing and formatting during sync. It saves the 
 
 **New Note** immediately creates `Untitled Note` in the chosen notebook, opens it, and places the caret at the end of the body with the keyboard open. Existing notes retain their current opening behavior. Use **More Actions → Rename…** while viewing a note to change its title. This change has not yet been built or tested.
 
-Search the Notes list by title across notebooks; results show each notebook, and clearing the search restores collapsed groups. **All Notes** shows every note, newest modified first, with its notebook and relative modified date when available. Both lists keep note actions open while results update. These additions have not yet been built or tested.
+Search the Notes list by title and body across notebooks; results show each notebook and a snippet, and clearing the search restores collapsed groups. Body search has not been built or tested yet. **All Notes** shows every note, newest modified first, with its notebook and relative modified date when available. Both lists keep note actions open while results update. These additions have not yet been built or tested.
 
 ## Build on an Apple Silicon Mac
 

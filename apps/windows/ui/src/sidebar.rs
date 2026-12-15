@@ -1,9 +1,10 @@
 use leptos::prelude::*;
-use notepad_windows_api::{NoteSummary, NotebookInfo, TreeOrder};
+use notepad_windows_api::{NoteSummary, NotebookInfo, SearchHit, TreeOrder};
 use serde_json::json;
 use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
 
-use crate::bridge::{invoke, purge_trashed_note};
+use crate::bridge::{delay, invoke, purge_trashed_note};
 use crate::kanban::new_board;
 use crate::state::{App, CALENDAR_TAB, TODO_TAB};
 
@@ -47,6 +48,36 @@ enum FlatList {
 #[component]
 pub(crate) fn Sidebar(app: App) -> impl IntoView {
     let filter = RwSignal::new(String::new());
+    let searching = Memo::new(move |_| filter.with(|query| !query.trim().is_empty()));
+    let search_hits = RwSignal::new(Vec::<SearchHit>::new());
+    let searched = RwSignal::new(false);
+    let search_revision = RwSignal::new(0_u64);
+    Effect::new(move |_| {
+        let query = filter.get();
+        app.listing.track();
+        search_revision.update(|revision| *revision += 1);
+        let revision = search_revision.get_untracked();
+        searched.set(false);
+        if query.trim().is_empty() || !app.ready.get() {
+            search_hits.set(Vec::new());
+            return;
+        }
+        spawn_local(async move {
+            delay(200).await;
+            if search_revision.get_untracked() != revision {
+                return;
+            }
+            let result: Result<Vec<SearchHit>, _> =
+                invoke("search_notes", json!({ "query": query, "limit": 200 })).await;
+            if search_revision.get_untracked() == revision {
+                match result {
+                    Ok(hits) => search_hits.set(hits),
+                    Err(error) => app.report(error),
+                }
+                searched.set(true);
+            }
+        });
+    });
     let context = RwSignal::new(None::<String>);
     let notebook_ids = Memo::new(move |_| {
         app.listing.with(|listing| {
@@ -58,15 +89,11 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
     let flat = RwSignal::new(None::<FlatList>);
     let flat_ids = Memo::new(move |_| {
         let mode = flat.get();
-        let query = filter.get();
         app.listing.with(|listing| {
             let mut notes = listing
                 .notes
                 .iter()
-                .filter(|note| {
-                    (mode != Some(FlatList::Kanban) || note.is_kanban)
-                        && note.title.to_lowercase().contains(&query)
-                })
+                .filter(|note| mode != Some(FlatList::Kanban) || note.is_kanban)
                 .collect::<Vec<_>>();
             notes.sort_by(|left, right| {
                 right
@@ -119,8 +146,9 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                     }>"New Notebook"</button>
                 <button class="sidebar-new-board" type="button" disabled=move || app.busy.get() || !app.ready.get()
                     on:click=move |_| new_board(app, app.selected_notebook())>"New Kanban Board"</button>
-                <input type="search" aria-label="Filter notes" placeholder="Filter notes"
-                    on:input=move |event| filter.set(event_target_value(&event).to_lowercase())/>
+                <input id="sidebar-search" type="search" aria-label="Search notes" placeholder="Search notes…"
+                    disabled=move || !app.ready.get()
+                    on:input=move |event| filter.set(event_target_value(&event))/>
                 <select aria-label="Sort notes" disabled=move || flat.with(Option::is_some) prop:value=move || match app.order.get() {
                     TreeOrder::Title => "title", TreeOrder::Created => "created", TreeOrder::Modified => "modified"
                 }
@@ -133,11 +161,29 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                 </select>
             </header>
             <nav class="notebook-list" aria-label="Vault notes">
-                <div hidden=move || flat.with(Option::is_some)>
+                <Show when=move || searching.get()>
+                    <div class="search-results">
+                        <For each=move || search_hits.get() key=|hit| (hit.note.id.clone(), hit.note.notebook.clone(), hit.snippet.clone())
+                            children=move |hit| {
+                                let book_id = hit.note.notebook;
+                                let notebook = move || app.listing.with(|listing| listing.notebooks.iter()
+                                    .find(|book| book.id == book_id)
+                                    .map_or_else(|| "Unfiled".to_owned(), |book| book.title.clone()));
+                                view! {
+                                    <NoteRow app=app id=hit.note.id context=context/>
+                                    <p class="search-detail"><small>{notebook}</small><span>{hit.snippet}</span></p>
+                                }
+                            }/>
+                        <Show when=move || searched.get() && search_hits.with(Vec::is_empty)>
+                            <p class="empty">"No matching notes."</p>
+                        </Show>
+                    </div>
+                </Show>
+                <div hidden=move || flat.with(Option::is_some) || searching.get()>
                     <For each=move || notebook_ids.get() key=String::clone
-                        children=move |id| view! { <Notebook app=app id=id filter=filter context=context/> }/>
+                        children=move |id| view! { <Notebook app=app id=id context=context/> }/>
                 </div>
-                <Show when=move || flat.with(Option::is_some)>
+                <Show when=move || flat.with(Option::is_some) && !searching.get()>
                     <div class="flat-notes">
                         <For each=move || flat_ids.get() key=String::clone
                             children=move |id| view! { <NoteRow app=app id=id context=context/> }/>
@@ -165,12 +211,7 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
 }
 
 #[component]
-fn Notebook(
-    app: App,
-    id: String,
-    filter: RwSignal<String>,
-    context: RwSignal<Option<String>>,
-) -> impl IntoView {
+fn Notebook(app: App, id: String, context: RwSignal<Option<String>>) -> impl IntoView {
     let title_id = id.clone();
     let notes_id = id.clone();
     let drop_id = id.clone();
@@ -192,15 +233,11 @@ fn Notebook(
         })
     });
     let ids = Memo::new(move |_| {
-        let query = filter.get();
-        let all = title.get().to_lowercase().contains(&query);
         app.listing.with(|listing| {
             listing
                 .notes
                 .iter()
-                .filter(|note| {
-                    note.notebook == notes_id && (all || note.title.to_lowercase().contains(&query))
-                })
+                .filter(|note| note.notebook == notes_id)
                 .map(|note| note.id.clone())
                 .collect::<Vec<_>>()
         })
@@ -296,7 +333,7 @@ fn Notebook(
                             }}>"Delete Notebook"</button>
                     </div>
             </div>
-            <Show when=move || expanded.get() || filter.with(|query| !query.is_empty())>
+            <Show when=move || expanded.get()>
                 <For each=move || ids.get() key=String::clone
                     children=move |id| view! { <NoteRow app=app id=id context=context/> }/>
             </Show>

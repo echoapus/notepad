@@ -887,6 +887,45 @@ fn backlinks_use_the_same_resolution_and_sort_by_title_then_id() {
 }
 
 #[test]
+fn search_notes_handles_cjk_terms_front_matter_snippets_limits_and_trash() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let title = core
+        .create_note_with_text("中文 筆記".into(), String::new(), "First body line")
+        .unwrap();
+    let body = core
+        .create_note_with_text(
+            "Other".into(),
+            String::new(),
+            "A long prefix with many words before 中文 and 筆記 at the end",
+        )
+        .unwrap();
+    let front = core
+        .create_note_with_text("Hidden".into(), String::new(), "ordinary text")
+        .unwrap();
+    fs::write(
+        PathBuf::from(core.vault_path()).join(&front.path),
+        "---\ntitle: Hidden\ncustom: 中文 筆記\n---\nordinary text\n",
+    )
+    .unwrap();
+    let trashed = core
+        .create_note_with_text("中文 筆記 deleted".into(), String::new(), "body")
+        .unwrap();
+    core.delete_note(trashed.id).unwrap();
+
+    let hits = core.search_notes("中 筆記".into(), 10).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].note.id, title.id);
+    assert_eq!(hits[0].snippet, "First body line");
+    assert_eq!(hits[1].note.id, body.id);
+    assert!(hits[1].snippet.contains("中文 and 筆記"));
+    assert!(hits[1].snippet.chars().count() <= 80);
+    assert_eq!(core.search_notes("中文 筆記".into(), 1).unwrap().len(), 1);
+    assert!(core.search_notes("  \n ".into(), 10).unwrap().is_empty());
+    assert!(core.search_notes("中文".into(), 0).unwrap().is_empty());
+}
+
+#[test]
 fn html_export_inlines_contained_images_and_omits_scripts_and_app_links() {
     let scratch = Scratch::new();
     let core = scratch.open();

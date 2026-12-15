@@ -251,6 +251,10 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .sidebar-new-board { grid-column: 1 / -1; }
 .flat-notes .note-row { margin-left: 0; }
 .flat-notes .empty { padding: 6px; }
+.search-results .empty { padding: 6px; }
+.search-results .note-row { margin-left: 0; }
+.search-detail { display: flex; flex-direction: column; margin: 0 6px 6px; font-size: 12px; color: var(--muted); }
+.search-detail span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .tab-bar { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
 .tab-bar > button { flex: 0 0 auto; white-space: nowrap; }

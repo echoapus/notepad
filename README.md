@@ -9,6 +9,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 ## 功能特色
 
 - **編輯體驗**：原始 Markdown 語法上色、類似 Word 的格式工具列與快捷鍵、Code box（依程式語言上色、可點選切換語言、自動補齊圍欄與縮排）、自動儲存、狀態列字數統計；macOS 另提供多筆記分頁與行寬置中限制。
+- **全文搜尋**：三平台既有搜尋欄可搜尋標題與正文，結果顯示筆記本及摘要；macOS／Windows 按 ⌘⇧F／Ctrl+Shift+F 聚焦搜尋。此變更尚未建置或執行測試。
 - **快速切換筆記**：macOS 按 ⌘O、Windows 按 Ctrl+O，依標題搜尋並開啟筆記分頁；無查詢時先顯示最近修改的筆記。
 - **預覽與筆記互連**：切換到預覽即可渲染 Mermaid 11.17.2 流程圖、複製 Code box，並開啟 `[[標題]]` 或 `Linked from` 反向連結指向的筆記。
 - **HTML 與 PDF 匯出**：macOS 以 ⇧⌘E 匯出 HTML，Windows 將 HTML 存到下載資料夾。兩個桌面平台可用列印對話框存成 PDF，iOS／iPadOS 可從分享面板匯出 HTML 或 PDF。
@@ -30,7 +31,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 
 iOS／iPadOS 的 **New Note** 會在所選筆記本立即建立 `Untitled Note` 並開啟鍵盤，游標位於內文末端；筆記畫面的 **More Actions → Rename…** 可直接改名。
 
-iOS／iPadOS 的筆記列表可搜尋標題；搜尋結果跨筆記本顯示，清除搜尋會回到原本的分組與展開狀態。頂端 **All Notes** 依最近修改時間列出所有筆記、來源筆記本與相對日期（無有效修改時間時省略日期）。筆記操作提示由列表維持，搜尋結果更新時仍可完成操作。
+iOS／iPadOS 的筆記列表可搜尋標題與正文；搜尋結果跨筆記本顯示摘要，清除搜尋會回到原本的分組與展開狀態。頂端 **All Notes** 依最近修改時間列出所有筆記、來源筆記本與相對日期（無有效修改時間時省略日期）。筆記操作提示由列表維持，搜尋結果更新時仍可完成操作。
 
 ## 支援平台與需求
 

@@ -51,6 +51,14 @@ macro_rules! enumeration {
 record!(ffi => api, NoteSummary {
     id, title, notebook, path, created, modified_unix, is_kanban, is_todo, daily,
 });
+impl Convert<api::SearchHit> for ffi::SearchHit {
+    fn convert(self) -> api::SearchHit {
+        api::SearchHit {
+            note: self.note.convert(),
+            snippet: self.snippet,
+        }
+    }
+}
 record!(ffi => api, NotebookInfo { id, title, created, note_count });
 record!(ffi => api, TrashEntry { id, title, original_notebook, deleted_unix });
 record!(ffi => api, EditorPalette { background, foreground, selection, cursor });

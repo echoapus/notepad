@@ -70,6 +70,12 @@ struct NotepadApp: App {
                 }
                 .keyboardShortcut("o", modifiers: .command)
                 .disabled(appState.core == nil || appState.isShowingTrash || appState.isShowingQuickOpen)
+
+                Button("Search Notes") {
+                    appState.focusSearch()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .disabled(appState.core == nil || appState.isShowingTrash || appState.isShowingQuickOpen)
             }
 
             NotepadWindowCommands(appState: appState)
