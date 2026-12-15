@@ -53,11 +53,29 @@ export async function listenClose(callback) {
         }
     });
 }
-export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote) {
+let quickOpenFocus;
+export function restoreQuickOpenFocus(restore) {
+    if (restore) quickOpenFocus?.focus();
+    quickOpenFocus = undefined;
+}
+export function revealQuickOpenSelection() {
+    requestAnimationFrame(() => document.querySelector(
+        'dialog.quick-open .quick-open-results button.selected'
+    )?.scrollIntoView({ block: 'nearest' }));
+}
+export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote, quickOpen) {
+    const showQuickOpen = () => {
+        if (document.querySelector('dialog[open]')) return;
+        const previousFocus = document.activeElement;
+        if (quickOpen()) quickOpenFocus = previousFocus;
+    };
     window.addEventListener('keydown', event => {
         if (event.isComposing || !event.ctrlKey || event.altKey || event.metaKey) return;
         const key = event.key.toLowerCase();
-        if (key === 'p' && !event.shiftKey && (event.repeat || togglePreview())) {
+        if (key === 'o' && !event.shiftKey) {
+            event.preventDefault();
+            if (!event.repeat) showQuickOpen();
+        } else if (key === 'p' && !event.shiftKey && (event.repeat || togglePreview())) {
             event.preventDefault();
         } else if (key === 's' && event.shiftKey) {
             event.preventDefault();
@@ -73,6 +91,7 @@ export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote) {
             event.source === preview.contentWindow) {
             if (event.data === 'notepad:toggle-preview') togglePreview();
             if (event.data === 'notepad:sync-now') syncNow();
+            if (event.data === 'notepad:quick-open') showQuickOpen();
             const id = event.data?.openNote;
             if (typeof id === 'string' && id.length === 26 && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)) {
                 openNote(id);
@@ -117,7 +136,12 @@ extern "C" {
         sync_now: &js_sys::Function,
         undo_todo: &js_sys::Function,
         open_note: &js_sys::Function,
+        quick_open: &js_sys::Function,
     );
+    #[wasm_bindgen(js_name = restoreQuickOpenFocus)]
+    pub(crate) fn restore_quick_open_focus(restore: bool);
+    #[wasm_bindgen(js_name = revealQuickOpenSelection)]
+    pub(crate) fn reveal_quick_open_selection();
     #[wasm_bindgen(js_name = printPreview)]
     pub(crate) fn print_preview();
     #[wasm_bindgen(js_name = delay)]

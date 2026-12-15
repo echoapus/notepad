@@ -4,6 +4,8 @@ Phase 1 covers notebooks, multiple editor tabs, Markdown formatting and preview,
 
 Phase 2 implements WebDAV and local folder sync. Phase 3 adds Kanban boards and the All Notes, Kanban, Todo, and Calendar sidebar shortcuts. In Markdown preview, click a resolved wiki link such as `[[Note title]]` or a title under **Linked from** to open that note in a tab. Trash supports restoring notes, permanently deleting individual notes, and emptying Trash. **Export HTML** saves a standalone HTML file to `%USERPROFILE%\Downloads` and reveals it in File Explorer. Use **Print / Save as PDF** in preview to open the print dialog.
 
+**Quick Open** (`Ctrl+O`) searches note titles and opens a result in a tab, including when the editor or preview has focus. An empty search lists recently modified notes. This change has not been built or tested yet.
+
 CI runs 49216599730 and 49248074666 passed native and wasm32 Clippy checks, Rust tests, and `cargo tauri build`, including NSIS packaging. The app has yet to run on a physical Windows machine.
 
 ## Build on Windows

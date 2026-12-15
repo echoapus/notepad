@@ -42,7 +42,7 @@ A note-taking app
 
 ### 第一版暫不做
 
-- 全文搜尋、快速切換筆記
+- 全文搜尋、iOS 快速切換筆記
 - 端對端加密
 - Android／Linux
 
@@ -61,6 +61,8 @@ A note-taking app
 2026-12-15 的 iOS 即時新增筆記與筆記畫面重新命名也尚未建置或執行測試。
 
 2026-12-15 的 iOS 標題搜尋與 `All Notes` 尚未建置或執行測試。
+
+2026-12-15 的 macOS／Windows `Quick Open…` 已加入，⌘O／Ctrl+O 可依標題快速找筆記並開在分頁；此變更尚未建置或執行測試。
 
 - ✅ M1、M2：Rust 核心（儲存、Markdown 轉換、語法上色、格式工具列、主題、字數、索引、三方合併、同步引擎、WebDAV）與測試用 CLI；全工作區測試、Clippy 與格式檢查已通過。
 - ✅ Mermaid 11.17.2 已加入預覽資源

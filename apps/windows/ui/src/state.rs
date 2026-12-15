@@ -171,6 +171,7 @@ pub(crate) struct App {
     pub listing_revision: RwSignal<u64>,
     pub trash: RwSignal<Vec<TrashEntry>>,
     pub show_trash: RwSignal<bool>,
+    pub quick_open: RwSignal<bool>,
     pub new_board_notebook: RwSignal<Option<String>>,
     pub todo_undo: RwSignal<Vec<TodoUndo>>,
     pub calendar_date: RwSignal<f64>,
@@ -207,6 +208,7 @@ impl App {
             listing_revision: RwSignal::new(0),
             trash: RwSignal::new(Vec::new()),
             show_trash: RwSignal::new(false),
+            quick_open: RwSignal::new(false),
             new_board_notebook: RwSignal::new(None),
             todo_undo: RwSignal::new(Vec::new()),
             calendar_date: RwSignal::new(Date::now()),
@@ -254,16 +256,29 @@ impl App {
                 }
             });
         });
+        let quick_open = Closure::<dyn FnMut() -> bool>::new(move || {
+            if !self.ready.get_untracked()
+                || self.busy.get_untracked()
+                || self.show_trash.get_untracked()
+                || self.quick_open.get_untracked()
+            {
+                return false;
+            }
+            self.quick_open.set(true);
+            true
+        });
         listen_shortcuts(
             toggle_preview.as_ref().unchecked_ref(),
             sync_now.as_ref().unchecked_ref(),
             undo_todo.as_ref().unchecked_ref(),
             open_note.as_ref().unchecked_ref(),
+            quick_open.as_ref().unchecked_ref(),
         );
         toggle_preview.forget();
         sync_now.forget();
         undo_todo.forget();
         open_note.forget();
+        quick_open.forget();
 
         if let Ok(Some(media)) = window().match_media("(prefers-color-scheme: dark)") {
             self.system_dark.set(media.matches());

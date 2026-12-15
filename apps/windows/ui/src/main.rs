@@ -3,6 +3,8 @@ mod calendar;
 mod editor;
 mod editor_keys;
 mod kanban;
+mod quick_open;
+mod quick_open_view;
 mod sidebar;
 mod state;
 mod sync;
@@ -15,6 +17,7 @@ use wasm_bindgen::JsCast;
 use crate::calendar::Calendar;
 use crate::editor::Editor;
 use crate::kanban::{new_board, Board, NewBoardDialog};
+use crate::quick_open_view::QuickOpen;
 use crate::sidebar::{Sidebar, Trash};
 use crate::state::{App, Appearance, Mode, CALENDAR_TAB, TODO_TAB};
 use crate::sync_view::{SyncBar, SyncSettingsButton};
@@ -106,6 +109,7 @@ fn Notepad() -> impl IntoView {
                 </Show>
                 <SyncBar app=app/>
                 <NewBoardDialog app=app/>
+                <QuickOpen app=app/>
             </main>
         </div>
     }

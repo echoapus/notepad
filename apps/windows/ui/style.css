@@ -212,6 +212,12 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 }
 .sync-dialog::backdrop { background: #0006; }
 .sync-dialog h2 { margin: 0 0 12px; font-size: 18px; }
+.quick-open { width: min(480px, calc(100vw - 32px)); }
+.quick-open input { width: 100%; }
+.quick-open-results { height: min(320px, 50vh); overflow: auto; list-style: none; padding: 0; margin: 12px 0; }
+.quick-open-results button { display: flex; gap: 12px; width: 100%; border: 0; text-align: left; }
+.quick-open-results span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-open-results small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sync-dialog fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
 .sync-fields {
     display: grid;

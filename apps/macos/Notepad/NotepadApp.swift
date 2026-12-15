@@ -55,6 +55,14 @@ struct NotepadApp: App {
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(appState.core == nil)
+
+                Divider()
+
+                Button("Quick Open…") {
+                    appState.showQuickOpen()
+                }
+                .keyboardShortcut("o", modifiers: .command)
+                .disabled(appState.core == nil || appState.isShowingTrash || appState.isShowingQuickOpen)
             }
 
             NotepadWindowCommands(appState: appState)

@@ -57,7 +57,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 | 外觀 | 淺色／深色／跟隨系統＋可選配色主題 | 見 3.5 |
 | 設定頁 | `Sync`、`Appearance`、`Editor`、`Notes Folder` 四個分頁 | 見 3.6 |
 | HTML／PDF 匯出 | 三個平台均可匯出 HTML。macOS 與 Windows 使用列印對話框存成 PDF，iOS 使用分享面板 | 見 6.3、6.3.2 |
-| 快速切換筆記 | 不做（用筆記本列表） | 不需要 |
+| 快速切換筆記 | macOS／Windows 提供 `Quick Open…`（⌘O／Ctrl+O）；依標題比對排序並開在分頁 | 鍵盤可快速找到筆記 |
 
 ### 2.3 資料與儲存
 
@@ -92,7 +92,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 | 程式碼結構 | 單一 git repo（見第 11 章） | 核心與介面維持一致 |
 | 安裝方式 | macOS 下載 ad-hoc 簽章的 CI 建置，iOS／iPadOS 由 Xcode 簽署 App 與 Widget 並共用 App Group，Windows 下載 CI 的 NSIS 安裝程式（見 11.4） | 個人自用 |
 | 第一版額外功能 | 圖片／附件、垃圾桶、筆記互連、HTML 匯出 | — |
-| 暫不做 | 全文搜尋、端對端加密、快速切換筆記、Android／Linux | 第一版不需要 |
+| 暫不做 | 全文搜尋、端對端加密、iOS 快速切換筆記、Android／Linux | 第一版不需要 |
 
 ---
 
@@ -801,6 +801,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-15 | iOS 新增筆記改為立即建立 `Untitled Note`、開啟並聚焦內文末端；筆記畫面更多選單可重新命名。此變更尚未建置或執行測試。 |
 | 2026-12-15 | iOS 筆記列表新增標題搜尋與 `All Notes` 平面列表；共用筆記列操作，清除搜尋後保留筆記本展開狀態。筆記操作改由列表呈現，無有效修改時間時省略日期。此變更尚未建置或執行測試。 |
 | 2026-12-15 | iOS Calendar 新增每日筆記開啟／建立、當日已完成與未完成待辦及勾選復原，月曆以不同形狀與輔助使用文字標出每日筆記、筆記活動及未完成到期待辦。此變更尚未建置或執行測試。 |
+| 2026-12-15 | macOS／Windows 新增 `Quick Open…`（⌘O／Ctrl+O）：最多列出 50 筆，標題依完全、開頭、詞首、包含、依序子序列比對，無查詢時依修改時間排序；顯示筆記本並沿用分頁開啟流程。此變更尚未建置或執行測試。 |
 
 ---
 

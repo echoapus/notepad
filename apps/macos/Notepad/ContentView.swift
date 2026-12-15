@@ -60,6 +60,12 @@ struct ContentView: View {
             }
             .environmentObject(appState)
         }
+        .sheet(isPresented: $appState.isShowingQuickOpen, onDismiss: {
+            appState.restoreFocusAfterQuickOpen()
+        }) {
+            QuickOpenView()
+                .environmentObject(appState)
+        }
     }
 }
 

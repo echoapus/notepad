@@ -151,6 +151,26 @@ final class AppState: ObservableObject {
     @Published var columnVisibility: NavigationSplitViewVisibility = .all
     @Published var isLoadingTree: Bool = false
     @Published var isShowingTrash: Bool = false
+    @Published var isShowingQuickOpen: Bool = false
+    weak var quickOpenPreviousResponder: NSResponder?
+    var quickOpenShouldRestoreFocus = true
+
+    func showQuickOpen() {
+        guard core != nil, !isShowingTrash, !isShowingQuickOpen,
+              NSApp.keyWindow?.attachedSheet == nil else { return }
+        quickOpenPreviousResponder = NSApp.keyWindow?.firstResponder
+        quickOpenShouldRestoreFocus = true
+        isShowingQuickOpen = true
+    }
+
+    func restoreFocusAfterQuickOpen() {
+        if quickOpenShouldRestoreFocus,
+           let view = quickOpenPreviousResponder as? NSView,
+           let window = view.window {
+            window.makeFirstResponder(view)
+        }
+        quickOpenPreviousResponder = nil
+    }
 
     @Published var errorMessage: String?
     @Published var isShowingError: Bool = false
