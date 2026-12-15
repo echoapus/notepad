@@ -4,7 +4,10 @@ import SwiftUI
 struct CalendarScreen: View {
     @EnvironmentObject private var model: AppModel
     @State private var selectedDate = Date()
-    @State private var activity: [String: [CalendarNoteActivity]] = [:]
+    @State private var days = CalendarDays()
+    @State private var isCreatingDailyNote = false
+    @State private var isVisible = false
+    @State private var undoChange: AppModel.TodoChange?
 
     private let calendar = VaultDates.calendar
     private let weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -21,6 +24,7 @@ struct CalendarScreen: View {
 
     var body: some View {
         let day = VaultDates.key(for: selectedDate, in: calendar)
+        let inputs = CalendarInputs(notes: model.notes, todos: model.todos)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -36,7 +40,7 @@ struct CalendarScreen: View {
 
                 monthGrid(selectedDay: day)
                 Divider()
-                dayDetails(activity[day] ?? [])
+                dayDetails(day)
             }
             .frame(maxWidth: 640)
             .padding(.horizontal)
@@ -46,12 +50,35 @@ struct CalendarScreen: View {
         .navigationTitle("Calendar")
         .environment(\.locale, locale)
         .environment(\.calendar, calendar)
-        .task(id: model.notes) { [notes = model.notes, calendar] in
-            let grouped = await Task.detached(priority: .userInitiated) {
-                CalendarNoteActivity.grouped(notes, in: calendar)
-            }.value
-            if !Task.isCancelled { activity = grouped }
+        .onAppear { isVisible = true }
+        .onDisappear { isVisible = false }
+        .safeAreaInset(edge: .bottom) {
+            if let change = undoChange {
+                HStack {
+                    Text("Todo updated")
+                    Spacer()
+                    Button("Undo") {
+                        model.undoTodoChange(change) { undoChange = nil }
+                    }
+                    .accessibilityLabel("Undo todo change")
+                    .disabled(!canWrite)
+                    Button("Dismiss") { undoChange = nil }
+                        .accessibilityLabel("Dismiss undo")
+                }
+                .padding()
+                .background(.bar)
+            }
         }
+        .task(id: inputs) { [inputs, calendar] in
+            let grouped = await Task.detached(priority: .userInitiated) {
+                CalendarDays.grouped(notes: inputs.notes, todos: inputs.todos, in: calendar)
+            }.value
+            if !Task.isCancelled { days = grouped }
+        }
+    }
+
+    private var canWrite: Bool {
+        !model.isWritingTodo && !model.isActivating && model.sync.status != .syncing
     }
 
     private func monthButton(_ title: String, icon: String, offset: Int) -> some View {
@@ -71,7 +98,7 @@ struct CalendarScreen: View {
     @ViewBuilder
     private func monthGrid(selectedDay: String) -> some View {
         if let month = calendar.dateInterval(of: .month, for: selectedDate),
-           let days = calendar.range(of: .day, in: .month, for: month.start) {
+           let dayNumbers = calendar.range(of: .day, in: .month, for: month.start) {
             let leading = (calendar.component(.weekday, from: month.start) - calendar.firstWeekday + 7) % 7
             let today = VaultDates.key(for: .now, in: calendar)
 
@@ -85,12 +112,14 @@ struct CalendarScreen: View {
                 ForEach(0..<leading, id: \.self) { _ in
                     Color.clear.accessibilityHidden(true)
                 }
-                ForEach(days, id: \.self) { number in
+                ForEach(dayNumbers, id: \.self) { number in
                     if let date = calendar.date(byAdding: .day, value: number - 1, to: month.start) {
                         let key = VaultDates.key(for: date, in: calendar)
                         dayCell(
                             date, number: number, isToday: key == today,
-                            isSelected: key == selectedDay, hasNotes: activity[key] != nil
+                            isSelected: key == selectedDay, hasActivity: days.activity[key] != nil,
+                            hasDailyNote: days.daily[key] != nil,
+                            hasOpenTodo: days.due[key]?.contains(where: { !$0.item.done }) == true
                         )
                     }
                 }
@@ -99,16 +128,28 @@ struct CalendarScreen: View {
     }
 
     private func dayCell(
-        _ date: Date, number: Int, isToday: Bool, isSelected: Bool, hasNotes: Bool
+        _ date: Date, number: Int, isToday: Bool, isSelected: Bool,
+        hasActivity: Bool, hasDailyNote: Bool, hasOpenTodo: Bool
     ) -> some View {
-        Button {
+        let summary = [
+            isToday ? "Today" : nil,
+            hasDailyNote ? "Has a daily note" : nil,
+            hasActivity ? "Has note activity" : nil,
+            hasOpenTodo ? "Has open todos due" : nil,
+        ].compactMap { $0 }.joined(separator: ", ")
+
+        return Button {
             selectedDate = date
         } label: {
-            VStack(spacing: 4) {
+            VStack(spacing: 3) {
                 Text(number, format: .number)
-                Circle()
-                    .fill(hasNotes ? Color.accentColor : .clear)
-                    .frame(width: 5, height: 5)
+                HStack(spacing: 3) {
+                    if hasDailyNote { marker("circle.fill", color: .accentColor) }
+                    if hasActivity { marker("square.fill", color: .gray) }
+                    if hasOpenTodo { marker("triangle.fill", color: .orange) }
+                }
+                .frame(height: 7)
+                .accessibilityHidden(true)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(Color.accentColor.opacity(isSelected ? 0.16 : 0), in: RoundedRectangle(cornerRadius: 6))
@@ -120,18 +161,81 @@ struct CalendarScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(date, format: dayFormat))
-        .accessibilityValue(Text(isToday ? "Today" : ""))
-        .accessibilityHint(hasNotes ? "Has note activity" : "No note activity")
+        .accessibilityHint(Text(summary.isEmpty ? "No note activity or open todos due" : summary))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func dayDetails(_ entries: [CalendarNoteActivity]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func marker(_ symbol: String, color: Color) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 6))
+            .foregroundStyle(color)
+    }
+
+    private func dayDetails(_ day: String) -> some View {
+        let entries = days.activity[day] ?? []
+        let due = days.due[day] ?? []
+
+        return VStack(alignment: .leading, spacing: 8) {
             Text(selectedDate, format: dayFormat)
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
 
-            if entries.isEmpty {
+            if let daily = days.daily[day] {
+                Button("Open Daily Note") { model.pushNote(daily.id) }
+                    .accessibilityLabel("Open Daily Note")
+            } else {
+                Button("Create Daily Note") {
+                    guard !isCreatingDailyNote, canWrite else { return }
+                    isCreatingDailyNote = true
+                    Task {
+                        let id = await model.createDailyNote(on: day)
+                        isCreatingDailyNote = false
+                        if isVisible, let id { model.pushNote(id) }
+                    }
+                }
+                .accessibilityLabel("Create Daily Note")
+                .disabled(isCreatingDailyNote || !canWrite)
+            }
+
+            if !due.isEmpty {
+                Text("Todos Due")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(due) { entry in
+                    HStack(spacing: 8) {
+                        Button {
+                            model.changeTodo(entry, onSaved: { undoChange = $0 }) { current, index in
+                                try todoSetDone(text: current, index: index, done: !entry.item.done)
+                            }
+                        } label: {
+                            Image(systemName: entry.item.done ? "checkmark.circle.fill" : "circle")
+                                .font(.title2)
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(entry.item.done ? "Mark incomplete" : "Mark complete")
+                        .accessibilityHint(Text(entry.item.text))
+                        .disabled(!canWrite)
+
+                        Button {
+                            model.pushNote(entry.note.id)
+                        } label: {
+                            Text(entry.item.text)
+                                .strikethrough(entry.item.done)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open note for \(entry.item.text)")
+                    }
+                }
+            }
+
+            if !entries.isEmpty {
+                Text("Notes")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+            } else {
                 Text("No notes created or modified on this day.")
                     .foregroundStyle(.secondary)
             }
@@ -153,9 +257,15 @@ struct CalendarScreen: View {
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
+                .accessibilityLabel("Open \(entry.note.title.isEmpty ? "Untitled Note" : entry.note.title)")
             }
         }
     }
+}
+
+private struct CalendarInputs: Equatable, Sendable {
+    let notes: [NoteSummary]
+    let todos: [TodoEntry]
 }
 
 struct CalendarNoteActivity: Identifiable, Sendable {
@@ -163,21 +273,41 @@ struct CalendarNoteActivity: Identifiable, Sendable {
     let created: Bool
 
     var id: String { note.id }
+}
 
-    static func grouped(_ notes: [NoteSummary], in calendar: Calendar) -> [String: [Self]] {
+struct CalendarDays: Sendable {
+    var daily: [String: NoteSummary] = [:]
+    var activity: [String: [CalendarNoteActivity]] = [:]
+    var due: [String: [TodoEntry]] = [:]
+
+    static func grouped(notes: [NoteSummary], todos: [TodoEntry], in calendar: Calendar) -> Self {
         let creationDates = VaultDates.creationDates(notes)
-        var activity: [String: [Self]] = [:]
+        var days = Self()
         for note in notes {
+            if !note.daily.isEmpty {
+                if let current = days.daily[note.daily] {
+                    let date = creationDates[note.id] ?? .distantFuture
+                    let earliest = creationDates[current.id] ?? .distantFuture
+                    if date < earliest || (date == earliest && note.id < current.id) {
+                        days.daily[note.daily] = note
+                    }
+                } else {
+                    days.daily[note.daily] = note
+                }
+            }
             let createdDay = creationDates[note.id].map { VaultDates.key(for: $0, in: calendar) }
             if let createdDay {
-                activity[createdDay, default: []].append(Self(note: note, created: true))
+                days.activity[createdDay, default: []].append(CalendarNoteActivity(note: note, created: true))
             }
             let modified = Date(timeIntervalSince1970: TimeInterval(note.modifiedUnix))
             let modifiedDay = VaultDates.key(for: modified, in: calendar)
             if modifiedDay != createdDay {
-                activity[modifiedDay, default: []].append(Self(note: note, created: false))
+                days.activity[modifiedDay, default: []].append(CalendarNoteActivity(note: note, created: false))
             }
         }
-        return activity
+        for entry in todos where !entry.item.due.isEmpty {
+            days.due[entry.item.due, default: []].append(entry)
+        }
+        return days
     }
 }

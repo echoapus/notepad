@@ -49,7 +49,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 | 編輯模式 | 原始 Markdown＋語法上色＋類似 Word 的格式工具列 | 好讀、好操作，不用記 Markdown 語法 |
 | 介面語言 | macOS、iOS、Windows、共用預覽、Rust 錯誤訊息與 CLI 輸出使用英文。App 顯示名稱為 `HamsterNut`；舊版空白資料夾移轉沿用「未命名」（5.4） | 各平台的 App 標籤、選單、預設名稱與日期顯示一致 |
 | 看板 | 一般 Markdown 筆記以 front matter 的 `kanban: true` 標記。欄是 `##` 標題，卡片是欄內的頂層待辦項目。新看板的初始欄名可自訂，預設為 `To Do`、`In Progress`、`Done` | 沿用筆記的編輯、儲存與同步流程 |
-| 待辦與行事曆 | 待辦筆記以 front matter 的 `todo: true` 標記，每日筆記以 `daily: YYYY-MM-DD` 標記。行事曆依筆記資料顯示活動，macOS 與 Windows 另顯示到期待辦及每日筆記 | 沿用筆記的編輯、儲存、同步與三方合併。各平台介面見 3.8、10.2、10.4 與第 13 章 |
+| 待辦與行事曆 | 待辦筆記以 front matter 的 `todo: true` 標記，每日筆記以 `daily: YYYY-MM-DD` 標記。三平台行事曆顯示筆記活動、到期待辦及每日筆記 | 沿用筆記的編輯、儲存、同步與三方合併。各平台介面見 3.8、10.2、10.4 與第 13 章 |
 | 預覽模式 | 按按鈕切換；Rust 把 Markdown 轉成 HTML，放進 webview 顯示 | App 與 CLI 共用 HTML／CSS |
 | 流程圖／Mermaid | 用 Mermaid（RFP 第 4、5 點合併），在預覽用的 webview 裡直接渲染 | 一個功能滿足兩點；不需要額外的渲染流程 |
 | Code box | 程式碼區塊以方框顯示、依程式語言上色、語言標籤、複製按鈕 | 寫技術筆記時容易閱讀 |
@@ -629,7 +629,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 - 左欄依筆記本分組（同 3.4），支援新增、改名與刪除筆記及筆記本，以及把筆記搬到其他筆記本。新增筆記會立即以 `Untitled Note` 建立於所選筆記本並開啟，鍵盤聚焦內文末端；開啟既有筆記不自動聚焦。下拉觸發同步，列表底部顯示同步狀態。
 - 筆記列表使用原生搜尋欄，依標題做本地化、不區分大小寫的篩選；空標題視為 `Untitled Note`。搜尋時跨筆記本顯示平面結果與筆記本名稱，無結果顯示搜尋空狀態；清除搜尋後恢復原本的分組及展開狀態。頂端 `All Notes` 開啟依修改時間新到舊的平面列表，每列顯示筆記本與相對修改時間；無有效修改時間時省略日期。兩種列表沿用筆記的改名、搬移與刪除操作，由列表持有操作提示與搬移面板，避免結果更新時中斷呈現。
 - 右欄以眼睛按鈕切換編輯與預覽，筆記的更多選單可直接重新命名，看板筆記另有可操作的看板畫面。`Export` 可將 HTML 或 PDF 送到分享面板。
-- 筆記列表的 `Calendar` 以週一為首日，按本機日期顯示建立或修改的筆記。
+- 筆記列表的 `Calendar` 以週一為首日，按本機日期顯示建立或修改的筆記、未完成到期待辦及每日筆記標記，三種標記有不同形狀及輔助使用說明。選定日期可開啟既有每日筆記，或在 `Unfiled` 建立；同日多篇時選建立時間最早的一篇。`Todos Due` 同時列出未完成與已完成項目，可勾選、復原變更或開啟來源筆記。建立與勾選遵守同步及 Vault 操作鎖定，待辦沿用條件儲存與衝突處理。
 - 採單篇筆記畫面。圖片可在預覽中顯示，垃圾桶管理、插入圖片與直接列印留待後續。
 
 ### 10.3 iOS 平台差異
@@ -800,6 +800,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-15 | App 顯示名稱改為 `HamsterNut`（macOS／iOS 的 `PRODUCT_NAME` 與顯示名稱、Widget、Windows `productName` 與視窗標題）。更名後的產物為 `HamsterNut-macOS.zip`、`HamsterNut.app` 與 `HamsterNut_0.1.0_x64-setup.exe`。沿用 Swift 模組 `Notepad`、Xcode target／scheme `Notepad`／`NotepadWidget`／`NotepadTests`、Bundle ID `com.local.notepad*`、App Group、鑰匙圈 service `notepad`、URL scheme `notepad`、Windows Vault `%USERPROFILE%\Documents\Notepad`、`notepad-*` crates 與 `echoapus/notepad`。新圖示是暖杏色底板上的倉鼠，抱著印有白色 Markdown `#` 的橡實，由 `resources/icon/make_icon.py` 產生（見 11.2）。 |
 | 2026-12-15 | iOS 新增筆記改為立即建立 `Untitled Note`、開啟並聚焦內文末端；筆記畫面更多選單可重新命名。此變更尚未建置或執行測試。 |
 | 2026-12-15 | iOS 筆記列表新增標題搜尋與 `All Notes` 平面列表；共用筆記列操作，清除搜尋後保留筆記本展開狀態。筆記操作改由列表呈現，無有效修改時間時省略日期。此變更尚未建置或執行測試。 |
+| 2026-12-15 | iOS Calendar 新增每日筆記開啟／建立、當日已完成與未完成待辦及勾選復原，月曆以不同形狀與輔助使用文字標出每日筆記、筆記活動及未完成到期待辦。此變更尚未建置或執行測試。 |
 
 ---
 

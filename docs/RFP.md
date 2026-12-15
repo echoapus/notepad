@@ -76,4 +76,5 @@ A note-taking app
 - 🟡 M9 iOS／iPadOS Todo 畫面與互動 Widget 已通過 CI 編譯。模擬器測試目標已編譯，測試尚未執行，待實機驗收。
 - 🟡 Windows 第一至三階段已實作，CI `49216599730` 與 `49248074666` 已建置 NSIS 安裝程式，尚未在 Windows 實機執行。
 - 🟡 逐筆永久刪除、筆記互連、HTML／PDF 匯出、iOS 看板與行事曆，以及單檔純大小寫更名同步已通過 CI，待實機驗收。
+- 🟡 iOS 行事曆新增每日筆記、到期待辦勾選與復原，以及三種可辨識的月曆標記；此變更尚未建置或執行測試。
 - 詳見 `ARCHITECTURE.md` 第 9 章與 `WORKPLAN.md`

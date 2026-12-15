@@ -58,19 +58,19 @@ extension AppModel {
         }
     }
 
-    func undoTodoDeletion(_ deletion: TodoChange, onResolved: @escaping () -> Void) {
-        performTodoWrite(noteID: deletion.noteID, onSuccess: { _ in onResolved() }, onFailure: { error in
+    func undoTodoChange(_ change: TodoChange, onResolved: @escaping () -> Void) {
+        performTodoWrite(noteID: change.noteID, onSuccess: { _ in onResolved() }, onFailure: { error in
             guard let error = error as? CoreError else { return }
             switch error {
             case .InvalidInput, .NotFound: onResolved()
             default: break
             }
         }) { core in
-            _ = try saveTodoChange(core: core, noteID: deletion.noteID) { current in
-                guard current.utf8.elementsEqual(deletion.after.utf8) else {
-                    throw CoreError.InvalidInput(message: "Couldn’t undo the deletion because the todo note changed.")
+            _ = try saveTodoChange(core: core, noteID: change.noteID) { current in
+                guard current.utf8.elementsEqual(change.after.utf8) else {
+                    throw CoreError.InvalidInput(message: "Couldn’t undo the change because the todo note changed.")
                 }
-                return deletion.before
+                return change.before
             }
         }
     }

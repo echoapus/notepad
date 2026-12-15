@@ -309,7 +309,7 @@ impl NotepadCore {
 
 - 待辦清單筆記與每日筆記都是一般筆記：出現在 `list_vault`、可搬到任何筆記本、可在一般分頁編輯。
 - macOS 和 iOS App 用 `list_vault` 的 `is_todo` 找出所有待辦清單筆記、`read_note` 取全文再 `todo_parse`，需要自動建立清單時傳入標題 `Todo` 和筆記本 `""`（Unfiled）。
-- macOS 行事曆用 `NoteSummary.created`、`modified_unix`、`daily` 與待辦的 `due` 在本機時區分組。iOS App 在前景用 `todo_set_done` 與 `save_note_if_unchanged` 套用 Widget 的待處理操作，Widget 只讀寫 App Group。
+- macOS 與 iOS 行事曆用 `NoteSummary.created`、`modified_unix`、`daily` 與待辦的 `due` 在本機時區分組；沒有當日筆記時，以 `open_daily_note` 在 `""` 筆記本建立。iOS App 在前景用 `todo_set_done` 與 `save_note_if_unchanged` 套用 Widget 的待處理操作，Widget 只讀寫 App Group。
 
 ## 變更紀錄
 

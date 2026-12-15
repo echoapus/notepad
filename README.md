@@ -17,6 +17,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 - **看板筆記**：以 front matter 的 `kanban: true` 標記一般 Markdown 筆記，`##` 標題為欄位、待辦項目為卡片，預設欄名為 `To Do`、`In Progress`、`Done`。
 - **macOS 左欄捷徑**：`All Notes`、`Kanban` 提供平面列表，`Todo` 彙整 `todo: true` 的待辦清單（如 `- [ ] text 📅 YYYY-MM-DD`），`Calendar` 顯示筆記活動、到期待辦與每日筆記（`daily: YYYY-MM-DD`）。
 - **iOS Todo 與互動 Widget**：App 內可新增、編輯或完成待辦。主畫面 Widget 讀取 App Group 快照並將勾選加入佇列，App 開啟或回到前景時先套用再開始同步。
+- **iOS 行事曆**：月曆區分每日筆記、筆記活動及未完成到期待辦；選定日期可開啟或建立每日筆記，查看、勾選與復原到期待辦。此更新尚未建置或執行測試。
 - **英文介面**：macOS、iOS、Windows、Rust 錯誤訊息與 CLI 輸出均使用英文。預設待辦清單為 `Todo`、未分類為 `Unfiled`。新衝突副本為 `<title> (conflict YYYY-MM-DD)`，舊版 `(衝突 YYYY-MM-DD)` 仍可辨識。舊版空白資料夾移轉保留「未命名」以維持筆記本 ID。
 - **WebDAV 與桌面本機資料夾同步**：支援自動三方合併、衝突副本與大量刪除保護。同步帳密儲存在系統帳密儲存區。不區分大小寫的檔案系統支援單檔純大小寫更名同步，資料夾純大小寫更名仍會報錯。
 - **圖片與附件**：圖片依筆記歸檔於 `assets/<筆記ULID>/`；macOS 支援選檔、貼上與拖放匯入，設定頁提供手動清理未使用的圖片。

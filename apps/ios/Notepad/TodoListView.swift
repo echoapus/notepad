@@ -59,7 +59,7 @@ struct TodoListView: View {
                     Text("Todo deleted")
                     Spacer()
                     Button("Undo") {
-                        model.undoTodoDeletion(deletion) {
+                        model.undoTodoChange(deletion) {
                             deletions.removeAll { $0.noteID == deletion.noteID }
                         }
                     }

@@ -232,6 +232,28 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func createDailyNote(on date: String) async -> String? {
+        guard !isWritingTodo, !isActivating, sync.status != .syncing, core != nil else { return nil }
+        isWritingTodo = true
+        let write = Task { () -> String? in
+            defer {
+                isWritingTodo = false
+                todoWrite = nil
+            }
+            guard !isActivating, sync.status != .syncing else { return nil }
+            var createdID: String?
+            await runVaultChange(incrementRevision: true, refreshOnError: true) { core in
+                try core.openDailyNote(date: date, notebook: "")
+            } onSuccess: { summary in
+                createdID = summary.id
+            }
+            await listRefresh?.value
+            return createdID
+        }
+        todoWrite = Task { _ = await write.value }
+        return await write.value
+    }
+
     func takeNewNoteFocus(for id: String) -> Bool {
         guard pendingNewNoteFocusID == id, selectedNoteID == id else { return false }
         pendingNewNoteFocusID = nil

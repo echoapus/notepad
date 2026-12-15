@@ -1,6 +1,6 @@
 import Foundation
 
-struct TodoEntry: Identifiable, Sendable {
+struct TodoEntry: Identifiable, Sendable, Equatable {
     struct ID: Hashable, Sendable {
         let noteID: String
         let index: UInt32
@@ -16,6 +16,12 @@ struct TodoEntry: Identifiable, Sendable {
         self.item = item
         self.document = document
         self.id = ID(noteID: note.id, index: index)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.note == rhs.note &&
+            lhs.item.text == rhs.item.text && lhs.item.done == rhs.item.done &&
+            lhs.item.due == rhs.item.due && lhs.document == rhs.document
     }
 
     func index(in current: String) throws -> UInt32 {
