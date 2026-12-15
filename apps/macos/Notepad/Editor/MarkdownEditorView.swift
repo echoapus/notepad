@@ -772,14 +772,14 @@ struct MarkdownEditorView: NSViewRepresentable {
             self.scrollView = nil
         }
 
-        /// 同步或變更筆記本時暫停文字修改。
+        /// 變更筆記本時暫停文字修改。
         @MainActor
         func textView(
             _ textView: NSTextView,
             shouldChangeTextIn affectedCharRange: NSRange,
             replacementString: String?
         ) -> Bool {
-            !EditorController.isSyncLocked && controller?.isNotebookChangeLocked != true
+            controller?.isNotebookChangeLocked != true
         }
 
         @MainActor

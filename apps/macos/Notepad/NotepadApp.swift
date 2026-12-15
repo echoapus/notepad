@@ -18,7 +18,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        appState?.saveBeforeTermination() == false ? .terminateCancel : .terminateNow
+        if appState?.isSyncing == true {
+            Task { [weak appState] in
+                let saved = await appState?.waitForSyncAndSaveBeforeTermination() ?? false
+                sender.reply(toApplicationShouldTerminate: saved)
+            }
+            return .terminateLater
+        }
+        return appState?.saveBeforeTermination() == false ? .terminateCancel : .terminateNow
     }
 }
 

@@ -14,7 +14,7 @@ struct KanbanBoardScreen: View {
     @State private var isShowingConflict = false
 
     private var canWrite: Bool {
-        !isWriting && !model.isActivating && model.sync.status != .syncing
+        !isWriting && !model.isActivating && !NoteEditorController.isSyncLocked
             && !controller.isEditingLocked && !controller.hasSaveConflict
     }
 

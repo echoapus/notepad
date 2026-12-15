@@ -71,6 +71,10 @@ impl NotepadCore {
                 restore: true,
             },
         };
+        let _note_gate = self
+            .sync_note_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         run_sync(&self.vault()?, remote.as_deref(), deletions, limit)
     }
 
@@ -86,13 +90,18 @@ impl NotepadCore {
             return Ok(());
         };
         let vault = self.vault()?;
+        let note_gate = self.sync_note_gate.clone();
         let schedule = Schedule {
             periodic: Duration::from_secs(u64::from(interval_minutes.clamp(1, 24 * 60)) * 60),
             ..Schedule::default()
         };
         let scheduler = Scheduler::start(schedule, move || {
             listener.on_sync_started();
-            match run_sync(&vault, Some(remote.as_ref()), Deletions::Ask, limit) {
+            let result = {
+                let _note_gate = note_gate.lock().unwrap_or_else(PoisonError::into_inner);
+                run_sync(&vault, Some(remote.as_ref()), Deletions::Ask, limit)
+            };
+            match result {
                 Ok(report) => listener.on_sync_finished(report),
                 Err(error) => listener.on_sync_failed(error),
             }

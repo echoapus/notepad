@@ -2,6 +2,8 @@
 
 HamsterNut runs on iOS and iPadOS 17 or later. Notes live in the app’s `Documents/Notes` folder, accessible in Files under **On My iPhone** or **On My iPad**. WebDAV sync runs while the app is in the foreground. The interface and built-in labels are in English, including **Unfiled** and **Todo**.
 
+The text editor keeps accepting typing and formatting during sync. It saves the draft after sync and merges clean disk changes; conflicts keep the local draft for resolution. Deferred drafts are stored in Application Support when the app backgrounds or a note screen closes, then recovered on launch if sync outlasts the background task. This change has not yet been built or tested.
+
 **New Note** immediately creates `Untitled Note` in the chosen notebook, opens it, and places the caret at the end of the body with the keyboard open. Existing notes retain their current opening behavior. Use **More Actions → Rename…** while viewing a note to change its title. This change has not yet been built or tested.
 
 Search the Notes list by title across notebooks; results show each notebook, and clearing the search restores collapsed groups. **All Notes** shows every note, newest modified first, with its notebook and relative modified date when available. Both lists keep note actions open while results update. These additions have not yet been built or tested.

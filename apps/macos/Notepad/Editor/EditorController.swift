@@ -36,7 +36,7 @@ private func queryFormatState(text: String, cursor: UInt32) -> FormatStateInfo {
 /// 單一開啟分頁的編輯器控制器：負責載入／自動儲存、非同步語法上色、主題配色與字數統計
 @MainActor
 final class EditorController: ObservableObject {
-    /// 同步進行中暫停所有編輯，避免和同步寫入的內容衝突（由 ContentView 依同步狀態設定）
+    /// 同步期間只延後存檔；文字仍可編輯。
     static var isSyncLocked = false
 
     // MARK: - Published State
@@ -222,6 +222,7 @@ final class EditorController: ObservableObject {
     private var lastSavedVersion: UInt64 = 0
     private let saveState = SaveState()
     private var inFlightSaveVersion: UInt64?
+    private(set) var isReconcilingSync = false
     private var needsLoadAfterNotebookChange = false
     @Published var isNotebookChangeLocked = false {
         didSet {
@@ -506,6 +507,13 @@ final class EditorController: ObservableObject {
             }).value else {
                 return
             }
+            if let self, self.textView?.hasMarkedText() == true {
+                while self.textView?.hasMarkedText() == true && !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                }
+                if !Task.isCancelled { self.reloadFromDiskIfClean() }
+                return
+            }
             guard let self,
                   !Task.isCancelled,
                   self.isLoaded,
@@ -519,6 +527,99 @@ final class EditorController: ObservableObject {
             self.saveState.queue.sync { self.saveState.diskText = doc.text }
             self.applyReloadedDocument(doc)
         }
+    }
+
+    func reconcileAfterSync() async {
+        if isReconcilingSync {
+            while isReconcilingSync {
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+            return
+        }
+        guard isLoaded, !isNotebookChangeLocked else { return }
+        isReconcilingSync = true
+        defer { isReconcilingSync = false }
+        let state = saveState
+        let coreRef = core
+        let id = noteID
+        while true {
+            guard !Task.isCancelled else { return }
+            while isSaving {
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+            while textView?.hasMarkedText() == true {
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+            let version = editVersion
+            let result: Result<(String, NoteDocument), Error> = await withCheckedContinuation { continuation in
+                state.queue.async {
+                    continuation.resume(returning: Result {
+                        (state.diskText, try coreRef.readNote(id: id))
+                    })
+                }
+            }
+            guard isLoaded, !Self.isSyncLocked else { return }
+            guard editVersion == version, !isSaving, textView?.hasMarkedText() != true else { continue }
+            switch result {
+            case .failure(let error):
+                if isDirty { onError?(error) }
+                return
+            case .success(let (expected, document)):
+                if !isDirty {
+                    if document.text != text {
+                        state.queue.sync { state.diskText = document.text }
+                        applyReloadedDocument(document)
+                    }
+                } else if document.text == expected {
+                    isReconcilingSync = false
+                    flushSave()
+                } else {
+                    let merged = mergeNoteText(base: expected, local: text, remote: document.text)
+                    if merged.conflicted {
+                        onError?(NSError(
+                            domain: "HamsterNut.Editor", code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "This note was modified elsewhere. Your edits remain in the editor."]
+                        ))
+                        return
+                    }
+                    if merged.text != text {
+                        guard applyMergedText(merged.text) else { return }
+                    }
+                    state.queue.sync { state.diskText = document.text }
+                    isReconcilingSync = false
+                    flushSave()
+                }
+                return
+            }
+        }
+    }
+
+    private func applyMergedText(_ merged: String) -> Bool {
+        guard let textView else {
+            let oldSelection = selection
+            replaceFullText(merged)
+            let length = (merged as NSString).length
+            let location = min(oldSelection.location, length)
+            selection = NSRange(location: location, length: min(oldSelection.length, length - location))
+            return true
+        }
+        let oldSelection = textView.selectedRange()
+        let oldScroll = scrollView?.contentView.bounds.origin
+        let length = (textView.string as NSString).length
+        let range = NSRange(location: 0, length: length)
+        guard textView.shouldChangeText(in: range, replacementString: merged) else { return false }
+        textView.replaceCharacters(in: range, with: merged)
+        textView.didChangeText()
+        let newLength = (merged as NSString).length
+        let location = min(oldSelection.location, newLength)
+        let restored = NSRange(location: location, length: min(oldSelection.length, newLength - location))
+        textView.setSelectedRange(restored)
+        syncSelectionFromTextView(restored)
+        if let scrollView, let oldScroll {
+            scrollView.contentView.scroll(to: oldScroll)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+        return true
     }
 
     func reloadAfterNotebookChange() async {
@@ -611,7 +712,7 @@ final class EditorController: ObservableObject {
 
     /// 套用來自核心 `applyFormat` 或看板操作等工具的文字修改（保留復原堆疊、排程字數統計與自動儲存）
     func apply(_ edit: TextEdit, undoManager: UndoManager? = nil, actionName: String? = nil) {
-        guard isLoaded, !Self.isSyncLocked, !isNotebookChangeLocked else { return }
+        guard isLoaded, !isNotebookChangeLocked, (!Self.isSyncLocked || undoManager == nil) else { return }
 
         if let textView {
             let currentLength = (textView.string as NSString).length
@@ -724,7 +825,7 @@ final class EditorController: ObservableObject {
 
     /// 透過核心匯入一或多個本機圖片路徑（背景執行），完成後插入對應的 Markdown 圖片語法
     func insertImages(fromPaths paths: [String], at utf16Offset: Int? = nil) {
-        guard isLoaded, !isNotebookChangeLocked, !paths.isEmpty else { return }
+        guard isLoaded, !Self.isSyncLocked, !isNotebookChangeLocked, !paths.isEmpty else { return }
         let id = noteID
         let coreRef = core
 
@@ -751,7 +852,7 @@ final class EditorController: ObservableObject {
 
     /// 透過核心將剪貼簿或拖放的點陣圖 PNG 位元組寫入 Vault 的 assets 目錄，並插入 `![](path)`
     func insertImage(pngData: Data, ext: String = "png", at utf16Offset: Int? = nil) {
-        guard isLoaded, !isNotebookChangeLocked, !pngData.isEmpty else { return }
+        guard isLoaded, !Self.isSyncLocked, !isNotebookChangeLocked, !pngData.isEmpty else { return }
         let id = noteID
         let coreRef = core
 
@@ -899,7 +1000,8 @@ final class EditorController: ObservableObject {
     func flushSave() {
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
-        guard isLoaded, !isNotebookChangeLocked, editVersion != lastSavedVersion,
+        guard isLoaded, !Self.isSyncLocked, !isReconcilingSync, !isNotebookChangeLocked,
+              editVersion != lastSavedVersion,
               inFlightSaveVersion == nil else { return }
 
         let snapshot = text
@@ -966,13 +1068,18 @@ final class EditorController: ObservableObject {
         }
     }
 
+    func commitCompositionIfNeeded() {
+        if textView?.hasMarkedText() == true { textView?.unmarkText() }
+    }
+
     /// 關閉分頁、結束 App 或切換 Vault 前同步寫檔。
     @discardableResult
     func flushSaveSync() -> Bool {
-        guard !isNotebookChangeLocked else { return false }
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
+        commitCompositionIfNeeded()
         guard isLoaded, editVersion != lastSavedVersion else { return true }
+        guard !isNotebookChangeLocked, !Self.isSyncLocked, !isReconcilingSync else { return false }
 
         let snapshotVersion = editVersion
         do {

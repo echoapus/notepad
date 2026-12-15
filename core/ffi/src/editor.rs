@@ -1,8 +1,29 @@
 use notepad_format::{Command, ListKind};
 use notepad_highlight::{Span, StyleKind};
+use notepad_merge::MergeResult;
 use notepad_theme::EditorColors;
 
 use crate::{count_u32, preview::theme_by_id};
+
+#[derive(uniffi::Record)]
+pub struct NoteTextMerge {
+    pub text: String,
+    pub conflicted: bool,
+}
+
+#[uniffi::export]
+pub fn merge_note_text(base: String, local: String, remote: String) -> NoteTextMerge {
+    match notepad_merge::merge(&base, &local, &remote) {
+        MergeResult::Clean(text) => NoteTextMerge {
+            text,
+            conflicted: false,
+        },
+        MergeResult::Conflict { text } => NoteTextMerge {
+            text,
+            conflicted: true,
+        },
+    }
+}
 
 #[derive(uniffi::Record)]
 pub struct HighlightResult {

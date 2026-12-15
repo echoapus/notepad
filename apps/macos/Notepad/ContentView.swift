@@ -17,9 +17,6 @@ struct ContentView: View {
                 }
             }
         }
-        .onChange(of: syncController.status == .syncing, initial: true) { _, isSyncing in
-            EditorController.isSyncLocked = isSyncing
-        }
         .task {
             appState.bindSyncController(syncController)
             appState.restoreSavedVaultIfNeeded()

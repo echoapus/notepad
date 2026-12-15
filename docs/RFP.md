@@ -18,7 +18,7 @@ A note-taking app
 | 0 | 支援 macOS／iOS | 先做 macOS；iOS／iPadOS 於 2026-12-10 加入，Windows 第一至三階段於 2026-12-14 通過 CI |
 | 1 | 以 Rust 開發 | 共用 Rust 核心，Apple 平台使用 SwiftUI，Windows 使用 Tauri 2 與 Leptos |
 | 2 | 支援 Markdown | 筆記存成純 `.md` 檔；編輯模式有語法上色和格式工具列，按按鈕切換到預覽 |
-| 3 | 同步 WebDAV | 支援自動三方合併；OneDrive、Dropbox、Google Drive 的 M5 已取消 |
+| 3 | 同步 WebDAV | 支援自動三方合併；同步時文字編輯繼續、儲存延後，結束後合併草稿與磁碟內容，iOS 背景草稿保留至復原成功；OneDrive、Dropbox、Google Drive 的 M5 已取消。此編輯變更尚未建置或測試 |
 | 4 | 支援流程圖 | 用 Mermaid 流程圖實作，與第 5 點合併 |
 | 5 | 支援 Mermaid | 在預覽模式中渲染 |
 

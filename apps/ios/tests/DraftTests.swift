@@ -4,6 +4,193 @@ import UIKit
 
 final class DraftTests: XCTestCase {
     @MainActor
+    func testSyncSavesDirtyDraftWhenDiskIsUnchanged() async throws {
+        defer { NoteEditorController.isSyncLocked = false }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try NotepadCore.open(vaultPath: directory.path)
+        let note = try core.createNote(title: "Unchanged", notebook: "")
+        let editor = NoteEditorController(noteID: note.id)
+        let textView = UITextView()
+        editor.attach(textView: textView)
+        editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(editor.isLoaded)
+
+        NoteEditorController.isSyncLocked = true
+        textView.text = editor.text + "typed during sync\n"
+        editor.handleTextDidChange()
+        XCTAssertTrue(editor.isDirty)
+        NoteEditorController.isSyncLocked = false
+        await editor.reconcileAfterSync()
+
+        XCTAssertEqual(try core.readNote(id: note.id).text, editor.text)
+        XCTAssertFalse(editor.isDirty)
+    }
+
+    @MainActor
+    func testRecoveryDraftMergesCleanDiskChange() async throws {
+        defer { NoteEditorController.isSyncLocked = false }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try NotepadCore.open(vaultPath: directory.path)
+        let note = try core.createNote(title: "Recovery", notebook: "")
+        let initial = try core.readNote(id: note.id).text + "A\nB\nC\n"
+        _ = try core.saveNote(id: note.id, text: initial)
+        let base = try core.readNote(id: note.id).text
+        let editor = NoteEditorController(noteID: note.id)
+        let textView = UITextView()
+        editor.attach(textView: textView)
+        editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        NoteEditorController.isSyncLocked = true
+        textView.text = base.replacingOccurrences(of: "A\nB", with: "A local\nB")
+        editor.handleTextDidChange()
+        try editor.writeRecoveryDraft()
+        let remote = base.replacingOccurrences(of: "B\nC\n", with: "B\nC remote\n")
+        _ = try core.saveNote(id: note.id, text: remote)
+        NoteEditorController.isSyncLocked = false
+        try NoteEditorController.recoverDrafts(core: core)
+
+        XCTAssertEqual(
+            try core.readNote(id: note.id).text,
+            base.replacingOccurrences(of: "A\nB\nC\n", with: "A local\nB\nC remote\n")
+        )
+    }
+
+    @MainActor
+    func testRecoveryConflictPreservesDraftCopy() async throws {
+        defer { NoteEditorController.isSyncLocked = false }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try NotepadCore.open(vaultPath: directory.path)
+        let note = try core.createNote(title: "Recovery Conflict", notebook: "")
+        let initial = try core.readNote(id: note.id).text + "A\n"
+        _ = try core.saveNote(id: note.id, text: initial)
+        let base = try core.readNote(id: note.id).text
+        let editor = NoteEditorController(noteID: note.id)
+        let textView = UITextView()
+        editor.attach(textView: textView)
+        editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        NoteEditorController.isSyncLocked = true
+        let local = base.replacingOccurrences(of: "A\n", with: "local\n")
+        textView.text = local
+        editor.handleTextDidChange()
+        try editor.writeRecoveryDraft()
+        let remote = base.replacingOccurrences(of: "A\n", with: "remote\n")
+        _ = try core.saveNote(id: note.id, text: remote)
+        NoteEditorController.isSyncLocked = false
+        try NoteEditorController.recoverDrafts(core: core)
+
+        XCTAssertEqual(try core.readNote(id: note.id).text, remote)
+        let copy = try XCTUnwrap(core.listVault(order: .title).notes.first {
+            $0.title == "Recovery Conflict (Unsaved Edits)"
+        })
+        XCTAssertTrue(try core.readNote(id: copy.id).text.contains("local\n"))
+    }
+
+    @MainActor
+    func testSyncReconcilesCleanDraftAgainstChangedDisk() async throws {
+        defer { NoteEditorController.isSyncLocked = false }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try NotepadCore.open(vaultPath: directory.path)
+        let note = try core.createNote(title: "Merge", notebook: "")
+        let initial = try core.readNote(id: note.id).text + "A\nB\nC\n"
+        _ = try core.saveNote(id: note.id, text: initial)
+        let base = try core.readNote(id: note.id).text
+        let editor = NoteEditorController(noteID: note.id)
+        let textView = UITextView()
+        editor.attach(textView: textView)
+        editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(editor.isLoaded)
+
+        NoteEditorController.isSyncLocked = true
+        textView.text = base.replacingOccurrences(of: "A\nB", with: "A local\nB")
+        editor.handleTextDidChange()
+        let remote = base.replacingOccurrences(of: "B\nC\n", with: "B\nC remote\n")
+        _ = try core.saveNote(id: note.id, text: remote)
+        XCTAssertTrue(editor.isDirty)
+        NoteEditorController.isSyncLocked = false
+        await editor.reconcileAfterSync()
+
+        let expected = base.replacingOccurrences(of: "A\nB\nC\n", with: "A local\nB\nC remote\n")
+        XCTAssertEqual(editor.text, expected)
+        XCTAssertEqual(try core.readNote(id: note.id).text, expected)
+        XCTAssertFalse(editor.isDirty)
+    }
+
+    @MainActor
+    func testSyncConflictKeepsLocalTextAndRemoteDisk() async throws {
+        defer { NoteEditorController.isSyncLocked = false }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try NotepadCore.open(vaultPath: directory.path)
+        let note = try core.createNote(title: "Conflict", notebook: "")
+        let initial = try core.readNote(id: note.id).text + "A\n"
+        _ = try core.saveNote(id: note.id, text: initial)
+        let base = try core.readNote(id: note.id).text
+        let editor = NoteEditorController(noteID: note.id)
+        let textView = UITextView()
+        editor.attach(textView: textView)
+        editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        NoteEditorController.isSyncLocked = true
+        let local = base + "local\n"
+        textView.text = local
+        editor.handleTextDidChange()
+        let remote = base + "remote\n"
+        _ = try core.saveNote(id: note.id, text: remote)
+        NoteEditorController.isSyncLocked = false
+        await editor.reconcileAfterSync()
+
+        XCTAssertTrue(editor.hasSaveConflict)
+        XCTAssertEqual(editor.text, local)
+        XCTAssertEqual(try core.readNote(id: note.id).text, remote)
+    }
+
+    @MainActor
+    func testTypingAfterAsyncSaveSnapshotIsSavedAgain() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try NotepadCore.open(vaultPath: directory.path)
+        let note = try core.createNote(title: "Typing", notebook: "")
+        let editor = NoteEditorController(noteID: note.id)
+        let textView = UITextView()
+        editor.attach(textView: textView)
+        editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        textView.text = editor.text + String(repeating: "first\n", count: 10_000)
+        editor.handleTextDidChange()
+        let saving = Task { await editor.flushSaveAsync() }
+        await Task.yield()
+        textView.text += "latest\n"
+        editor.handleTextDidChange()
+        let firstSaved = await saving.value
+        let latestSaved = await editor.flushSaveAsync()
+        XCTAssertTrue(firstSaved)
+        XCTAssertTrue(latestSaved)
+        XCTAssertEqual(try core.readNote(id: note.id).text, editor.text)
+    }
+
+    @MainActor
     func testNewNoteFocusPlacesCaretAtUTF16BodyEnd() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

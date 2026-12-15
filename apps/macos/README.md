@@ -2,6 +2,8 @@
 
 HamsterNut is a native Markdown note-taking app for Apple Silicon (`arm64`) and macOS 14 or later. It uses SwiftUI and a Rust core connected through UniFFI.
 
+The text editor keeps accepting typing and formatting during sync. It saves the draft after sync and merges clean disk changes; conflicting drafts stay in the editor. This change has not yet been built or tested.
+
 ## Download and install a CI build
 
 1. Sign in to GitHub (artifacts require a signed-in account). Open a successful [Actions → Build](https://github.com/echoapus/notepad/actions/workflows/build.yml) run for the renamed revision and download `HamsterNut-macOS.zip` under **Artifacts**. Artifacts are kept for 14 days. To generate a fresh build, choose **Run workflow** or run `gh workflow run build.yml`.
@@ -56,7 +58,7 @@ open Notepad.xcodeproj
 - **Preview and export.** HamsterNut creates and closes its `WKWebView` as needed, loads local images through `vault://`, renders Mermaid, retains scroll position, and opens external links in the default browser. Click a resolved wiki link such as `[[Note title]]` or a title under **Linked from** to open that note in a tab. In **File**, choose **Export as HTML…** (`⌘⇧E`) to save a standalone HTML file or **Export as PDF…** to open the same print dialog as `⌘P`.
 - **Status bar, Trash, and sync conflicts.** View total or selected word counts, the relative save time, sync status, and conflict counts. Click sync status to sync manually. Open **Sync Conflicts** to review the original and the conflict copy. The sidebar marks conflict copies with `⚠`. Restore or permanently delete individual notes, or empty Trash. Items older than 30 days are removed on launch.
 - **Settings (`⌘,`).** Choose a sync method (**Off**, **WebDAV**, or **Local Folder**). Test WebDAV connections, store passwords in Keychain, and sign out. Choose a theme, appearance, font, font size, and line width. Configure tab width, autosave delay, and default code block language. View or change the notes folder, remove unused images, or empty Trash.
-- **Sync scheduling.** HamsterNut starts the scheduler when it opens a vault, syncs 5 seconds after saving edits, checks every 5 minutes and on returning to the foreground, and refreshes notebooks and unmodified open tabs after a download or merge. It stops the scheduler safely when switching vaults or quitting.
+- **Sync scheduling.** HamsterNut starts the scheduler when it opens a vault, syncs 5 seconds after saving edits, checks every 5 minutes and on returning to the foreground, then refreshes clean tabs and reconciles dirty tabs with disk. It stops the scheduler safely when switching vaults or quitting.
 
 ## Manual verification on a Mac
 

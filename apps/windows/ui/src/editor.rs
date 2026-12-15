@@ -12,7 +12,9 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{HtmlTextAreaElement, KeyboardEvent};
 
-use crate::bridge::{self, delay, invoke, io_error, print_preview, replace_text};
+use crate::bridge::{
+    self, delay, invoke, io_error, print_preview, replace_merged_text, replace_text,
+};
 use crate::editor_keys::{byte_offset, key_edit};
 use crate::state::{App, DiskChange, Mode};
 
@@ -39,6 +41,33 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     let cursor = RwSignal::new(0);
     let format = RwSignal::new(FormatStateInfo::default());
     let leave_editor = RwSignal::new(false);
+    let composing = RwSignal::new(false);
+
+    Effect::new(move |_| {
+        let value = text.get();
+        if composing.get() {
+            return;
+        }
+        let Some(editor) = textarea.get() else {
+            return;
+        };
+        if editor.value() == value {
+            return;
+        }
+        let (start, end) = selection(&editor);
+        let top = editor.scroll_top();
+        let left = editor.scroll_left();
+        if editor.value().is_empty() {
+            editor.set_value(&value);
+        } else {
+            let old_length = editor.value().encode_utf16().count() as u32;
+            replace_merged_text(&editor, old_length, &value);
+        }
+        let length = value.encode_utf16().count() as u32;
+        let _ = editor.set_selection_range(start.min(length), end.min(length));
+        editor.set_scroll_top(top);
+        editor.set_scroll_left(left);
+    });
 
     Effect::new(move |_| {
         let value = text.get();
@@ -180,7 +209,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
         let Some(editor) = textarea.get_untracked() else {
             return;
         };
-        if app.busy.get_untracked() || preview.get_untracked() {
+        if untrack(|| app.editor_locked()) || preview.get_untracked() {
             return;
         }
         let value = editor.value();
@@ -198,7 +227,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                 Ok(edit)
                     if app.active.get_untracked().as_deref() == Some(id.as_str())
                         && !app.show_trash.get_untracked()
-                        && !app.busy.get_untracked()
+                        && !untrack(|| app.editor_locked())
                         && preview.try_get_untracked() == Some(false)
                         && editor.value() == value
                         && selection(&editor) == (start, end) =>
@@ -237,7 +266,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
         .map(|(label, shortcut, command)| {
             let command_state = command.clone();
             view! {
-                <button type="button" disabled=move || app.busy.get()
+                <button type="button" disabled=move || app.editor_locked()
                     aria-pressed=move || format.with(|state| pressed(state, &command_state)).map(|value| value.to_string())
                     title=shortcut
                     on:click=move |_| apply(command.clone())>{label}</button>
@@ -255,7 +284,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             <header class="editor-tools">
                 <div class="format-tools" role="group" aria-label="Markdown formatting" hidden=move || preview.get()>
                     {toolbar_buttons}
-                    <select aria-label="Heading style" disabled=move || app.busy.get()
+                    <select aria-label="Heading style" disabled=move || app.editor_locked()
                         prop:value=move || format.with(|value| value.heading.to_string())
                         on:change=move |event| if let Ok(level) = event_target_value(&event).parse() {
                             apply(FormatCommand::Heading { level });
@@ -319,8 +348,19 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                     </pre>
                     <textarea node_ref=textarea aria-label="Markdown editor"
                         aria-description="Inside code blocks, Tab indents. Press Escape, then Tab to move focus."
-                        spellcheck="false" wrap="soft" prop:value=move || text.get()
-                        readonly=move || app.busy.get()
+                        spellcheck="false" wrap="soft" prop:value=move || text.get_untracked()
+                        readonly=move || app.editor_locked()
+                        on:compositionstart=move |_| {
+                            composing.set(true);
+                            app.start_composition(note_id.get_value());
+                        }
+                        on:compositionend=move |_| {
+                            if let Some(editor) = textarea.get_untracked() {
+                                note_id.with_value(|id| app.edit(id.clone(), editor.value()));
+                            }
+                            composing.set(false);
+                            app.end_composition(&note_id.get_value());
+                        }
                         on:scroll=move |_| sync_scroll()
                         on:select=move |_| update_cursor()
                         on:click=move |_| update_cursor()
@@ -331,7 +371,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                             sync_scroll();
                         }
                         on:keydown=move |event: KeyboardEvent| {
-                            if event.is_composing() || app.busy.get_untracked() {
+                            if event.is_composing() || untrack(|| app.editor_locked()) {
                                 return;
                             }
                             let key = event.key();

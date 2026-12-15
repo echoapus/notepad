@@ -14,6 +14,7 @@ use crate::{count_u32, CoreError};
 #[derive(uniffi::Object)]
 pub struct NotepadCore {
     state: Mutex<State>,
+    pub(crate) sync_note_gate: Arc<Mutex<()>>,
     pub(crate) scheduler: Mutex<Option<Scheduler>>,
     pub(crate) watcher: Mutex<Option<VaultWatch>>,
 }
@@ -88,6 +89,7 @@ impl NotepadCore {
         state.refresh_index()?;
         Ok(Arc::new(Self {
             state: Mutex::new(state),
+            sync_note_gate: Arc::new(Mutex::new(())),
             scheduler: Mutex::new(None),
             watcher: Mutex::new(None),
         }))
@@ -186,6 +188,10 @@ impl NotepadCore {
     }
 
     pub fn save_note(&self, id: String, text: String) -> Result<NoteSummary, CoreError> {
+        let _sync_gate = self
+            .sync_note_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let id = parse_id(&id)?;
         let summary = {
             let state = self.lock()?;
@@ -202,6 +208,10 @@ impl NotepadCore {
         text: String,
         expected: String,
     ) -> Result<NoteDocument, CoreError> {
+        let _sync_gate = self
+            .sync_note_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let id = parse_id(&id)?;
         let document = {
             let state = self.lock()?;

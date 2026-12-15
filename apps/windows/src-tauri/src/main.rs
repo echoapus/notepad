@@ -22,6 +22,7 @@ struct Vault {
     root: PathBuf,
     watch_warning: Option<String>,
     feature_sync: Mutex<u32>,
+    note_save: Mutex<()>,
 }
 
 impl Vault {
@@ -31,6 +32,10 @@ impl Vault {
     }
 
     fn feature_sync_started(&self) {
+        let _save = self
+            .note_save
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         *self
             .feature_sync
             .lock()
@@ -96,6 +101,7 @@ fn open_vault(app: AppHandle) -> Result<Arc<Vault>, Error> {
         root,
         watch_warning,
         feature_sync: Mutex::default(),
+        note_save: Mutex::default(),
     }))
 }
 
@@ -139,6 +145,7 @@ fn main() {
             commands::move_note,
             commands::delete_note,
             commands::read_note,
+            commands::merge_note_text,
             commands::save_note_if_unchanged,
             commands::list_trash,
             commands::restore_note,

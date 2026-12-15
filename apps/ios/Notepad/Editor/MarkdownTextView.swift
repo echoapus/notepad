@@ -76,13 +76,13 @@ struct MarkdownTextView: UIViewRepresentable {
             self.controller = nil
         }
 
-        /// 打字、貼上、聽寫都會先問這裡；同步中或協調磁碟變更期間一律拒絕
+        /// 打字、貼上、聽寫都會先問這裡；協調磁碟變更期間暫停編輯
         func textView(
             _ textView: UITextView,
             shouldChangeTextIn range: NSRange,
             replacementText text: String
         ) -> Bool {
-            !NoteEditorController.isSyncLocked && !(controller?.isEditingLocked ?? false)
+            !(controller?.isEditingLocked ?? false)
         }
 
         func textViewDidChange(_ textView: UITextView) {

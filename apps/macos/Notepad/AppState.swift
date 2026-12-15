@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -415,6 +416,8 @@ final class AppState: ObservableObject {
     // MARK: - Internal Bookkeeping
 
     private weak var syncController: SyncController?
+    private var syncStatusChanges: AnyCancellable?
+    private var lastSyncStatus: SyncController.Status = .idle
     private var hasAttemptedRestore = false
     private var activeSecurityScopedURL: URL?
     private var vaultWatcher: VaultWatcherBridge?
@@ -526,8 +529,19 @@ final class AppState: ObservableObject {
     func bindSyncController(_ syncController: SyncController) {
         guard self.syncController !== syncController else { return }
         self.syncController = syncController
-        syncController.onSyncFinished = { [weak self] report in
-            self?.handleSyncFinished(report)
+        syncStatusChanges = syncController.$status.sink { [weak self, weak syncController] status in
+            guard let self, let syncController else { return }
+            if status == .syncing {
+                EditorController.isSyncLocked = true
+            } else if self.lastSyncStatus == .syncing {
+                Task {
+                    await syncController.waitForCurrentSync()
+                    guard syncController.status != .syncing else { return }
+                    EditorController.isSyncLocked = false
+                    await self.reconcileEditorsAfterSync()
+                }
+            }
+            self.lastSyncStatus = status
         }
         if let core {
             syncController.start(core: core, settings: SyncSettings.load())
@@ -539,13 +553,27 @@ final class AppState: ObservableObject {
         syncController?.noteEdited()
     }
 
-    private func handleSyncFinished(_ report: SyncReport) {
-        if report.downloaded > 0 || report.merged > 0 || report.conflicts > 0 || report.deleted > 0 {
-            reloadTree()
-            for controller in editorControllers.values {
-                controller.reloadFromDiskIfClean()
-            }
+    func reconcileEditorsAfterSync() async {
+        await syncController?.waitForCurrentSync()
+        let tasks = editorControllers.values.map { controller in
+            Task { await controller.reconcileAfterSync() }
         }
+        for task in tasks { await task.value }
+        reloadTree()
+    }
+
+    func waitForSyncAndSaveBeforeTermination() async -> Bool {
+        for controller in editorControllers.values { controller.commitCompositionIfNeeded() }
+        while syncController?.status == .syncing || EditorController.isSyncLocked {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        await reconcileEditorsAfterSync()
+        return saveBeforeTermination()
+    }
+
+    var isSyncing: Bool {
+        syncController?.status == .syncing || EditorController.isSyncLocked
+            || editorControllers.values.contains { $0.isReconcilingSync }
     }
 
     // MARK: - Vault Lifecycle
@@ -956,6 +984,7 @@ final class AppState: ObservableObject {
 
     private func flushEditor(for noteID: String?) {
         guard let noteID else { return }
+        editorControllers[noteID]?.commitCompositionIfNeeded()
         editorControllers[noteID]?.flushSave()
     }
 
@@ -1866,6 +1895,8 @@ final class AppState: ObservableObject {
                     tab.mode = .edit
                     changed = true
                 }
+                updatedTabs.append(tab)
+            } else if editorControllers[tab.noteID]?.isDirty == true {
                 updatedTabs.append(tab)
             } else {
                 changed = true

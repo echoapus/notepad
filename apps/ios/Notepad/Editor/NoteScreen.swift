@@ -86,18 +86,6 @@ struct NoteScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // iOS 沒有狀態列，同步鎖定編輯時在上方提示
-        .overlay(alignment: .top) {
-            if model.sync.status == .syncing, mode != .preview, controller.isLoaded {
-                Label("Editing is paused during sync", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.footnote)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.top, 8)
-                    .allowsHitTesting(false)
-            }
-        }
         .navigationTitle(noteTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -220,6 +208,29 @@ struct NoteScreen: View {
 
     /// 畫面即將消失時存不了檔（衝突、筆記已刪除），草稿另存成新筆記
     private func saveOrPreserveDraft() {
+        do {
+            try controller.writeRecoveryDraft()
+        } catch {
+            model.report(error)
+        }
+        if NoteEditorController.isSyncLocked || controller.isReconcilingSync {
+            let editor = controller
+            Task {
+                while NoteEditorController.isSyncLocked {
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                }
+                await model.sync.waitForCurrentSync()
+                await editor.reconcileAfterSync()
+                if !editor.flushSaveSync() { editor.preserveUnsavedDraft() }
+                if let reopened = model.activeEditor,
+                   reopened !== editor,
+                   reopened.noteID == editor.noteID {
+                    await reopened.reconcileAfterSync()
+                }
+                await model.refreshList(incrementRevision: true)?.value
+            }
+            return
+        }
         if !controller.flushSaveSync() {
             controller.preserveUnsavedDraft()
         }

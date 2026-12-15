@@ -72,6 +72,7 @@ pub(crate) struct Sync {
     pub pending: RwSignal<Option<PendingDeletion>>,
     pub show_deletions: RwSignal<bool>,
     pub auto_active: RwSignal<bool>,
+    core_active: RwSignal<bool>,
     pub can_listen: RwSignal<bool>,
     manual_active: RwSignal<bool>,
     last_sync: RwSignal<Option<i64>>,
@@ -89,6 +90,7 @@ impl Sync {
             pending: RwSignal::new(None),
             show_deletions: RwSignal::new(false),
             auto_active: RwSignal::new(false),
+            core_active: RwSignal::new(false),
             can_listen: RwSignal::new(false),
             manual_active: RwSignal::new(false),
             last_sync: RwSignal::new(None),
@@ -102,6 +104,14 @@ impl Sync {
     pub fn enabled(self) -> bool {
         self.settings
             .with(|settings| settings.target != SyncTarget::None)
+    }
+
+    pub fn running(self) -> bool {
+        self.manual_active.get() || self.auto_active.get()
+    }
+
+    pub fn core_running(self) -> bool {
+        self.manual_active.get_untracked() || self.core_active.get_untracked()
     }
 
     pub fn can_prepare_todo(self) -> bool {
@@ -175,6 +185,7 @@ impl Sync {
         self.generation
             .update(|generation| *generation = generation.wrapping_add(1));
         self.auto_active.set(false);
+        self.core_active.set(false);
         Ok(())
     }
 
@@ -186,6 +197,7 @@ impl Sync {
             .update(|revision| *revision = revision.wrapping_add(1));
         match update.event {
             SyncEvent::Started => {
+                self.core_active.set(true);
                 self.auto_active.set(true);
                 return;
             }
@@ -199,6 +211,8 @@ impl Sync {
             }
             SyncEvent::Failed(error) => self.handle_failure(error),
         }
+
+        self.core_active.set(false);
 
         let revision = self.revision.get_untracked();
         spawn_local(async move {

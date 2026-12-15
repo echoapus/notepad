@@ -55,9 +55,16 @@ final class AppModel: ObservableObject {
         // 同步結束（包含中途失敗、已下載部分檔案）都重新整理列表和編輯器
         syncStatusChanges = sync.$status.sink { [weak self] status in
             guard let self else { return }
-            NoteEditorController.isSyncLocked = status == .syncing
-            if self.lastSyncStatus == .syncing, status != .syncing {
-                self.refreshList(incrementRevision: true)
+            if status == .syncing {
+                NoteEditorController.isSyncLocked = true
+            } else if self.lastSyncStatus == .syncing {
+                Task {
+                    await self.sync.waitForCurrentSync()
+                    guard self.sync.status != .syncing else { return }
+                    NoteEditorController.isSyncLocked = false
+                    await self.activeEditor?.reconcileAfterSync()
+                    self.refreshList(incrementRevision: true)
+                }
             }
             self.lastSyncStatus = status
         }
@@ -69,12 +76,20 @@ final class AppModel: ObservableObject {
         defer { isOpeningVault = false }
 
         do {
-            let (openedCore, listing, path) = try await Task.detached(priority: .userInitiated) {
+            let (openedCore, listing, path, recoveryError) = try await Task.detached(priority: .userInitiated) {
                 let directory = URL.documentsDirectory.appendingPathComponent("Notes", isDirectory: true)
                 let core = try NotepadCore.open(vaultPath: directory.path)
                 _ = try core.purgeTrash()
-                return (core, try core.listVault(order: .title), core.vaultPath())
+                let recoveryError: Error?
+                do {
+                    try NoteEditorController.recoverDrafts(core: core)
+                    recoveryError = nil
+                } catch {
+                    recoveryError = error
+                }
+                return (core, try core.listVault(order: .title), core.vaultPath(), recoveryError)
             }.value
+            if let recoveryError { report(recoveryError) }
             notebooks = listing.notebooks
             notes = listing.notes
             vaultPath = path
@@ -97,6 +112,14 @@ final class AppModel: ObservableObject {
             activateVault()
         case .background:
             endBackgroundTask()
+            let editor = activeEditor
+            if let editor {
+                do {
+                    try editor.writeRecoveryDraft()
+                } catch {
+                    report(error)
+                }
+            }
             // 保留同步狀態（例如已按「稍後」的大量刪除），並向系統要時間讓進行中的同步安全結束
             let drain = sync.pause()
             backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Sync and Todos") { [weak self] in
@@ -110,6 +133,12 @@ final class AppModel: ObservableObject {
                 await activation?.value
                 await write?.value
                 guard let self, self.scenePhase == .background else { return }
+                if let editor {
+                    // 同步已結束，但解除鎖定的工作可能還沒輪到執行
+                    if self.sync.status != .syncing { NoteEditorController.isSyncLocked = false }
+                    await editor.reconcileAfterSync()
+                    if !(await editor.flushSaveAsync()) { editor.preserveUnsavedDraft() }
+                }
                 await self.refreshList(incrementRevision: true)?.value
                 if self.backgroundTask == backgroundTask { self.endBackgroundTask() }
             }
@@ -426,7 +455,7 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    private func refreshList(incrementRevision: Bool = false) -> Task<Void, Never>? {
+    func refreshList(incrementRevision: Bool = false) -> Task<Void, Never>? {
         guard let core else { return nil }
         let previous = listRefresh
         let refresh = Task { [weak self] in

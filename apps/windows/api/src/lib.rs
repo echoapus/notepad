@@ -36,6 +36,12 @@ pub struct NoteDocument {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct NoteTextMerge {
+    pub text: String,
+    pub conflicted: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct NotebookInfo {
     pub id: String,
     pub title: String,

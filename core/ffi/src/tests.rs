@@ -14,6 +14,50 @@ const DEFAULT_DELETION_LIMIT: DeletionLimit = DeletionLimit {
     min_files: 1,
 };
 
+#[test]
+fn note_text_merge_reports_clean_conflict_and_identical_edits() {
+    let clean = merge_note_text(
+        "A\nB\nC\n".into(),
+        "A local\nB\nC\n".into(),
+        "A\nB\nC remote\n".into(),
+    );
+    assert!(!clean.conflicted);
+    assert_eq!(clean.text, "A local\nB\nC remote\n");
+
+    let conflict = merge_note_text("A\n".into(), "local\n".into(), "remote\n".into());
+    assert!(conflict.conflicted);
+    assert!(conflict.text.contains("local"));
+    assert!(conflict.text.contains("remote"));
+
+    let identical = merge_note_text("A\n".into(), "same\r\n".into(), "same\n".into());
+    assert!(!identical.conflicted);
+    assert_eq!(identical.text, "same\n");
+}
+
+#[test]
+fn sync_waits_for_note_save_gate() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let gate = core.sync_note_gate.clone();
+    let guard = gate.lock().unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        let result = core.sync_now(
+            SyncTarget::None,
+            DeletionPolicy::Ask,
+            DEFAULT_DELETION_LIMIT,
+        );
+        done_tx.send(result.is_ok()).unwrap();
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(done_rx.recv_timeout(Duration::from_millis(20)).is_err());
+    drop(guard);
+    assert!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    worker.join().unwrap();
+}
+
 struct Scratch(PathBuf);
 
 impl Scratch {

@@ -1,10 +1,11 @@
+use std::collections::BTreeSet;
 use std::future::Future;
 
 use js_sys::{Date, Promise};
 use leptos::prelude::*;
 use notepad_windows_api::{
-    DeletionPolicy, EditorPalette, Error, ErrorKind, NoteDocument, NoteSummary, ThemeInfo,
-    TodoUndo, TrashEntry, TreeOrder, VaultListing,
+    DeletionPolicy, EditorPalette, Error, ErrorKind, NoteDocument, NoteSummary, NoteTextMerge,
+    ThemeInfo, TodoUndo, TrashEntry, TreeOrder, VaultListing,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -65,6 +66,12 @@ pub(crate) enum DiskChange {
     Deleted,
 }
 
+enum SaveResult {
+    Saved,
+    Deferred,
+    Failed,
+}
+
 #[derive(Clone)]
 pub(crate) struct Tab {
     pub summary: NoteSummary,
@@ -110,6 +117,13 @@ impl Tab {
         if self.mode == Mode::Board && !self.summary.is_kanban {
             self.mode = Mode::Edit;
         }
+    }
+
+    fn merge_remote(&mut self, document: NoteDocument, merged: String) {
+        self.summary = document.summary;
+        self.base = document.text;
+        self.text = merged;
+        self.disk = None;
     }
 
     fn shortcut(id: &str, title: &str) -> Self {
@@ -195,9 +209,14 @@ pub(crate) struct App {
     closing: RwSignal<bool>,
     refresh_pending: RwSignal<bool>,
     serial: RwSignal<u64>,
+    composing: RwSignal<BTreeSet<String>>,
 }
 
 impl App {
+    pub fn editor_locked(self) -> bool {
+        self.closing.get() || self.working.get() || (self.busy.get() && !self.sync.running())
+    }
+
     pub fn new() -> Self {
         let sync = Sync::new();
         let working = RwSignal::new(false);
@@ -234,6 +253,45 @@ impl App {
             closing,
             refresh_pending: RwSignal::new(false),
             serial: RwSignal::new(0),
+            composing: RwSignal::new(BTreeSet::new()),
+        }
+    }
+
+    pub fn start_composition(self, id: String) {
+        self.composing.update(|notes| {
+            notes.insert(id);
+        });
+    }
+
+    pub fn end_composition(self, id: &str) {
+        self.composing.update(|notes| {
+            notes.remove(id);
+        });
+        self.refresh();
+    }
+
+    fn commit_composition(self) {
+        if self.composing.with_untracked(BTreeSet::is_empty) {
+            return;
+        }
+        if let Some(editor) = window()
+            .document()
+            .and_then(|document| {
+                document
+                    .query_selector("textarea[aria-label=\"Markdown editor\"]")
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|element| element.dyn_into::<web_sys::HtmlTextAreaElement>().ok())
+        {
+            let _ = editor.blur();
+            if let Some(id) = self.active.get_untracked() {
+                self.edit(id.clone(), editor.value());
+                self.end_composition(&id);
+            }
+        } else {
+            self.composing.update(BTreeSet::clear);
+            self.refresh();
         }
     }
 
@@ -436,6 +494,7 @@ impl App {
     }
 
     pub fn select(self, id: String) {
+        self.commit_composition();
         if id != TODO_TAB {
             self.todo_undo.update(Vec::clear);
         }
@@ -555,7 +614,10 @@ impl App {
                 if tab.edit != edit || !tab.dirty() || tab.disk.is_some() {
                     break;
                 }
-                if !self.busy.get_untracked() && !tab.saving {
+                if !self.busy.get_untracked()
+                    && !tab.saving
+                    && !self.composing.with_untracked(|notes| notes.contains(&id))
+                {
                     self.save(&id, None).await;
                     break;
                 }
@@ -566,7 +628,7 @@ impl App {
 
     pub fn save_now(self, id: String) {
         self.run(move || async move {
-            self.save(&id, None).await;
+            self.flush(vec![id]).await;
             Ok(())
         });
     }
@@ -582,17 +644,23 @@ impl App {
         });
     }
 
-    async fn save(self, id: &str, keep_mine: Option<String>) -> bool {
+    async fn save(self, id: &str, keep_mine: Option<String>) -> SaveResult {
+        if self.sync.core_running() {
+            return SaveResult::Deferred;
+        }
         while self.tab(id).is_some_and(|tab| tab.saving) {
             delay(25).await;
         }
+        if self.sync.core_running() {
+            return SaveResult::Deferred;
+        }
         let Some(tab) = self.tab(id) else {
-            return true;
+            return SaveResult::Saved;
         };
         let expected = match keep_mine {
             Some(expected) => expected,
-            None if tab.disk.is_some() => return false,
-            None if !tab.dirty() => return true,
+            None if tab.disk.is_some() => return SaveResult::Failed,
+            None if !tab.dirty() => return SaveResult::Saved,
             None => tab.base,
         };
         self.update_tab(id, |tab| tab.saving = true);
@@ -614,14 +682,22 @@ impl App {
                     current.saved = Some(Date::now());
                 });
                 self.refresh();
-                true
+                SaveResult::Saved
+            }
+            Err(error)
+                if self.sync.core_running()
+                    || (error.kind == ErrorKind::Io
+                        && error.message.starts_with("Sync is in progress.")) =>
+            {
+                self.refresh();
+                SaveResult::Deferred
             }
             Err(error) => {
                 if matches!(error.kind, ErrorKind::Conflict | ErrorKind::NotFound) {
                     self.refresh();
                 }
                 self.report(error);
-                false
+                SaveResult::Failed
             }
         }
     }
@@ -629,14 +705,29 @@ impl App {
     pub async fn flush(self, ids: Vec<String>) -> bool {
         for _ in 0..3 {
             for id in &ids {
-                if !self.save(id, None).await {
-                    self.select(id.clone());
-                    if self.error.get_untracked().is_none() {
-                        self.error.set(Some(
-                            "Resolve the note’s disk change before continuing.".into(),
-                        ));
+                loop {
+                    match self.save(id, None).await {
+                        SaveResult::Saved => break,
+                        SaveResult::Deferred => {
+                            while self.sync.core_running() {
+                                delay(25).await;
+                            }
+                            if let Err(error) = self.reload().await {
+                                self.report(error);
+                                return false;
+                            }
+                            // Reload reconciles the disk with the latest in-memory text.
+                        }
+                        SaveResult::Failed => {
+                            self.select(id.clone());
+                            if self.error.get_untracked().is_none() {
+                                self.error.set(Some(
+                                    "Resolve the note’s disk change before continuing.".into(),
+                                ));
+                            }
+                            return false;
+                        }
                     }
-                    return false;
                 }
             }
             // An IME commit can dirty an earlier tab while another tab is saving.
@@ -672,10 +763,21 @@ impl App {
         if !self.ready.get_untracked() {
             return true;
         }
+        self.commit_composition();
         self.closing.set(true);
         // Local operations can still add a draft, such as when inserting an image.
         while self.working.get_untracked() || self.refreshing.get_untracked() {
             delay(25).await;
+        }
+        while untrack(|| self.sync.running())
+            || self.sync_working.get_untracked()
+            || self.working.get_untracked()
+            || self.refreshing.get_untracked()
+        {
+            delay(25).await;
+        }
+        if let Err(error) = self.reload().await {
+            self.report(error);
         }
         if !self.flush_tabs().await {
             self.closing.set(false);
@@ -708,6 +810,7 @@ impl App {
     }
 
     pub fn close(self, id: String) {
+        self.commit_composition();
         self.run(move || async move {
             if self.flush(vec![id.clone()]).await {
                 self.remove_tab(&id);
@@ -729,6 +832,7 @@ impl App {
     }
 
     pub fn toggle_preview(self, id: &str) -> bool {
+        self.commit_composition();
         if shortcut_title(id).is_some() || self.busy.get_untracked() {
             return false;
         }
@@ -862,6 +966,9 @@ impl App {
                 continue;
             }
             let id = &snapshot.summary.id;
+            if self.composing.with_untracked(|notes| notes.contains(id)) {
+                continue;
+            }
             let document = invoke::<NoteDocument>("read_note", json!({ "id": id })).await;
             let Some(current) = self.tab(id) else {
                 continue;
@@ -870,7 +977,48 @@ impl App {
                 continue;
             }
             match document {
-                Ok(document) => self.update_tab(id, |tab| tab.reconcile(document)),
+                Ok(document) if current.dirty() && document.text != current.base => {
+                    let merged: Result<NoteTextMerge, Error> = invoke(
+                        "merge_note_text",
+                        json!({
+                            "base": current.base.clone(),
+                            "local": current.text.clone(),
+                            "remote": document.text.clone(),
+                        }),
+                    )
+                    .await;
+                    let merged = match merged {
+                        Ok(merged) => merged,
+                        Err(error) => {
+                            result = result.and(Err(error));
+                            continue;
+                        }
+                    };
+                    if self
+                        .tab(id)
+                        .is_some_and(|tab| tab.edit == current.edit && tab.base == current.base)
+                    {
+                        if merged.conflicted {
+                            self.update_tab(id, |tab| {
+                                tab.disk = Some(DiskChange::Modified(document.text));
+                            });
+                        } else {
+                            self.update_tab(id, |tab| tab.merge_remote(document, merged.text));
+                            self.save(id, None).await;
+                        }
+                    } else {
+                        self.refresh_pending.set(true);
+                    }
+                }
+                Ok(document) => {
+                    self.update_tab(id, |tab| tab.reconcile(document));
+                    if self
+                        .tab(id)
+                        .is_some_and(|tab| tab.dirty() && tab.disk.is_none())
+                    {
+                        self.save(id, None).await;
+                    }
+                }
                 Err(error) if error.kind == ErrorKind::NotFound => {
                     if current.dirty() {
                         self.update_tab(id, |tab| tab.disk = Some(DiskChange::Deleted));
@@ -998,6 +1146,16 @@ mod tests {
         tab.reconcile(note("draft"));
         assert!(!tab.dirty());
         assert!(tab.disk.is_none());
+    }
+
+    #[test]
+    fn clean_merge_uses_remote_as_next_save_baseline() {
+        let mut tab = Tab::new(note("A\nB\nC\n"), Mode::Edit);
+        tab.text = "A local\nB\nC\n".into();
+        tab.merge_remote(note("A\nB\nC remote\n"), "A local\nB\nC remote\n".into());
+        assert_eq!(tab.base, "A\nB\nC remote\n");
+        assert_eq!(tab.text, "A local\nB\nC remote\n");
+        assert!(tab.dirty());
     }
 
     #[test]

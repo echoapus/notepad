@@ -93,6 +93,7 @@ private enum KanbanCardMarkdown {
 /// 看板檢視：從 `EditorController.text` 即時解析欄位與卡片，所有變更皆經由純函式與 `EditorController` 套用
 struct KanbanBoardView: View {
     @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var syncController: SyncController
     @Environment(\.undoManager) private var undoManager
 
     let tabID: String
@@ -130,7 +131,7 @@ struct KanbanBoardView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .disabled(controller.isNotebookChangeLocked)
+        .disabled(controller.isNotebookChangeLocked || syncController.status == .syncing)
         .background(Color(nsColor: .textBackgroundColor))
         .sheet(item: $linkedNoteTarget) { target in
             KanbanLinkedNoteSheet { title in
@@ -152,7 +153,7 @@ struct KanbanBoardView: View {
                 pendingColumnDeletion = nil
                 deleteColumn(at: deletion.index, expectedTitle: deletion.title)
             }
-            .disabled(controller.isNotebookChangeLocked)
+            .disabled(controller.isNotebookChangeLocked || syncController.status == .syncing)
         } message: { deletion in
             Text("Deleting “\(deletion.title)” removes all its text and cards (\(deletion.cardCount)). Press ⌘Z to undo.")
         }
@@ -358,7 +359,8 @@ struct KanbanBoardView: View {
     }
 
     private func commitActiveCardEditIfNeeded() {
-        guard !controller.isNotebookChangeLocked, let target = editingCard else { return }
+        guard !controller.isNotebookChangeLocked, !EditorController.isSyncLocked,
+              let target = editingCard else { return }
         let draft = editingCardDraft
         editingCard = nil
         editingCardDraft = ""
@@ -368,7 +370,7 @@ struct KanbanBoardView: View {
     }
 
     private func applyKanbanMutation(actionName: String, _ transform: (String) throws -> String) {
-        guard controller.isLoaded else { return }
+        guard controller.isLoaded, !EditorController.isSyncLocked else { return }
         do {
             let updatedText = try transform(controller.text)
             controller.replaceFullText(updatedText, undoManager: undoManager, actionName: actionName)
@@ -628,6 +630,7 @@ struct KanbanBoardView: View {
     }
 
     private func createLinkedNoteAndAttach(title: String, target: KanbanCardTarget) {
+        guard !EditorController.isSyncLocked else { return }
         let trimmed = sanitizeSingleLine(title)
         guard !trimmed.isEmpty else { return }
         guard cardMatches(

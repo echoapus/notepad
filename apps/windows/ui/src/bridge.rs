@@ -118,6 +118,19 @@ export function replaceText(editor, start, end, text) {
         editor.setRangeText(text);
     }
 }
+export function replaceMergedText(editor, end, text) {
+    if (document.activeElement === editor) {
+        const readOnly = editor.readOnly;
+        editor.readOnly = false;
+        try {
+            replaceText(editor, 0, end, text);
+        } finally {
+            editor.readOnly = readOnly;
+        }
+    } else {
+        editor.setRangeText(text, 0, end);
+    }
+}
 ")]
 extern "C" {
     #[wasm_bindgen(js_name = invoke)]
@@ -148,6 +161,8 @@ extern "C" {
     fn js_delay(ms: u32) -> Promise;
     #[wasm_bindgen(js_name = replaceText)]
     pub(crate) fn replace_text(editor: &HtmlTextAreaElement, start: u32, end: u32, text: &str);
+    #[wasm_bindgen(js_name = replaceMergedText)]
+    pub(crate) fn replace_merged_text(editor: &HtmlTextAreaElement, end: u32, text: &str);
 }
 
 pub(crate) fn io_error(message: impl Into<String>) -> Error {

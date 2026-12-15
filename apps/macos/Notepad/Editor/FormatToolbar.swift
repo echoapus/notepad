@@ -48,6 +48,7 @@ private enum CodeLanguageCatalog {
 
 /// 編輯模式上方的 Markdown 格式工具列（ARCHITECTURE 3.2、3.4）
 struct FormatToolbar: View {
+    @EnvironmentObject private var syncController: SyncController
     @ObservedObject var controller: EditorController
     let isKanban: Bool
     let onSelectMode: (TabMode) -> Void
@@ -192,7 +193,7 @@ struct FormatToolbar: View {
                             accessibilityLabel: "Insert Image",
                             helpText: "Insert Image",
                             isActive: false,
-                            isDisabled: isDisabled
+                            isDisabled: isDisabled || syncController.status == .syncing
                         ) {
                             openImagePanel()
                         }

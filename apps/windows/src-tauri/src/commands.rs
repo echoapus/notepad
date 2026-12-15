@@ -89,12 +89,52 @@ vault_command!(
 vault_command!(read_note(id: String) -> api::NoteDocument, |core| core
     .read_note(id)
     .map(Convert::convert));
-vault_command!(
-    save_note_if_unchanged(id: String, text: String, expected: String) -> api::NoteDocument,
-    |core| core
-        .save_note_if_unchanged(id, text, expected)
-        .map(Convert::convert)
-);
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn merge_note_text(
+    base: String,
+    local: String,
+    remote: String,
+) -> Result<api::NoteTextMerge> {
+    background(move || {
+        let merged = ffi::merge_note_text(base, local, remote);
+        Ok(api::NoteTextMerge {
+            text: merged.text,
+            conflicted: merged.conflicted,
+        })
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn save_note_if_unchanged(
+    state: State<'_, AppState>,
+    id: String,
+    text: String,
+    expected: String,
+) -> Result<api::NoteDocument> {
+    let vault = state.vault.clone()?;
+    background(move || {
+        let _save = vault
+            .note_save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *vault
+            .feature_sync
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            != 0
+        {
+            return Err(io_error("Sync is in progress. Try again when it finishes."));
+        }
+        vault
+            .core
+            .save_note_if_unchanged(id, text, expected)
+            .map(Convert::convert)
+            .map_err(core_error)
+    })
+    .await
+}
+
 vault_command!(list_trash() -> Vec<api::TrashEntry>, |core|
     core.list_trash().map(|items| items.into_iter().map(Convert::convert).collect())
 );

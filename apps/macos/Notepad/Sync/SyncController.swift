@@ -221,6 +221,10 @@ final class SyncController: ObservableObject {
         return lifecycleTask
     }
 
+    func waitForCurrentSync() async {
+        await lifecycleTask?.value
+    }
+
     func syncNow() {
         if status == .pausedForDeletion {
             showDeletionAlert()
