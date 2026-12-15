@@ -73,7 +73,7 @@ private struct WelcomeView: View {
                 .foregroundStyle(.tint)
 
             VStack(spacing: 8) {
-                Text("Notepad")
+                Text("HamsterNut")
                     .font(.largeTitle.weight(.semibold))
 
                 Text("Choose a folder for your Markdown notes.\nYour notes are stored locally as plain text .md files.")

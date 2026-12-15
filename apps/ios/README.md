@@ -1,6 +1,6 @@
-# Notepad (iOS and iPadOS)
+# HamsterNut (iOS and iPadOS)
 
-Notepad runs on iOS and iPadOS 17 or later. Notes live in the app’s `Documents/Notes` folder, accessible in Files under **On My iPhone** or **On My iPad**. WebDAV sync runs while the app is in the foreground. The interface and built-in labels are in English, including **Unfiled** and **Todo**.
+HamsterNut runs on iOS and iPadOS 17 or later. Notes live in the app’s `Documents/Notes` folder, accessible in Files under **On My iPhone** or **On My iPad**. WebDAV sync runs while the app is in the foreground. The interface and built-in labels are in English, including **Unfiled** and **Todo**.
 
 ## Build on an Apple Silicon Mac
 
@@ -14,7 +14,7 @@ open Notepad.xcodeproj
 
 The shared script installs any missing Rust targets, generates the Swift bindings, and builds an ARM64 XCFramework for macOS, iOS devices, and the iOS Simulator.
 
-Select an Apple Silicon simulator in Xcode to run the app. The GitHub Actions workflow builds `Notepad` with its embedded `NotepadWidget` extension and builds `NotepadTests` for the simulator. Only the macOS workflow artifact is uploaded. The earlier iOS CI build predates the English interface and M9. Simulator tests have yet to run.
+Select an Apple Silicon simulator in Xcode to run the app. CI run 49248074666 built `Notepad` with its embedded `NotepadWidget` extension and compiled `NotepadTests` for the simulator. Simulator tests have yet to run.
 
 ## Install on an iPhone or iPad
 
@@ -28,7 +28,7 @@ App Store and TestFlight distribution require Apple Developer Program membership
 
 ## Notebooks (M7)
 
-Notepad groups notes into notebooks. New notes are created at the root of `Documents/Notes`. When each device first opens a vault in the updated app, it migrates the old folders and leaves the note files in place.
+HamsterNut groups notes into notebooks. New notes are created at the root of `Documents/Notes`. When each device first opens a vault in the updated app, it migrates the old folders and leaves the note files in place.
 
 ### Manual verification
 
@@ -40,9 +40,9 @@ Notepad groups notes into notebooks. New notes are created at the root of `Docum
 
 ## Todo screen and widget (M9)
 
-The English interface, Todo screen, and interactive WidgetKit widget have been implemented and cross-reviewed. They have yet to be built or tested.
+The English interface, Todo screen, and interactive WidgetKit widget passed CI compilation. Device verification is pending.
 
-**Todo** shows items from all Markdown notes with `todo: true`. Use `- [ ] text 📅 YYYY-MM-DD` to enter an item with a due date in Markdown. The widget reads open items from an App Group snapshot and queues completions there. The widget uses only the shared App Group files. Notepad applies pending changes to the vault on launch or return to the foreground, before starting sync. Tapping the widget outside a checkbox opens **Todo**.
+**Todo** shows items from all Markdown notes with `todo: true`. Use `- [ ] text 📅 YYYY-MM-DD` to enter an item with a due date in Markdown. The widget reads open items from an App Group snapshot and queues completions there. The widget uses only the shared App Group files. HamsterNut applies pending changes to the vault on launch or return to the foreground, before starting sync. Tapping the widget outside a checkbox opens **Todo**.
 
 ### Manual verification
 
@@ -50,12 +50,14 @@ The English interface, Todo screen, and interactive WidgetKit widget have been i
 2. Add items to multiple notes with `todo: true`. Check that the screen shows all lists, includes source titles when there are multiple lists, and adds new items to the oldest list. Complete and reopen an item, edit its text, set and clear its due date, and toggle **Hide Completed**.
 3. Swipe left to delete an item and tap **Undo**. Check that its original Markdown is restored. Repeat the deletion, change that note in Files, then tap **Undo** and check that an error appears, the stale undo entry is removed, and the changed file is preserved. Repeat and edit, complete, or add a todo in the same note. Check that these changes clear its earlier undo entry. Delete an item and tap **Dismiss** to hide the bar while keeping the deletion.
 4. Add the **Todo** widget to the Home Screen in all three sizes. Add open items due yesterday, today, on a later date, and with no due date. Check that the widget orders them by due date with undated items last, shows English date labels and only open items, and shows **No todos** when empty. Verify that editing a todo in Markdown and receiving one from sync both update the widget.
-5. With Notepad in the background, tap a widget checkbox. Check that the row disappears and the app stays in the background. In Files, check that the Markdown has not changed yet. Tap the widget title or text to open **Todo**. Check that the item is now complete in the vault and the completion syncs to another device.
-6. Queue a completion with the app in the background, then insert a different Markdown item above it in Files. On returning to Notepad, check that the uniquely matching item completes. Repeat with two matching texts away from the original index and verify that neither is completed. Try several widget checkboxes in quick succession and verify that all queued changes apply.
+5. With HamsterNut in the background, tap a widget checkbox. Check that the row disappears and the app stays in the background. In Files, check that the Markdown has not changed yet. Tap the widget title or text to open **Todo**. Check that the item is now complete in the vault and the completion syncs to another device.
+6. Queue a completion with the app in the background, then insert a different Markdown item above it in Files. On returning to HamsterNut, check that the uniquely matching item completes. Repeat with two matching texts away from the original index and verify that neither is completed. Try several widget checkboxes in quick succession and verify that all queued changes apply.
 7. To verify retry behavior, use a disposable vault and make the note unwritable or change it between the app’s read and conditional save. Confirm that the app leaves the change pending, restore write access, and reactivate the app to verify that it retries.
 8. With the widget configured, save a non-todo note and check that the App Group’s `todo.json` keeps its modification time. Remove the snapshot file and refresh Notes. Check that the app recreates it even if there are no open todos.
 
 ## Kanban, Calendar, links, and export
+
+These features passed CI compilation and await device verification.
 
 - Notes with `kanban: true` open as boards. Use **Edit as Text** to switch to Markdown. Touch and hold a card to edit, move, or delete it. Moving a card into the last column marks it complete, and moving it out reopens it.
 - **Calendar** opens a Monday-first month grid. Select a marked date to see notes created or modified on that date in your local time zone.

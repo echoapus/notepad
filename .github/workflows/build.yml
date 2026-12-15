@@ -47,11 +47,11 @@ jobs:
           xcodebuild -project Notepad.xcodeproj -target Notepad -configuration Release \
             ARCHS=arm64 build
           # ditto keeps permissions and symlinks that upload-artifact would drop.
-          ditto -c -k --keepParent build/Release/Notepad.app Notepad-macOS.zip
+          ditto -c -k --keepParent build/Release/HamsterNut.app HamsterNut-macOS.zip
       - uses: actions/upload-artifact@v7
         with:
           # 直接上傳 zip，不再外包一層；下載後只需解壓一次
-          path: apps/macos/Notepad-macOS.zip
+          path: apps/macos/HamsterNut-macOS.zip
           archive: false
           retention-days: 14
       - name: Build iOS app and tests (simulator)

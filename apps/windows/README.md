@@ -1,8 +1,10 @@
-# Notepad for Windows
+# HamsterNut for Windows
 
 Phase 1 covers notebooks, multiple editor tabs, Markdown formatting and preview, light and dark themes, and trash. The app creates its vault at `%USERPROFILE%\Documents\Notepad` on first launch. It uses the repository's Rust core and stores notes as UTF-8 Markdown.
 
-Phase 2 implements WebDAV and local folder sync. Phase 3 adds Kanban boards and the All Notes, Kanban, Todo, and Calendar sidebar shortcuts. The Windows app has yet to be built. In Markdown preview, click a resolved wiki link such as `[[Note title]]` or a title under **Linked from** to open that note in a tab. Trash supports restoring notes, permanently deleting individual notes, and emptying Trash. **Export HTML** saves a standalone HTML file to `%USERPROFILE%\Downloads` and reveals it in File Explorer. Use **Print / Save as PDF** in preview to open the print dialog.
+Phase 2 implements WebDAV and local folder sync. Phase 3 adds Kanban boards and the All Notes, Kanban, Todo, and Calendar sidebar shortcuts. In Markdown preview, click a resolved wiki link such as `[[Note title]]` or a title under **Linked from** to open that note in a tab. Trash supports restoring notes, permanently deleting individual notes, and emptying Trash. **Export HTML** saves a standalone HTML file to `%USERPROFILE%\Downloads` and reveals it in File Explorer. Use **Print / Save as PDF** in preview to open the print dialog.
+
+CI runs 49216599730 and 49248074666 passed native and wasm32 Clippy checks, Rust tests, and `cargo tauri build`, including NSIS packaging. The app has yet to run on a physical Windows machine.
 
 ## Build on Windows
 
@@ -19,7 +21,7 @@ Run `cargo tauri build` to build the release UI and package an NSIS installer. F
 
 ## Download the CI installer
 
-Open the repository's **Actions → Build** workflow and select a successful run with a **Windows app and installer** job. Download the setup executable under **Artifacts** and run it. Artifacts are retained for 14 days. The workflow runs only when manually dispatched.
+Open the repository's **Actions → Build** workflow and select a successful run with a **Windows app and installer** job. Builds of the renamed revision package `HamsterNut_0.1.0_x64-setup.exe`. Download the setup executable under **Artifacts** and run it. Artifacts are retained for 14 days. The workflow runs only when manually dispatched.
 
 ## Manual checklist
 
@@ -29,7 +31,7 @@ Open the repository's **Actions → Build** workflow and select a successful run
 - Type Markdown with emoji and CJK text. Check wrapping, caret/selection alignment while scrolling, highlighting, and the word count. Try the format toolbar and Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+Shift+E, and Ctrl+K. Check Enter on ordered lists and tasks and Tab and Shift+Tab in a fenced code block.
 - Verify autosave updates **Saved** and persists edits when switching tabs or closing the app. Change an open file externally with a clean editor and confirm the editor reloads. Repeat with unsaved edits and try both **Keep mine** and **Use disk version**. Delete a dirty note externally and try **Keep mine** to recover the draft as a new note, then repeat with **Discard draft** to close the tab.
 - Use Ctrl+P to enter preview, click inside the preview, and use Ctrl+P again to return to the editor. Confirm fenced code, Mermaid, and an inserted local image render. Verify the editor and preview follow both theme family and appearance, and switching appearance leaves the family labels unchanged. Verify a Markdown image referencing a path outside the vault cannot load.
-- Open a vault containing trash items older and newer than 30 days. Confirm startup removes only the expired items. Restore an item and confirm it returns to the sidebar. Empty Trash and reopen the app. Confirm the items are gone. Try keyboard-only navigation and check visible focus and control labels.
+- Open a vault containing trash items older and newer than 30 days. Confirm startup removes only the expired items. Restore one item and confirm it returns to the sidebar. Permanently delete one item and confirm the other items remain. Empty Trash and reopen the app. Confirm the items are gone. Try keyboard-only navigation and check visible focus and control labels.
 
 ### Phase 2 sync checklist
 

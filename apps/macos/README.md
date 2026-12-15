@@ -1,15 +1,15 @@
-# Notepad (macOS)
+# HamsterNut (macOS)
 
-Notepad is a native Markdown note-taking app for Apple Silicon (`arm64`) and macOS 14 or later. It uses SwiftUI and a Rust core connected through UniFFI.
+HamsterNut is a native Markdown note-taking app for Apple Silicon (`arm64`) and macOS 14 or later. It uses SwiftUI and a Rust core connected through UniFFI.
 
 ## Download and install a CI build
 
-1. Sign in to GitHub (artifacts require a signed-in account). Open a successful [Actions → Build](https://github.com/echoapus/notepad/actions/workflows/build.yml) run and download `Notepad-macOS.zip` under **Artifacts**. Artifacts are kept for 14 days. To generate a fresh build, choose **Run workflow** or run `gh workflow run build.yml`.
-2. Unzip the download once and move `Notepad.app` to Applications (`/Applications`). The Apple Silicon release build uses ad hoc signing and has yet to be notarized by Apple.
+1. Sign in to GitHub (artifacts require a signed-in account). Open a successful [Actions → Build](https://github.com/echoapus/notepad/actions/workflows/build.yml) run for the renamed revision and download `HamsterNut-macOS.zip` under **Artifacts**. Artifacts are kept for 14 days. To generate a fresh build, choose **Run workflow** or run `gh workflow run build.yml`.
+2. Unzip the download once and move `HamsterNut.app` to Applications (`/Applications`). The Apple Silicon release build uses ad hoc signing and has yet to be notarized by Apple.
 3. Clear the app’s quarantine attribute in Terminal, then open it from Finder. Choose a folder for your notes on first launch.
 
    ```sh
-   xattr -dr com.apple.quarantine /Applications/Notepad.app
+   xattr -dr com.apple.quarantine /Applications/HamsterNut.app
    ```
 
 See the architecture guide for CI and command-line download compatibility. [Architecture guide, section 11](../../docs/ARCHITECTURE.md#11-開發與發佈)
@@ -40,34 +40,34 @@ open Notepad.xcodeproj
 > [!NOTE]
 > - Local builds use ad hoc signing (`CODE_SIGN_IDENTITY = "-"`) with App Sandbox disabled (`ENABLE_APP_SANDBOX = NO`). You can run them without an Apple Developer account.
 > - Run `./scripts/build-core.sh` after changing the Rust core or FFI interface. Run `xcodegen generate` after adding or removing Swift files.
-> - `Notepad.app`, `build/`, `Notepad/Generated/`, `Frameworks/NotepadFFI.xcframework`, `Notepad/Info.plist`, and `Notepad.xcodeproj` are generated and ignored by Git.
+> - `HamsterNut.app`, `build/`, `Notepad/Generated/`, `Frameworks/NotepadFFI.xcframework`, `Notepad/Info.plist`, and `Notepad.xcodeproj` are generated and ignored by Git.
 
 ## Features
 
 - **Vault and notebooks.** Choose or change the notes folder, expand and collapse notebooks, sort by title or date, and filter by title. Create or rename notes and notebooks, drag notes between notebooks, and merge notebooks by dragging their headers. Deleting a notebook moves its notes to Trash. Reveal items in Finder, see filesystem changes automatically, and toggle the sidebar with `⌘\`.
 - **Sidebar shortcuts (M8).** **All Notes** and **Kanban** show flat lists ordered by modification date. **Todo** collects items from Markdown notes marked `todo: true`, including due dates written as `- [ ] text 📅 YYYY-MM-DD`. **Calendar** shows note activity and due todos and opens or creates daily notes marked `daily: YYYY-MM-DD`.
-- **English interface.** The app is named **Notepad**, uncategorized notes appear under **Unfiled**, and the default todo list is **Todo**. New Kanban boards default to **To Do**, **In Progress**, and **Done**. Migrating a legacy blank folder still uses the name `未命名` to preserve its notebook ID.
-- **Tabs.** Open multiple notes, click to switch, close with `⌘W`, reopen with `⌘⇧T`, and drag to reorder. Each tab retains its editing or preview mode and scroll position. Notepad restores tabs on relaunch.
+- **English interface.** The app is named **HamsterNut**, uncategorized notes appear under **Unfiled**, and the default todo list is **Todo**. New Kanban boards default to **To Do**, **In Progress**, and **Done**. Migrating a legacy blank folder still uses the name `未命名` to preserve its notebook ID.
+- **Tabs.** Open multiple notes, click to switch, close with `⌘W`, reopen with `⌘⇧T`, and drag to reorder. Each tab retains its editing or preview mode and scroll position. HamsterNut restores tabs on relaunch.
 - **Markdown editing and highlighting.** The plain-text TextKit 2 editor highlights Markdown asynchronously with debouncing. It uses UTF-16 offsets and supports Chinese text, emoji, and IME composition. Adjust the font, text size (`⌘+` and `⌘-`), and centered line width. Autosave preserves the undo stack.
 - **Formatting toolbar and shortcuts.** Apply bold (`⌘B`), italic (`⌘I`), strikethrough (`⌘⇧X`), inline code (`⌘⇧I`), headings 1–3 (`⌘1`–`⌘3`), body text (`⌘⌥0`), bulleted, numbered, or todo lists, and block quotes. Insert links (`⌘K`), images, tables, code blocks (`⌘⇧C`), and Mermaid templates. The toolbar reflects formatting at the cursor.
-- **Code blocks.** Rounded code boxes use `syntect` highlighting. Use the language label to search for and change the language. Notepad remembers the last language used. Use `Tab` and `⇧Tab` to change indentation, and press `Enter` to continue it. Pressing `Enter` after an opening fence inserts the closing fence.
-- **Image import.** Choose a file in the toolbar, paste an image or screenshot, or drag an image file into the editor. Notepad converts pasted bitmaps to PNG, stores images under `assets/<noteULID>/<imageULID>.<ext>`, and inserts a relative Markdown link.
-- **Preview and export.** Notepad creates and closes its `WKWebView` as needed, loads local images through `vault://`, renders Mermaid, retains scroll position, and opens external links in the default browser. Click a resolved wiki link such as `[[Note title]]` or a title under **Linked from** to open that note in a tab. In **File**, choose **Export as HTML…** (`⌘⇧E`) to save a standalone HTML file or **Export as PDF…** to open the same print dialog as `⌘P`.
+- **Code blocks.** Rounded code boxes use `syntect` highlighting. Use the language label to search for and change the language. HamsterNut remembers the last language used. Use `Tab` and `⇧Tab` to change indentation, and press `Enter` to continue it. Pressing `Enter` after an opening fence inserts the closing fence.
+- **Image import.** Choose a file in the toolbar, paste an image or screenshot, or drag an image file into the editor. HamsterNut converts pasted bitmaps to PNG, stores images under `assets/<noteULID>/<imageULID>.<ext>`, and inserts a relative Markdown link.
+- **Preview and export.** HamsterNut creates and closes its `WKWebView` as needed, loads local images through `vault://`, renders Mermaid, retains scroll position, and opens external links in the default browser. Click a resolved wiki link such as `[[Note title]]` or a title under **Linked from** to open that note in a tab. In **File**, choose **Export as HTML…** (`⌘⇧E`) to save a standalone HTML file or **Export as PDF…** to open the same print dialog as `⌘P`.
 - **Status bar, Trash, and sync conflicts.** View total or selected word counts, the relative save time, sync status, and conflict counts. Click sync status to sync manually. Open **Sync Conflicts** to review the original and the conflict copy. The sidebar marks conflict copies with `⚠`. Restore or permanently delete individual notes, or empty Trash. Items older than 30 days are removed on launch.
 - **Settings (`⌘,`).** Choose a sync method (**Off**, **WebDAV**, or **Local Folder**). Test WebDAV connections, store passwords in Keychain, and sign out. Choose a theme, appearance, font, font size, and line width. Configure tab width, autosave delay, and default code block language. View or change the notes folder, remove unused images, or empty Trash.
-- **Sync scheduling.** Notepad starts the scheduler when it opens a vault, syncs 5 seconds after saving edits, checks every 5 minutes and on returning to the foreground, and refreshes notebooks and unmodified open tabs after a download or merge. It stops the scheduler safely when switching vaults or quitting.
+- **Sync scheduling.** HamsterNut starts the scheduler when it opens a vault, syncs 5 seconds after saving edits, checks every 5 minutes and on returning to the foreground, and refreshes notebooks and unmodified open tabs after a download or merge. It stops the scheduler safely when switching vaults or quitting.
 
 ## Manual verification on a Mac
 
-M8 and the English interface have been implemented and cross-reviewed. They have yet to be built or tested. The checklist below is pending on a Mac.
+CI run 49248074666 built the app with M8, the English interface, individual Trash deletion, wiki links, backlinks, and HTML export. The checklist below is pending on a Mac.
 
-If a note changes on disk while you edit, conditional saving reports an error and keeps the editor text. Copy your edits before merging manually. A save failure also cancels any attempt to close the tab, switch vaults, or quit so your text stays in the editor. On earlier code, isolated checks verified background saves, conflict protection, and quit behavior. The December 13, 2026 CI build was for an earlier revision. `tests/SaveSmoke.swift` covers successive saves, external changes, quit protection, and UTF-16 code box boundaries.
+If a note changes on disk while you edit, conditional saving reports an error and keeps the editor text. Copy your edits before merging manually. A save failure also cancels any attempt to close the tab, switch vaults, or quit so your text stays in the editor. On earlier code, isolated checks verified background saves, conflict protection, and quit behavior. `tests/SaveSmoke.swift` covers successive saves, external changes, quit protection, and UTF-16 code box boundaries.
 
 Prepare two local folders such as `~/Desktop/TestVaultA` and `~/Desktop/TestRemote`.
 
 1. **Open and switch vaults**
-   - On first launch, choose **Choose Notes Folder** and select an empty folder. Check that Notepad initializes it and opens the main window.
-   - Relaunch and check that Notepad restores the last vault and tabs.
+   - On first launch, choose **Choose Notes Folder** and select an empty folder. Check that HamsterNut initializes it and opens the main window.
+   - Relaunch and check that HamsterNut restores the last vault and tabs.
    - In **Settings → Notes Folder → Change Location…**, switch to a different folder. Check that the notebook list, tabs, and sync status reset.
    - Open a copy of an older vault containing root notes, an empty folder, and nested folders with notes such as `Work/Meetings`. Check that root notes appear in **Unfiled**, that old folders become single-level notebooks named by their relative paths, and that note files stay in place while empty folders are removed. Reopen the vault and check that notebooks are created only once. Move a migrated note to **Unfiled**, reopen the vault, and check that it stays there.
 2. **Create, rename, move, merge, delete, and restore**
@@ -77,7 +77,7 @@ Prepare two local folders such as `~/Desktop/TestVaultA` and `~/Desktop/TestRemo
    - Drag a note directly from its sidebar row to another notebook, then to **Unfiled**. If **Unfiled** is absent, first drop the note on empty sidebar space. Check that its file path stays the same and that **Unfiled** disappears after moving its last note out. Check sorting, title filtering, and toggling the sidebar with `⌘\`.
    - Drag notebook A by its header onto notebook B. Check that the drag preview shows the notebook’s name and icon. Cancel the merge and verify both notebooks still exist. Repeat and confirm. Check that A disappears and B contains all of its notes.
    - Choose **Delete Notebook…** for a notebook containing notes. Check that the confirmation shows how many notes will move to Trash. Cancel and check that the notebook and notes remain. Repeat and confirm. Check that the notebook disappears, its notes move to Trash, and restoring one places it in **Unfiled**.
-   - Delete one note whose notebook still exists. Open **Trash** at the bottom of the sidebar and check that the original notebook and deletion date appear. Choose **Restore** and verify that the note returns to its notebook. Delete another note and use **Delete All Permanently** to empty Trash.
+   - Delete one note whose notebook still exists. Open **Trash** at the bottom of the sidebar and check that the original notebook and deletion date appear. Choose **Restore** and verify that the note returns to its notebook. Move two notes to Trash, permanently delete one, and verify the other remains. Use **Delete All Permanently** to empty Trash.
 3. **Editing, highlighting, and status bar**
    - Resize the window with a long paragraph, both with and without **Limit Line Width**. Check that text wraps to the available width and the right edge remains visible. Switch to a short note and check that the editor fills the visible height.
    - Scroll to the middle of a long note, switch to a short note, then switch back. Check that the old scroll position returns after layout.
@@ -91,7 +91,7 @@ Prepare two local folders such as `~/Desktop/TestVaultA` and `~/Desktop/TestRemo
    - Try the list, todo, and quote buttons. Press `Enter` to continue a marker and press it again on an empty marked line to clear it.
    - Insert a table with custom rows and columns and insert a Mermaid template. Check undo with `⌘Z`.
 5. **Code blocks**
-   - Type ```` ```rust ```` and press `Enter`. Check that Notepad inserts a closing fence and leaves the cursor between the fences.
+   - Type ```` ```rust ```` and press `Enter`. Check that HamsterNut inserts a closing fence and leaves the cursor between the fences.
    - Type code and check the rounded box and highlighting. Use `Tab` and `⇧Tab` to indent without leaving the editor, and `Enter` to continue the previous line’s indentation.
    - Click the language label at the top right of the box. Search for and select a language such as `swift`, or choose **Plain Text (No Language)**. Check that only the opening fence changes and highlighting refreshes.
 6. **Image import**

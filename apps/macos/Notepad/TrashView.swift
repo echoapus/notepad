@@ -196,7 +196,7 @@ struct TrashView: View {
 
     private var footerBar: some View {
         HStack(spacing: 10) {
-            Text("Items older than 30 days are removed when Notepad opens.")
+            Text("Items older than 30 days are removed when HamsterNut opens.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

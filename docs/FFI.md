@@ -152,7 +152,7 @@ Swift 平時傳入 `.ask`。使用者確認繼續刪除或還原時，將 `MassD
 
 WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_webdav_password` 以及 `SyncTarget::WebDav` 讀取密碼）在各平台對應相同的邏輯名稱（`service = "notepad"`、`account = "webdav:<username>@<url>"`）：macOS 使用系統鑰匙圈（`keyring`）、iOS 使用 `keyring-core` 搭配 `apple-native-keyring-store` 受保護儲存區；Windows 使用 Windows Credential Manager（`keyring` 預設啟用 `windows-native-keyring-store`），因 Windows 比對 target name 不分大小寫，核心會將邏輯 account 中的大寫、非 ASCII 與特殊字元以小寫 `%xx` 編碼後儲存，以保留大小寫區別；若編碼後超過 Windows 的 513 位元組上限，Windows 上會回傳 `CoreError::InvalidInput`（`has_webdav_password` 回傳 `false`）。找不到帳密時回傳 `CoreError::Auth`（`has_webdav_password` 回傳 `false`）；其他平台（如 Linux）上，回傳 `Result` 的函式回傳 `CoreError::Unsupported`，`has_webdav_password` 回傳 `false`。
 
-在 macOS、iOS 與 Windows 上，同步會對路徑逐字元套用單字元大寫對映（展開為多字元者如 `ß`、`ᾀ` 保留原字元）後再轉小寫，藉此檢查本機、遠端與 `.notepad/base` 的所有路徑與上層資料夾（使 `K`／`K`、`σ`／`ς`、`ᾀ`／`ᾈ` 等碰撞，同時維持 `straße` 與 `strasse` 區別），遇到只差大小寫的路徑時回傳 `CoreError::Sync` 並中止同步；因此不支援在 `.notepad/base` 仍保留舊大小寫時直接做純大小寫更名（Notepad 自身建立的筆記檔名固定為 ULID，不受影響）。
+在 macOS、iOS 與 Windows 上，同步會對路徑逐字元套用單字元大寫對映（展開為多字元者如 `ß`、`ᾀ` 保留原字元）後再轉小寫，藉此檢查本機、遠端與 `.notepad/base` 的所有路徑與上層資料夾（使 `K`／`K`、`σ`／`ς`、`ᾀ`／`ᾈ` 等碰撞，同時維持 `straße` 與 `strasse` 區別）。在不區分大小寫的檔案系統上，上層路徑拼法相同且能從當前清單及基準辨認唯一舊名與新名時，可同步單一檔案的純大小寫更名，無須額外的同步狀態。資料夾純大小寫更名與無法解析的路徑碰撞仍會回傳 `CoreError::Sync` 並中止同步（見 `ARCHITECTURE.md` 6.4）。
 
 ## 4. 編輯器
 
@@ -331,3 +331,4 @@ impl NotepadCore {
 | 2026-12-13 | 介面與核心錯誤訊息改為全英文：看板預設欄名改為 `To Do`、`In Progress`、`Done`；衝突副本標題改為 `<title> (conflict YYYY-MM-DD)`（`conflicts()` 亦相容舊版 `(衝突 YYYY-MM-DD)`）；未分類群組改為 `Unfiled`。 |
 | 2026-12-13 | 補充 iOS App 使用待辦 API 套用 Widget 佇列的方式，以及條件儲存衝突的英文錯誤訊息。 |
 | 2026-12-14 | 新增 Windows 系統帳密儲存區支援（Windows Credential Manager，透過 `keyring`，以小寫 `%xx` 編碼邏輯 account 保留大小寫區別；編碼後超過 513 位元組時回傳 `CoreError::InvalidInput`），WebDAV 密碼函式與 macOS／iOS 共用相同契約；Linux 維持不支援（回傳 `Result` 者為 `CoreError::Unsupported`，`has_webdav_password` 為 `false`）。補充 macOS／iOS／Windows 同步大小寫衝突檢查與純大小寫更名限制。 |
+| 2026-12-14 | 新增 `purge_trashed_note`、`render_note_preview`、`backlinks`、`resolve_wiki_link` 與 `export_html`。同步支援單檔純大小寫更名，資料夾純大小寫更名仍回傳 `CoreError::Sync`。 |

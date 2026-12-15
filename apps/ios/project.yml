@@ -63,7 +63,7 @@ targets:
     info:
       path: Notepad/Info.plist
       properties:
-        CFBundleDisplayName: Notepad
+        CFBundleDisplayName: HamsterNut
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
         CFBundleURLTypes:
@@ -83,10 +83,11 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        NSLocalNetworkUsageDescription: Notepad connects to your WebDAV server on the local network to sync notes.
+        NSLocalNetworkUsageDescription: HamsterNut connects to your WebDAV server on the local network to sync notes.
     settings:
       base:
-        PRODUCT_NAME: Notepad
+        PRODUCT_NAME: HamsterNut
+        PRODUCT_MODULE_NAME: Notepad
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: com.local.notepad.ios
         SWIFT_VERSION: "5.0"  # Swift 5 language mode (compiler from Xcode 15.3+)
@@ -115,7 +116,7 @@ targets:
     info:
       path: NotepadWidget/Info.plist
       properties:
-        CFBundleDisplayName: Notepad
+        CFBundleDisplayName: HamsterNut
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
         NSExtension:

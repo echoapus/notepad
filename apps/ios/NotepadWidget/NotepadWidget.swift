@@ -10,7 +10,7 @@ struct NotepadWidget: Widget {
                 .widgetURL(TodoWidgetStore.todoURL)
         }
         .configurationDisplayName("Todo")
-        .description("Check off open todos from Notepad.")
+        .description("Check off open todos from HamsterNut.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }

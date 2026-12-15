@@ -1,10 +1,10 @@
 # Project Instructions
 
-> notepad
+> HamsterNut
 
 ## Guidelines
 
-macOS／iOS Markdown 筆記 App，Rust 核心＋原生介面。
+macOS／iOS／Windows Markdown 筆記 App，Rust 核心＋SwiftUI（Apple）／Tauri 2 與 Leptos（Windows）。
 
 - 設計依據：`docs/ARCHITECTURE.md`（唯一真相來源）；需求：`docs/RFP.md`
 - 目前使用者已將後續開發與文件更新交由 Codex 處理；歷史分工見 `docs/WORKPLAN.md`
@@ -12,7 +12,7 @@ macOS／iOS Markdown 筆記 App，Rust 核心＋原生介面。
 - 文字一律 UTF-8＋LF；給介面的文字位置一律用 UTF-16 code unit
 - 不使用需要 C 函式庫的依賴（例如 syntect 用 `default-fancy`；rusqlite 用 `bundled` 可接受）
 - 介面（含錯誤訊息、預設名稱）一律英文；程式註解可用繁體中文；識別字用英文
-- HTTP／TLS 用 `reqwest`＋`rustls`＋`ring`，不要引入 `aws-lc-rs`；`keyring` 只在 macOS 引入（iOS 用 `keyring-core`＋`apple-native-keyring-store`）
+- HTTP／TLS 用 `reqwest`＋`rustls`＋`ring`，不要引入 `aws-lc-rs`；macOS 與 Windows 使用 `keyring`（iOS 用 `keyring-core`＋`apple-native-keyring-store`）
 - `resources/preview.html` 的內嵌腳本受 CSP 的 SHA-256 雜湊保護：修改腳本必須同步更新雜湊
 - Rust ↔ 介面的 API 契約是 `docs/FFI.md`：Swift（`apps/macos/`、`apps/ios/`）只使用其中列出的名稱
 - `core/ffi` 使用 UniFFI **0.33**；`uniffi-bindgen` 只在 `bindgen` 功能下編譯
@@ -22,7 +22,7 @@ macOS／iOS Markdown 筆記 App，Rust 核心＋原生介面。
 
 ### 低資源 Linux 開發機（1 CPU／1.6 GB）
 
-目前開發機是這台低資源 Linux；App 在 GitHub Actions（手動觸發）或使用者的 Mac 上編譯。以下限制適用於這台。
+目前開發機是這台低資源 Linux。App 在 GitHub Actions 手動建置，亦可在對應的平台本機建置。以下限制適用於這台。
 
 - AI 代理（Codex、agy）**不執行** `cargo`、`rustc`、`clippy`、`rustfmt` 或任何編譯、測試指令；直接讀 `~/.cargo/registry/src/` 的原始碼確認 API。編譯與測試由 Claude 統一執行
 - Claude 編譯時使用 `CARGO_BUILD_JOBS=1 nice cargo ... --offline`
@@ -47,6 +47,7 @@ context; Codex and `agy` both read `AGENTS.md` natively.
 - `apps/ios/` — iOS 17+ App（XcodeGen），共用 `apps/macos/Notepad/` 的 `Sync/`、`Preview/VaultSchemeHandler.swift`、`Shortcuts/TodoEntry.swift`、`Shortcuts/VaultDates.swift` 及 `Generated/`
 - `apps/ios/NotepadWidget/` — WidgetKit 待辦 Widget 與 App Intent
 - `apps/ios/Shared/` — iOS App 與 Widget 共用的 App Group 快照及待處理佇列
+- `apps/windows/` — 獨立 Cargo workspace，Tauri 2 後端、Leptos WASM 介面與共用 serde API
 - `.claude/` — Claude Code skills, agents, rules, hooks, commands
 - `.agents/skills/` — symlink to `.claude/skills/` (Codex skill scan path)
 - `.codex/prompts/` — Codex slash-command prompts

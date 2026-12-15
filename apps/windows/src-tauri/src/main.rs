@@ -175,7 +175,7 @@ fn main() {
             sync::sync_stop,
         ])
         .build(tauri::generate_context!())
-        .expect("Could not start Notepad");
+        .expect("Could not start HamsterNut");
 
     app.run(|handle, event| {
         let RunEvent::Exit = event else {
