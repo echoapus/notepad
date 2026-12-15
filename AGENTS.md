@@ -32,6 +32,8 @@ macOS／iOS／Windows Markdown 筆記 App，Rust 核心＋SwiftUI（Apple）／T
 - 記憶體不足時 Claude Code 會停掉背景程序（伺服器、編譯）；被停掉的程序不要自行重啟，先回報使用者
 - 代理寫程式時：**每寫好一個檔案就先存檔**，不要等到最後才一次寫出（時限到時已寫好的檔案才會保留）
 - 派工規則與經驗見 `docs/WORKPLAN.md`「開發與驗證」
+- 派給 Codex 的工作一律使用模型 `gpt-6-sol`
+- 派給 agy 的工作一律使用模型 `Gemini 4 Neon (Medium)`
 
 ## Shared Memory
 
