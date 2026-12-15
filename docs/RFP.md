@@ -35,6 +35,7 @@ A note-taking app
 - 設定頁：同步帳號、外觀、編輯器、Vault
 - 同步衝突時在狀態列提示，手動合併
 - ✅ 筆記互連：三個平台均支援 `[[標題]]` 與 `Linked from` 反向連結
+- 三個平台輸入 `[[` 時提供筆記標題補全，編輯模式也可查看 `Linked from`；此變更尚未建置或執行測試
 - ✅ 匯出 HTML：macOS 用 ⇧⌘E，Windows 存至下載資料夾，iOS／iPadOS 用分享面板
 - macOS／Windows 可從預覽列印並存成 PDF，iOS／iPadOS 可從分享面板匯出 PDF
 - iOS／iPadOS 新筆記立即以 `Untitled Note` 建立並聚焦內文末端，可在筆記畫面重新命名

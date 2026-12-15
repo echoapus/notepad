@@ -31,6 +31,12 @@ final class MarkdownNSTextView: NSTextView {
     private var imageDropInsertionIndex: Int?
     private var isHandlingImageDrop: Bool = false
 
+    var linkableNotes: [NoteSummary] = []
+    private var linkCompletion: (query: NSRange, titles: [String], selected: Int)?
+    private var linkListView: WikiLinkListView?
+    /// 按 Esc 關閉的那個 `[[`，離開它之前不再自動開啟
+    private var dismissedLinkStart: Int?
+
     func updateCodeBoxes(_ boxes: [CodeBoxRange], isUpToDate: Bool = true) {
         codeBoxes = boxes
         isCodeBoxesUpToDate = isUpToDate
@@ -168,6 +174,7 @@ final class MarkdownNSTextView: NSTextView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
             dismissLanguagePopover()
+            closeLinkCompletion()
             clearImageDropIndicator()
         }
         super.viewWillMove(toWindow: newWindow)
@@ -362,6 +369,7 @@ final class MarkdownNSTextView: NSTextView {
         }
 
         let range = NSTextRange(location: loc)
+        textLayoutManager.ensureLayout(for: range)
         var found: NSRect?
         textLayoutManager.enumerateTextSegments(
             in: range,
@@ -378,6 +386,112 @@ final class MarkdownNSTextView: NSTextView {
             return false
         }
         return found
+    }
+
+    // MARK: - Wiki Link Completion
+
+    /// `opening` 為 true 表示剛改了文字；只移動游標時更新或關閉已開啟的清單，不會新開
+    func updateLinkCompletion(opening: Bool) {
+        guard opening || linkCompletion != nil else { return }
+        let caret = selectedRange()
+        guard isEditable, !hasMarkedText(), window?.firstResponder === self, caret.length == 0,
+              let query = WikiLinkCompletion.queryRange(in: string as NSString, caret: caret.location)
+        else {
+            dismissedLinkStart = nil
+            closeLinkCompletion()
+            return
+        }
+        guard query.location != dismissedLinkStart else { return }
+        dismissedLinkStart = nil
+        let titles = WikiLinkCompletion.titles(
+            for: (string as NSString).substring(with: query),
+            in: linkableNotes
+        )
+        guard !titles.isEmpty else {
+            closeLinkCompletion()
+            return
+        }
+        let selected = linkCompletion?.titles == titles ? linkCompletion?.selected ?? 0 : 0
+        linkCompletion = (query, titles, selected)
+        showLinkCompletion()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { closeLinkCompletion() }
+        return resigned
+    }
+
+    func closeLinkCompletion() {
+        linkCompletion = nil
+        linkListView?.removeFromSuperview()
+        linkListView = nil
+    }
+
+    private func showLinkCompletion() {
+        guard let completion = linkCompletion,
+              let caret = caretRect(atUTF16Offset: completion.query.location)
+        else {
+            closeLinkCompletion()
+            return
+        }
+        let list = WikiLinkList(titles: completion.titles, selected: completion.selected) { [weak self] title in
+            self?.insertLink(title)
+        }
+        if let linkListView {
+            linkListView.rootView = list
+        } else {
+            let view = WikiLinkListView(rootView: list)
+            addSubview(view)
+            linkListView = view
+        }
+        let height = CGFloat(completion.titles.count) * WikiLinkList.rowHeight + WikiLinkList.padding * 2
+        let above = caret.minY - height - 4
+        let y = caret.maxY + 4 + height > visibleRect.maxY && above >= visibleRect.minY ? above : caret.maxY + 4
+        let x = max(0, min(caret.minX, bounds.width - WikiLinkList.width - 8))
+        linkListView?.frame = NSRect(x: x, y: y, width: WikiLinkList.width, height: height)
+        if let window {
+            NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+                .announcement: "Link to \(completion.titles[completion.selected])",
+                .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ])
+        }
+    }
+
+    private func insertLink(_ title: String) {
+        guard let completion = linkCompletion else { return }
+        closeLinkCompletion()
+        let edit = WikiLinkCompletion.edit(title: title, query: completion.query, in: string as NSString)
+        breakUndoCoalescing()
+        applyUndoSafeEdit(
+            in: NSRange(location: Int(edit.start), length: Int(edit.end - edit.start)),
+            replacement: edit.newText,
+            newSelection: NSRange(location: Int(edit.selStart), length: 0)
+        )
+        breakUndoCoalescing()
+        window?.makeFirstResponder(self)
+    }
+
+    override func doCommand(by selector: Selector) {
+        guard let completion = linkCompletion, !hasMarkedText() else {
+            super.doCommand(by: selector)
+            return
+        }
+        switch selector {
+        case #selector(NSResponder.moveDown(_:)):
+            linkCompletion?.selected = min(completion.selected + 1, completion.titles.count - 1)
+            showLinkCompletion()
+        case #selector(NSResponder.moveUp(_:)):
+            linkCompletion?.selected = max(completion.selected - 1, 0)
+            showLinkCompletion()
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)):
+            insertLink(completion.titles[completion.selected])
+        case #selector(NSResponder.cancelOperation(_:)):
+            dismissedLinkStart = completion.query.location
+            closeLinkCompletion()
+        default:
+            super.doCommand(by: selector)
+        }
     }
 
     // MARK: - Key Handling (Code Box & Markdown Markers)
@@ -621,6 +735,7 @@ final class MarkdownNSTextView: NSTextView {
 /// 將 TextKit 2 的 `NSScrollView` + `MarkdownNSTextView` 包裝為 SwiftUI 檢視
 struct MarkdownEditorView: NSViewRepresentable {
     @ObservedObject var controller: EditorController
+    var linkableNotes: [NoteSummary] = []
     var initialScrollPosition: Double = 0
     var onScrollPositionChange: ((Double) -> Void)?
     var onAppearanceChange: ((Bool) -> Void)?
@@ -642,6 +757,7 @@ struct MarkdownEditorView: NSViewRepresentable {
         configurePlainTextEditor(textView)
         textView.onEffectiveAppearanceChanged = onAppearanceChange
         textView.delegate = context.coordinator
+        textView.linkableNotes = linkableNotes
 
         // 起始寬度須等於可視寬度：autoresizing 只加減寬度差，起點不同會讓文字區比視窗寬而可左右捲動
         textView.frame = NSRect(origin: .zero, size: scrollView.contentSize)
@@ -663,6 +779,7 @@ struct MarkdownEditorView: NSViewRepresentable {
 
         guard let textView = scrollView.documentView as? MarkdownNSTextView else { return }
         textView.onEffectiveAppearanceChanged = onAppearanceChange
+        textView.linkableNotes = linkableNotes
 
         if context.coordinator.controller !== controller {
             context.coordinator.detach()
@@ -764,6 +881,7 @@ struct MarkdownEditorView: NSViewRepresentable {
 
         @MainActor
         func detach() {
+            textView?.closeLinkCompletion()
             guard let controller else { return }
             let scrollY = controller.detach()
             onScrollPositionChange?(scrollY)
@@ -785,11 +903,13 @@ struct MarkdownEditorView: NSViewRepresentable {
         @MainActor
         func textDidChange(_ notification: Notification) {
             controller?.handleTextDidChange()
+            textView?.updateLinkCompletion(opening: true)
         }
 
         @MainActor
         func textViewDidChangeSelection(_ notification: Notification) {
             controller?.handleSelectionDidChange()
+            textView?.updateLinkCompletion(opening: false)
         }
     }
 }

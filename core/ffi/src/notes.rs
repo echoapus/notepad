@@ -302,14 +302,20 @@ impl NotepadCore {
 
     pub fn backlinks(&self, id: String) -> Result<Vec<NoteSummary>, CoreError> {
         let id = parse_id(&id)?;
-        let mut state = self.lock()?;
-        let _guard = state.vault.lock()?;
-        let (entries, known) = state.wiki_entries()?;
+        // 編輯時也會呼叫，掃描期間不占用鎖，免得卡住存檔
+        let (vault, entries, known) = {
+            let mut state = self.lock()?;
+            let _guard = state.vault.lock()?;
+            let (entries, known) = state.wiki_entries()?;
+            (state.vault.clone(), entries, known)
+        };
         let target_title = wiki_source(&entries, id)?.title.trim().to_lowercase();
         let mut backlinks = Vec::new();
         // shortcut: scans every note per call, add an index if vaults get large.
         for entry in entries.iter().filter(|entry| entry.id != id) {
-            let note = state.vault.read_path(&entry.path)?;
+            let Ok(note) = vault.read_path(&entry.path) else {
+                continue;
+            };
             if notepad_markdown::wiki_links(&note.text)
                 .iter()
                 .any(|title| title.to_lowercase() == target_title)

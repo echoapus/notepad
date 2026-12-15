@@ -22,6 +22,12 @@ struct NoteScreen: View {
         case text, preview, board
     }
 
+    private struct BacklinksKey: Equatable {
+        let core: ObjectIdentifier?
+        let revision: Int
+        let mode: Mode
+    }
+
     init(noteID: String) {
         self.noteID = noteID
         _controller = StateObject(wrappedValue: NoteEditorController(noteID: noteID))
@@ -73,19 +79,22 @@ struct NoteScreen: View {
                         model.openNoteLink(href, from: controller)
                     }
                 )
-                .task(id: model.vaultRevision) {
-                    let id = noteID
-                    let revision = model.vaultRevision
-                    let links = await Task.detached(priority: .utility) {
-                        (try? core.backlinks(id: id)) ?? []
-                    }.value
-                    if !Task.isCancelled, revision == model.vaultRevision { backlinks = links }
-                }
             } else {
-                MarkdownTextView(controller: controller)
+                MarkdownTextView(controller: controller, linkableNotes: model.notes)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: BacklinksKey(core: coreIdentity, revision: model.vaultRevision, mode: mode)) {
+            guard mode != .board, let core = model.core else { return }
+            // 編輯中每次自動存檔都可能更新，等停下來再掃描
+            if mode == .text { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            guard !Task.isCancelled else { return }
+            let id = noteID
+            let links = await Task.detached(priority: .utility) {
+                (try? core.backlinks(id: id)) ?? []
+            }.value
+            if !Task.isCancelled { backlinks = links }
+        }
         .navigationTitle(noteTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -132,7 +141,7 @@ struct NoteScreen: View {
                     shareText: controller.text,
                     noteTitle: noteTitle,
                     isLoaded: controller.isLoaded,
-                    backlinks: mode == .preview ? backlinks : [],
+                    backlinks: mode == .board ? [] : backlinks,
                     rename: {
                         newName = noteTitle
                         isRenaming = true

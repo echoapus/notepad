@@ -153,6 +153,7 @@ private struct EditorTabContentView: View {
                 } else {
                     MarkdownEditorView(
                         controller: controller,
+                        linkableNotes: appState.notes,
                         initialScrollPosition: tab.scrollPosition,
                         onScrollPositionChange: { scrollY in
                             Task { @MainActor in
@@ -174,13 +175,83 @@ private struct EditorTabContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if controller.isLoaded {
+                LinkedFromView(noteID: tab.noteID, isEditing: true)
+                    .id(tab.noteID)
+            }
+        }
+    }
+}
+
+/// 連到這篇筆記的其他筆記；編輯時預設收合成一列
+private struct LinkedFromView: View {
+    @EnvironmentObject private var appState: AppState
+    @State private var backlinks: [NoteSummary] = []
+    @State private var isExpanded: Bool
+
+    let noteID: String
+    let isEditing: Bool
+
+    init(noteID: String, isEditing: Bool) {
+        self.noteID = noteID
+        self.isEditing = isEditing
+        _isExpanded = State(initialValue: !isEditing)
+    }
+
+    var body: some View {
+        // 沒有連結時也要留著容器，`.task` 才會執行
+        VStack(spacing: 0) {
+            if !backlinks.isEmpty {
+                Divider()
+                DisclosureGroup(isExpanded: $isExpanded) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(backlinks, id: \.id) { note in
+                                Button {
+                                    appState.openNote(note)
+                                } label: {
+                                    Text(note.title.isEmpty ? "Untitled Note" : note.title)
+                                        .lineLimit(1)
+                                        .frame(height: 22)
+                                }
+                                .buttonStyle(.link)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: CGFloat(min(backlinks.count, 4)) * 22)
+                } label: {
+                    Text("Linked from (\(backlinks.count))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+        }
+        .task(id: appState.vaultRevision) {
+            // 編輯中每次自動存檔都會更新，等停下來再掃描
+            if isEditing { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            guard !Task.isCancelled else { return }
+            guard let core = appState.core else {
+                backlinks = []
+                return
+            }
+            let revision = appState.vaultRevision
+            let id = noteID
+            let notes = await Task.detached(priority: .userInitiated) {
+                (try? core.backlinks(id: id)) ?? []
+            }.value
+            guard !Task.isCancelled, appState.core === core, appState.vaultRevision == revision else { return }
+            backlinks = notes
         }
     }
 }
 
 private struct PreviewTabContentView: View {
     @EnvironmentObject private var appState: AppState
-    @State private var backlinks: [NoteSummary] = []
 
     let tab: NoteTab
     @ObservedObject var controller: EditorController
@@ -231,46 +302,9 @@ private struct PreviewTabContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if controller.isLoaded && !backlinks.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Linked from")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityAddTraits(.isHeader)
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(backlinks, id: \.id) { note in
-                                Button {
-                                    appState.openNote(note)
-                                } label: {
-                                    Text(note.title.isEmpty ? "Untitled Note" : note.title)
-                                        .lineLimit(1)
-                                        .frame(height: 22)
-                                }
-                                .buttonStyle(.link)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(height: CGFloat(min(backlinks.count, 4)) * 22)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+            if controller.isLoaded {
+                LinkedFromView(noteID: tab.noteID, isEditing: false)
             }
-        }
-        .task(id: appState.vaultRevision) {
-            guard let core = appState.core else {
-                backlinks = []
-                return
-            }
-            let revision = appState.vaultRevision
-            let id = tab.noteID
-            let notes = await Task.detached(priority: .userInitiated) {
-                (try? core.backlinks(id: id)) ?? []
-            }.value
-            guard !Task.isCancelled, appState.core === core, appState.vaultRevision == revision else { return }
-            backlinks = notes
         }
         .onAppear {
             if !controller.isLoaded && controller.loadError == nil {

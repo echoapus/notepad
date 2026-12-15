@@ -8,6 +8,8 @@ The text editor keeps accepting typing and formatting during sync. Draft saves w
 
 **Quick Open** (`Ctrl+O`) searches note titles and opens a result in a tab, including when the editor or preview has focus. An empty search lists recently modified notes. This change has not been built or tested yet.
 
+Type `[[` in the editor to list matching note titles at the bottom of the editor. Use the arrow keys, then Enter or Tab to insert, or Esc to close. **Linked from** also appears, collapsed, while editing. This change has not been built or tested yet.
+
 The sidebar search now finds titles and bodies across notebooks and shows a snippet for each result. Press `Ctrl+Shift+F` to focus the field. This change has not been built or tested yet.
 
 CI runs 49216599730 and 49248074666 passed native and wasm32 Clippy checks, Rust tests, and `cargo tauri build`, including NSIS packaging. The app has yet to run on a physical Windows machine.

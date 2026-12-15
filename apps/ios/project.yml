@@ -24,6 +24,10 @@ targets:
         group: Shared/Sync
       - path: ../macos/Notepad/Preview/VaultSchemeHandler.swift
         group: Shared/Preview
+      - path: ../macos/Notepad/QuickOpenRanking.swift
+        group: Shared/Editor
+      - path: ../macos/Notepad/Editor/WikiLinkCompletion.swift
+        group: Shared/Editor
       - path: ../macos/Notepad/Shortcuts/TodoEntry.swift
         group: Shared/Shortcuts
       - path: ../macos/Notepad/Shortcuts/VaultDates.swift

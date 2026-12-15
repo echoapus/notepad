@@ -68,5 +68,6 @@ The existing features passed CI compilation and await device verification. The C
 
 - Notes with `kanban: true` open as boards. Use **Edit as Text** to switch to Markdown. Touch and hold a card to edit, move, or delete it. Moving a card into the last column marks it complete, and moving it out reopens it.
 - **Calendar** opens a Monday-first month grid. Distinct shapes and accessibility hints mark a daily note, local note activity, and open todos due that day. Select a date to open or create its daily note, view open and completed todos due that day, toggle and undo their completion, open their source notes, and see notes created or modified on that date.
-- In Preview, follow `[[wiki links]]` or open **More Actions → Linked from** to see notes that link to the current note. The menu appears when there are backlinks.
+- Type `[[` while editing to replace the row above the keyboard with matching note titles, then tap one to insert the link. This change has not been built or tested yet.
+- In Preview, follow `[[wiki links]]`. While editing or previewing, open **More Actions → Linked from** to see notes that link to the current note. The menu appears when there are backlinks.
 - Open **Export** in the note toolbar to share the saved note as an HTML or PDF file.

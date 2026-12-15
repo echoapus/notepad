@@ -15,8 +15,15 @@ use web_sys::{HtmlTextAreaElement, KeyboardEvent};
 use crate::bridge::{
     self, delay, invoke, io_error, print_preview, replace_merged_text, replace_text,
 };
-use crate::editor_keys::{byte_offset, key_edit};
+use crate::editor_keys::{byte_offset, key_edit, link_edit, link_query, link_titles};
 use crate::state::{App, DiskChange, Mode};
+
+#[derive(Clone, PartialEq)]
+struct LinkCompletion {
+    start: u32,
+    titles: Vec<String>,
+    selected: usize,
+}
 
 #[component]
 pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
@@ -42,6 +49,9 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     let format = RwSignal::new(FormatStateInfo::default());
     let leave_editor = RwSignal::new(false);
     let composing = RwSignal::new(false);
+    let links = RwSignal::new(None::<LinkCompletion>);
+    // 按 Esc 關閉的那個 `[[`，離開它之前不再自動開啟
+    let dismissed_link = RwSignal::new(None::<u32>);
 
     Effect::new(move |_| {
         let value = text.get();
@@ -152,18 +162,28 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     });
 
     Effect::new(move |_| {
-        if !preview.get() || deleted.get() {
+        if deleted.get() {
             backlinks.set(Vec::new());
             return;
         }
+        let previewing = preview.get();
         let revision = app.listing_revision.get();
         let id = note_id.get_value();
         spawn_local(async move {
+            let current = || {
+                preview.try_get_untracked() == Some(previewing)
+                    && deleted.try_get_untracked() == Some(false)
+                    && app.listing_revision.get_untracked() == revision
+            };
+            if !previewing {
+                // 編輯中每次自動存檔都會更新，等停下來再掃描
+                delay(1000).await;
+                if !current() {
+                    return;
+                }
+            }
             let result = bridge::backlinks(id).await;
-            if preview.try_get_untracked() == Some(true)
-                && deleted.try_get_untracked() == Some(false)
-                && app.listing_revision.get_untracked() == revision
-            {
+            if current() {
                 backlinks.set(result.unwrap_or_default());
             }
         });
@@ -203,6 +223,64 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     let update_cursor = move || {
         if let Some(editor) = textarea.get_untracked() {
             cursor.set(editor.selection_start().ok().flatten().unwrap_or(0));
+        }
+    };
+    // `opening`：剛改了文字；只移動游標時更新或關閉已開啟的清單，不會新開
+    let update_links = move |opening: bool| {
+        if !opening && links.with_untracked(Option::is_none) {
+            return;
+        }
+        let Some(editor) = textarea.get_untracked() else {
+            return;
+        };
+        let value = editor.value();
+        let (start, end) = selection(&editor);
+        let query =
+            (start == end && !composing.get_untracked() && !untrack(|| app.editor_locked()))
+                .then(|| link_query(&value, start))
+                .flatten();
+        let Some((start, query)) = query else {
+            dismissed_link.set(None);
+            links.set(None);
+            return;
+        };
+        if dismissed_link.get_untracked() == Some(start) {
+            return;
+        }
+        dismissed_link.set(None);
+        let titles = app
+            .listing
+            .with_untracked(|listing| link_titles(&listing.notes, query));
+        links.update(|links| {
+            let selected = links
+                .as_ref()
+                .filter(|links| links.titles == titles)
+                .map_or(0, |links| links.selected);
+            *links = (!titles.is_empty()).then_some(LinkCompletion {
+                start,
+                titles,
+                selected,
+            });
+        });
+    };
+    let insert_link = move |title: &str| {
+        let Some(current) = links.get_untracked() else {
+            return;
+        };
+        links.set(None);
+        let Some(editor) = textarea.get_untracked() else {
+            return;
+        };
+        if untrack(|| app.editor_locked()) {
+            return;
+        }
+        let (caret, end) = selection(&editor);
+        if caret != end || composing.get_untracked() {
+            return;
+        }
+        if let Some(edit) = link_edit(&editor.value(), current.start, caret, title) {
+            note_id.with_value(|id| apply_edit(app, id, &editor, edit));
+            update_cursor();
         }
     };
     let apply = move |command: FormatCommand| {
@@ -352,6 +430,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                         readonly=move || app.editor_locked()
                         on:compositionstart=move |_| {
                             composing.set(true);
+                            links.set(None);
                             app.start_composition(note_id.get_value());
                         }
                         on:compositionend=move |_| {
@@ -360,14 +439,19 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                             }
                             composing.set(false);
                             app.end_composition(&note_id.get_value());
+                            update_links(true);
                         }
                         on:scroll=move |_| sync_scroll()
-                        on:select=move |_| update_cursor()
-                        on:click=move |_| update_cursor()
-                        on:keyup=move |_| update_cursor()
+                        on:select=move |_| { update_cursor(); update_links(false); }
+                        aria-controls="link-completions"
+                        aria-activedescendant=move || links.with(|links| links.as_ref().map(|links| format!("link-{}", links.selected)))
+                        on:blur=move |_| links.set(None)
+                        on:click=move |_| { update_cursor(); update_links(false); }
+                        on:keyup=move |_| { update_cursor(); update_links(false); }
                         on:input=move |event| {
                             note_id.with_value(|id| app.edit(id.clone(), event_target_value(&event)));
                             update_cursor();
+                            update_links(true);
                             sync_scroll();
                         }
                         on:keydown=move |event: KeyboardEvent| {
@@ -375,6 +459,34 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                 return;
                             }
                             let key = event.key();
+                            let plain = !event.ctrl_key() && !event.alt_key() && !event.meta_key() && !event.shift_key();
+                            if let Some(current) = links.get_untracked().filter(|_| plain) {
+                                match key.as_str() {
+                                    "ArrowDown" | "ArrowUp" => {
+                                        event.prevent_default();
+                                        let last = current.titles.len() - 1;
+                                        let selected = if key == "ArrowDown" {
+                                            last.min(current.selected + 1)
+                                        } else {
+                                            current.selected.saturating_sub(1)
+                                        };
+                                        links.set(Some(LinkCompletion { selected, ..current }));
+                                        return;
+                                    }
+                                    "Enter" | "Tab" => {
+                                        event.prevent_default();
+                                        insert_link(&current.titles[current.selected]);
+                                        return;
+                                    }
+                                    "Escape" => {
+                                        event.prevent_default();
+                                        dismissed_link.set(Some(current.start));
+                                        links.set(None);
+                                        return;
+                                    }
+                                    _ => {}
+                                }
+                            }
                             if key == "Escape" {
                                 leave_editor.set(true);
                                 return;
@@ -398,6 +510,18 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                 }
                             }
                         }/>
+                    <ul id="link-completions" class="link-completions" role="listbox" aria-label="Link to note"
+                        hidden=move || links.with(Option::is_none)>
+                        {move || links.get().map(|links| links.titles.into_iter().enumerate().map(|(index, title)| {
+                            let label = title.clone();
+                            view! {
+                                <li id=format!("link-{index}") role="option" class:selected={index == links.selected}
+                                    aria-selected={(index == links.selected).to_string()}
+                                    on:mousedown=move |event| event.prevent_default()
+                                    on:click=move |_| insert_link(&title)>{label}</li>
+                            }
+                        }).collect_view())}
+                    </ul>
                 </div>
             </div>
             <Show when=move || preview.get()>
@@ -405,24 +529,24 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                     <iframe class="preview" title="Markdown preview" src=url
                         sandbox="allow-scripts allow-same-origin allow-modals" allow="clipboard-write"/>
                 })}
-                <Show when=move || !backlinks.with(Vec::is_empty)>
-                    <section class="backlinks" aria-labelledby="backlinks-title">
-                        <h2 id="backlinks-title">"Linked from"</h2>
-                        <ul>
-                            <For each=move || backlinks.get() key=|note| (note.id.clone(), note.title.clone())
-                                children=move |note| {
-                                    let id = note.id;
-                                    let title = if note.title.is_empty() { "Untitled Note".to_owned() } else { note.title };
-                                    view! {
-                                        <li>
-                                            <button type="button" disabled=move || app.busy.get()
-                                                on:click=move |_| app.open(id.clone())>{title}</button>
-                                        </li>
-                                    }
-                                }/>
-                        </ul>
-                    </section>
-                </Show>
+            </Show>
+            <Show when=move || !backlinks.with(Vec::is_empty)>
+                <details class="backlinks" open=move || preview.get()>
+                    <summary>{move || format!("Linked from ({})", backlinks.with(Vec::len))}</summary>
+                    <ul>
+                        <For each=move || backlinks.get() key=|note| (note.id.clone(), note.title.clone())
+                            children=move |note| {
+                                let id = note.id;
+                                let title = if note.title.is_empty() { "Untitled Note".to_owned() } else { note.title };
+                                view! {
+                                    <li>
+                                        <button type="button" disabled=move || app.busy.get()
+                                            on:click=move |_| app.open(id.clone())>{title}</button>
+                                    </li>
+                                }
+                            }/>
+                    </ul>
+                </details>
             </Show>
             <footer class="status">
                 <span>{move || format!("{} words", stats.get())}</span>

@@ -4,6 +4,7 @@ import UIKit
 /// 將 `UITextView` 與鍵盤上方的格式輔助列包裝為 SwiftUI 檢視
 struct MarkdownTextView: UIViewRepresentable {
     @ObservedObject var controller: NoteEditorController
+    let linkableNotes: [NoteSummary]
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -21,14 +22,19 @@ struct MarkdownTextView: UIViewRepresentable {
             },
             onDismissKeyboard: { [weak textView] in
                 textView?.resignFirstResponder()
+            },
+            onSelectLink: { [weak coordinator] title in
+                coordinator?.insertLink(title)
             }
         )
 
+        coordinator.linkableNotes = linkableNotes
         coordinator.attach(textView: textView, to: controller)
         return textView
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
+        context.coordinator.linkableNotes = linkableNotes
         if context.coordinator.controller !== controller {
             context.coordinator.detach()
             context.coordinator.attach(textView: textView, to: controller)
@@ -60,6 +66,8 @@ struct MarkdownTextView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         weak var controller: NoteEditorController?
+        var linkableNotes: [NoteSummary] = []
+        private var linkQuery: NSRange?
         private weak var textView: UITextView?
 
         func attach(textView: UITextView, to controller: NoteEditorController) {
@@ -87,10 +95,36 @@ struct MarkdownTextView: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             controller?.handleTextDidChange()
+            updateLinkCompletion(opening: true)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             controller?.handleSelectionDidChange()
+            updateLinkCompletion(opening: false)
+        }
+
+        /// 輸入 `[[` 後以候選標題取代鍵盤上方的格式列；只移動游標時不會新開
+        private func updateLinkCompletion(opening: Bool) {
+            guard opening || linkQuery != nil, let textView else { return }
+            var titles: [String] = []
+            linkQuery = nil
+            let text = (textView.text ?? "") as NSString
+            let caret = textView.selectedRange
+            if textView.markedTextRange == nil, caret.length == 0,
+               let query = WikiLinkCompletion.queryRange(in: text, caret: caret.location)
+            {
+                titles = WikiLinkCompletion.titles(for: text.substring(with: query), in: linkableNotes)
+                if !titles.isEmpty { linkQuery = query }
+            }
+            (textView.inputAccessoryView as? FormatAccessoryView)?.showLinkTitles(titles)
+        }
+
+        func insertLink(_ title: String) {
+            guard let linkQuery, let textView, textView.markedTextRange == nil else { return }
+            controller?.apply(WikiLinkCompletion.edit(
+                title: title, query: linkQuery, in: (textView.text ?? "") as NSString
+            ))
+            updateLinkCompletion(opening: false)
         }
     }
 }

@@ -39,15 +39,22 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
 
     var onFormat: (FormatCommand) -> Void
     var onDismissKeyboard: () -> Void
+    var onSelectLink: (String) -> Void
+
+    private let formatScrollView = UIScrollView()
+    private let linkScrollView = UIScrollView()
+    private let linkStackView = UIStackView()
 
     var enableInputClicksWhenVisible: Bool { true }
 
     init(
         onFormat: @escaping (FormatCommand) -> Void,
-        onDismissKeyboard: @escaping () -> Void
+        onDismissKeyboard: @escaping () -> Void,
+        onSelectLink: @escaping (String) -> Void
     ) {
         self.onFormat = onFormat
         self.onDismissKeyboard = onDismissKeyboard
+        self.onSelectLink = onSelectLink
         super.init(
             frame: CGRect(x: 0, y: 0, width: 0, height: Self.barHeight),
             inputViewStyle: .keyboard
@@ -66,19 +73,7 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
         topBorder.backgroundColor = .separator
         topBorder.translatesAutoresizingMaskIntoConstraints = false
 
-        let scrollView = UIScrollView()
-        scrollView.showsHorizontalScrollIndicator = false
-        scrollView.showsVerticalScrollIndicator = false
-        scrollView.alwaysBounceHorizontal = true
-        scrollView.contentInset = UIEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-
         let stackView = UIStackView()
-        stackView.axis = .horizontal
-        stackView.alignment = .center
-        stackView.spacing = 2
-        stackView.translatesAutoresizingMaskIntoConstraints = false
-
         for item in Self.items {
             stackView.addArrangedSubview(makeFormatButton(for: item))
         }
@@ -89,9 +84,7 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
 
         let dismissButton = makeDismissButton()
 
-        scrollView.addSubview(stackView)
         addSubview(topBorder)
-        addSubview(scrollView)
         addSubview(divider)
         addSubview(dismissButton)
 
@@ -101,17 +94,6 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
             topBorder.leadingAnchor.constraint(equalTo: leadingAnchor),
             topBorder.trailingAnchor.constraint(equalTo: trailingAnchor),
             topBorder.heightAnchor.constraint(equalToConstant: hairline),
-
-            scrollView.topAnchor.constraint(equalTo: topBorder.bottomAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: divider.leadingAnchor),
-
-            stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
-            stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
-            stackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
-            stackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
-            stackView.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
 
             divider.widthAnchor.constraint(equalToConstant: hairline),
             divider.heightAnchor.constraint(equalToConstant: 22),
@@ -123,6 +105,61 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
             dismissButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 38),
             dismissButton.heightAnchor.constraint(equalToConstant: 34),
         ])
+        addRow(formatScrollView, stackView: stackView, below: topBorder, before: divider)
+        addRow(linkScrollView, stackView: linkStackView, below: topBorder, before: divider)
+        linkScrollView.isHidden = true
+    }
+
+    private func addRow(_ scrollView: UIScrollView, stackView: UIStackView, below: UIView, before: UIView) {
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.alwaysBounceHorizontal = true
+        scrollView.contentInset = UIEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        stackView.axis = .horizontal
+        stackView.alignment = .center
+        stackView.spacing = 2
+        stackView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(stackView)
+        addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: below.bottomAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: before.leadingAnchor),
+
+            stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            stackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            stackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            stackView.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
+        ])
+    }
+
+    /// 有候選標題時暫時取代格式列；空陣列恢復格式列
+    func showLinkTitles(_ titles: [String]) {
+        linkStackView.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for title in titles {
+            linkStackView.addArrangedSubview(makeLinkButton(title))
+        }
+        linkScrollView.setContentOffset(CGPoint(x: -linkScrollView.adjustedContentInset.left, y: 0), animated: false)
+        linkScrollView.isHidden = titles.isEmpty
+        formatScrollView.isHidden = !titles.isEmpty
+    }
+
+    private func makeLinkButton(_ title: String) -> UIButton {
+        var config = UIButton.Configuration.gray()
+        config.title = title
+        config.titleLineBreakMode = .byTruncatingTail
+        config.buttonSize = .small
+        let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+            UIDevice.current.playInputClick()
+            self?.onSelectLink(title)
+        })
+        button.accessibilityLabel = "Link to \(title)"
+        button.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        return button
     }
 
     private func makeFormatButton(for item: FormatItem) -> UIButton {
