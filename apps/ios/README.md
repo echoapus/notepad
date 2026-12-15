@@ -4,6 +4,8 @@ HamsterNut runs on iOS and iPadOS 17 or later. Notes live in the app’s `Docume
 
 **New Note** immediately creates `Untitled Note` in the chosen notebook, opens it, and places the caret at the end of the body with the keyboard open. Existing notes retain their current opening behavior. Use **More Actions → Rename…** while viewing a note to change its title. This change has not yet been built or tested.
 
+Search the Notes list by title across notebooks; results show each notebook, and clearing the search restores collapsed groups. **All Notes** shows every note, newest modified first, with its notebook and relative modified date when available. Both lists keep note actions open while results update. These additions have not yet been built or tested.
+
 ## Build on an Apple Silicon Mac
 
 Install Xcode 15.3 or later, the matching iOS SDK and simulator runtime, Rust via rustup, and XcodeGen (`brew install xcodegen`). The project uses Swift 5 language mode (`SWIFT_VERSION: "5.0"`). Run these commands from the repository root.
@@ -39,6 +41,7 @@ HamsterNut groups notes into notebooks. New notes are created at the root of `Do
 3. Touch and hold a note and choose **Move to Notebook…**, or swipe and choose **Move**. Check that the note appears in the destination. On iPad, move an open note and immediately type in it. Check that saving succeeds without a conflict.
 4. Delete a notebook containing notes. Check that the confirmation shows the note count and that confirming moves all its notes to Trash.
 5. Sync with a Mac. Rename a notebook on one device while moving a note on the other. Check that both devices agree and that no conflict copy appears.
+6. Collapse a notebook, search for a title in another notebook and for `Untitled Note`, then clear the search. Check that the same notebook remains collapsed. Open, rename, move, and delete a search result. Open **All Notes** and check newest-first order, notebook names, relative dates, row actions, and Back navigation after opening a note.
 
 ## Todo screen and widget (M9)
 

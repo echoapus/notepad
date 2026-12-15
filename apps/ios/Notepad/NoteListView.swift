@@ -6,77 +6,104 @@ struct NoteListView: View {
     @EnvironmentObject private var model: AppModel
     @Binding var isShowingSettings: Bool
     @Binding var selection: String?
+    let openAllNotes: () -> Void
     let openTodo: () -> Void
     let openCalendar: () -> Void
     @State private var nameRequest: NameRequest?
     @State private var name = ""
     @State private var isNaming = false
-    @State private var deletion: Deletion?
+    @State private var deletingNotebook: (notebook: NotebookInfo, noteIDs: [String])?
     @State private var isConfirmingDeletion = false
-    @State private var movingNote: NoteSummary?
     @State private var collapsedNotebooks: Set<String> = []
     @State private var isUncategorizedExpanded = true
+    @State private var searchText = ""
+    @State private var noteAction: NoteActionRequest?
+    @State private var newNoteTitle = ""
 
     var body: some View {
         let groups = groupedNotes
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = NoteListData.matching(model.notes, query: query)
+        let notebookNames = Dictionary(uniqueKeysWithValues: model.notebooks.map { ($0.id, $0.title) })
         List(selection: $selection) {
-            Button(action: openTodo) {
-                Label("Todo", systemImage: "checklist")
-            }
-            Button(action: openCalendar) {
-                Label("Calendar", systemImage: "calendar")
-            }
-            ForEach(model.notebooks, id: \.id) { notebook in
-                let notebookNotes = groups.byNotebook[notebook.id] ?? []
-                DisclosureGroup(isExpanded: isExpandedBinding(for: notebook.id)) {
-                    ForEach(notebookNotes, id: \.id) { note in
-                        noteRow(note)
-                    }
-                } label: {
-                    Label(notebook.title, systemImage: "book.closed")
-                        .contextMenu {
-                            Button { createNote(in: notebook.id) } label: {
-                                Label("New Note", systemImage: "plus")
-                            }
-                            Button { prompt(.renameNotebook(notebook)) } label: {
-                                Label("Rename", systemImage: "pencil")
-                            }
-                            Button(role: .destructive) {
-                                confirm(.notebook(notebook, noteIDs: notebookNotes.map(\.id)))
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
+            if !query.isEmpty {
+                ForEach(matches, id: \.id) { note in
+                    noteRow(note, notebookName: notebookNames[note.notebook] ?? "Unfiled")
                 }
-                .swipeActions(allowsFullSwipe: false) {
-                    Button(role: .destructive) {
-                        confirm(.notebook(notebook, noteIDs: notebookNotes.map(\.id)))
+            } else {
+                Button(action: openAllNotes) {
+                    Label("All Notes", systemImage: "doc.on.doc")
+                }
+                .accessibilityLabel("All Notes")
+                Button(action: openTodo) {
+                    Label("Todo", systemImage: "checklist")
+                }
+                Button(action: openCalendar) {
+                    Label("Calendar", systemImage: "calendar")
+                }
+                ForEach(model.notebooks, id: \.id) { notebook in
+                    let notebookNotes = groups.byNotebook[notebook.id] ?? []
+                    DisclosureGroup(isExpanded: isExpandedBinding(for: notebook.id)) {
+                        ForEach(notebookNotes, id: \.id) { note in
+                            noteRow(note)
+                        }
                     } label: {
-                        Label("Delete", systemImage: "trash")
-                    }
-                    Button { prompt(.renameNotebook(notebook)) } label: {
-                        Label("Rename", systemImage: "pencil")
-                    }
-                    .tint(.blue)
-                }
-            }
-
-            if !groups.uncategorized.isEmpty {
-                DisclosureGroup(isExpanded: $isUncategorizedExpanded) {
-                    ForEach(groups.uncategorized, id: \.id) { note in
-                        noteRow(note)
-                    }
-                } label: {
-                    Label("Unfiled", systemImage: "tray")
-                        .contextMenu {
-                            Button { createNote(in: "") } label: {
-                                Label("New Note", systemImage: "plus")
+                        Label(notebook.title, systemImage: "book.closed")
+                            .contextMenu {
+                                Button { createNote(in: notebook.id) } label: {
+                                    Label("New Note", systemImage: "plus")
+                                }
+                                Button { prompt(.renameNotebook(notebook)) } label: {
+                                    Label("Rename", systemImage: "pencil")
+                                }
+                                Button(role: .destructive) {
+                                    confirmNotebookDeletion(notebook, noteIDs: notebookNotes.map(\.id))
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
                             }
+                    }
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            confirmNotebookDeletion(notebook, noteIDs: notebookNotes.map(\.id))
+                        } label: {
+                            Label("Delete", systemImage: "trash")
                         }
+                        Button { prompt(.renameNotebook(notebook)) } label: {
+                            Label("Rename", systemImage: "pencil")
+                        }
+                        .tint(.blue)
+                    }
+                }
+
+                if !groups.uncategorized.isEmpty {
+                    DisclosureGroup(isExpanded: $isUncategorizedExpanded) {
+                        ForEach(groups.uncategorized, id: \.id) { note in
+                            noteRow(note)
+                        }
+                    } label: {
+                        Label("Unfiled", systemImage: "tray")
+                            .contextMenu {
+                                Button { createNote(in: "") } label: {
+                                    Label("New Note", systemImage: "plus")
+                                }
+                            }
+                    }
                 }
             }
         }
+        .modifier(NoteActionPresentation(
+            request: $noteAction,
+            newTitle: $newNoteTitle,
+            onMoved: { expandNotebook($0) }
+        ))
         .navigationTitle("Notes")
+        .searchable(text: $searchText, prompt: "Search note titles")
+        .overlay {
+            if !query.isEmpty && matches.isEmpty {
+                ContentUnavailableView.search
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
@@ -111,8 +138,6 @@ struct NoteListView: View {
                 switch request {
                 case .newNotebook:
                     model.createNotebook(title: trimmed)
-                case .renameNote(let note):
-                    model.renameNote(note.id, title: trimmed)
                 case .renameNotebook(let notebook):
                     model.renameNotebook(notebook.id, title: trimmed)
                 }
@@ -120,46 +145,16 @@ struct NoteListView: View {
             // 在提示框裡再跳錯誤提示會被系統略過，所以空白名稱直接不能按
             .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .alert("Delete this item?", isPresented: $isConfirmingDeletion, presenting: deletion) { item in
+        .alert("Delete this item?", isPresented: $isConfirmingDeletion, presenting: deletingNotebook) { item in
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) {
-                switch item {
-                case .note(let note): model.deleteNote(note.id)
-                case .notebook(let notebook, let noteIDs):
-                    model.deleteNotebook(notebook.id, noteIDs: noteIDs)
-                }
+                model.deleteNotebook(item.notebook.id, noteIDs: item.noteIDs)
             }
         } message: { item in
-            switch item {
-            case .note(let note):
-                Text("Move “\(note.title)” to Trash?")
-            case .notebook(let notebook, let noteIDs):
-                if !noteIDs.isEmpty {
-                    Text("Delete “\(notebook.title)”? \(noteIDs.count) \(noteIDs.count == 1 ? "note" : "notes") will move to Trash.")
-                } else {
-                    Text("Delete “\(notebook.title)”?")
-                }
-            }
-        }
-        .sheet(isPresented: Binding(
-            get: { movingNote != nil },
-            set: { if !$0 { movingNote = nil } }
-        )) {
-            if let note = movingNote {
-                MoveNoteSheet(note: note, notebooks: model.notebooks) { targetNotebook in
-                    movingNote = nil
-                    if targetNotebook != note.notebook {
-                        if !targetNotebook.isEmpty {
-                            collapsedNotebooks.remove(targetNotebook)
-                        } else {
-                            isUncategorizedExpanded = true
-                        }
-                        model.moveNote(note.id, to: targetNotebook)
-                    }
-                } onCancel: {
-                    movingNote = nil
-                }
-                .presentationDetents([.medium, .large])
+            if !item.noteIDs.isEmpty {
+                Text("Delete “\(item.notebook.title)”? \(item.noteIDs.count) \(item.noteIDs.count == 1 ? "note" : "notes") will move to Trash.")
+            } else {
+                Text("Delete “\(item.notebook.title)”?")
             }
         }
     }
@@ -178,6 +173,21 @@ struct NoteListView: View {
         return (byNotebook, uncategorized)
     }
 
+    private func noteRow(_ note: NoteSummary, notebookName: String? = nil) -> some View {
+        NoteActionRow(
+            note: note,
+            notebookName: notebookName,
+            onRename: { requestAction(.rename, for: note) },
+            onMove: { requestAction(.move, for: note) },
+            onDelete: { requestAction(.delete, for: note) }
+        )
+    }
+
+    private func requestAction(_ kind: NoteActionKind, for note: NoteSummary) {
+        if kind == .rename { newNoteTitle = note.title }
+        noteAction = NoteActionRequest(kind: kind, note: note)
+    }
+
     private func isExpandedBinding(for notebookID: String) -> Binding<Bool> {
         Binding(
             get: { !collapsedNotebooks.contains(notebookID) },
@@ -191,40 +201,9 @@ struct NoteListView: View {
         )
     }
 
-    private func noteRow(_ note: NoteSummary) -> some View {
-        NavigationLink(value: note.id) {
-            Label(note.title, systemImage: note.isKanban ? "rectangle.split.3x1" : "note.text")
-        }
-        .contextMenu {
-            Button { movingNote = note } label: {
-                Label("Move to Notebook…", systemImage: "book.closed")
-            }
-            Button { prompt(.renameNote(note)) } label: {
-                Label("Rename", systemImage: "pencil")
-            }
-            Button(role: .destructive) { confirm(.note(note)) } label: {
-                Label("Delete", systemImage: "trash")
-            }
-        }
-        .swipeActions(allowsFullSwipe: false) {
-            Button(role: .destructive) { confirm(.note(note)) } label: {
-                Label("Delete", systemImage: "trash")
-            }
-            Button { prompt(.renameNote(note)) } label: {
-                Label("Rename", systemImage: "pencil")
-            }
-            .tint(.blue)
-            Button { movingNote = note } label: {
-                Label("Move", systemImage: "book.closed")
-            }
-            .tint(.indigo)
-        }
-    }
-
     private func prompt(_ request: NameRequest) {
         nameRequest = request
         switch request {
-        case .renameNote(let note): name = note.title
         case .renameNotebook(let notebook): name = notebook.title
         case .newNotebook: name = ""
         }
@@ -232,38 +211,37 @@ struct NoteListView: View {
     }
 
     private func createNote(in notebook: String) {
+        expandNotebook(notebook)
+        model.createNote(in: notebook)
+    }
+
+    private func expandNotebook(_ notebook: String) {
         if notebook.isEmpty {
             isUncategorizedExpanded = true
         } else {
             collapsedNotebooks.remove(notebook)
         }
-        model.createNote(in: notebook)
     }
 
-    private func confirm(_ item: Deletion) {
-        deletion = item
+    private func confirmNotebookDeletion(_ notebook: NotebookInfo, noteIDs: [String]) {
+        deletingNotebook = (notebook, noteIDs)
         isConfirmingDeletion = true
     }
 }
 
 private enum NameRequest {
-    case newNotebook, renameNote(NoteSummary), renameNotebook(NotebookInfo)
+    case newNotebook, renameNotebook(NotebookInfo)
 
     var title: String {
         switch self {
         case .newNotebook: "New Notebook"
-        case .renameNote: "Rename Note"
         case .renameNotebook: "Rename Notebook"
         }
     }
 }
 
-private enum Deletion {
-    case note(NoteSummary), notebook(NotebookInfo, noteIDs: [String])
-}
-
 @MainActor
-private struct MoveNoteSheet: View {
+struct MoveNoteSheet: View {
     let note: NoteSummary
     let notebooks: [NotebookInfo]
     let onSelect: (String) -> Void

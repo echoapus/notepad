@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var shortcut: Shortcut?
 
     private enum Shortcut {
+        case allNotes
         case todo(UUID)
         case calendar
     }
@@ -19,6 +20,7 @@ struct ContentView: View {
                     NoteListView(
                         isShowingSettings: $isShowingSettings,
                         selection: noteSelection,
+                        openAllNotes: { openShortcut(.allNotes) },
                         openTodo: { openShortcut(.todo(UUID())) },
                         openCalendar: { openShortcut(.calendar) }
                     )
@@ -89,6 +91,8 @@ struct ContentView: View {
     @ViewBuilder
     private var detailRoot: some View {
         switch shortcut {
+        case .allNotes:
+            AllNotesScreen()
         case .todo(let id):
             TodoListView().id(id)
         case .calendar:
