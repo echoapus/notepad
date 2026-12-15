@@ -626,8 +626,8 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 ### 10.2 介面
 
 - iPhone 和 iPad 共用兩欄 `NavigationSplitView`，iPhone 窄版面在列表與筆記間切換。App 記住上次開啟的筆記。
-- 左欄依筆記本分組（同 3.4），支援新增、改名與刪除筆記及筆記本，以及把筆記搬到其他筆記本。下拉觸發同步，列表底部顯示同步狀態。
-- 右欄以眼睛按鈕切換編輯與預覽，看板筆記另有可操作的看板畫面。`Export` 可將 HTML 或 PDF 送到分享面板。
+- 左欄依筆記本分組（同 3.4），支援新增、改名與刪除筆記及筆記本，以及把筆記搬到其他筆記本。新增筆記會立即以 `Untitled Note` 建立於所選筆記本並開啟，鍵盤聚焦內文末端；開啟既有筆記不自動聚焦。下拉觸發同步，列表底部顯示同步狀態。
+- 右欄以眼睛按鈕切換編輯與預覽，筆記的更多選單可直接重新命名，看板筆記另有可操作的看板畫面。`Export` 可將 HTML 或 PDF 送到分享面板。
 - 筆記列表的 `Calendar` 以週一為首日，按本機日期顯示建立或修改的筆記。
 - 採單篇筆記畫面。圖片可在預覽中顯示，垃圾桶管理、插入圖片與直接列印留待後續。
 
@@ -797,6 +797,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-14 | 完成 Windows 第二階段（WebDAV／本機資料夾同步）與第三階段（Kanban、Todo、Calendar）。CI `49216599730` 與 `49248074666` 均完成 Windows 檢查、測試與 NSIS 打包，待實機驗收。 |
 | 2026-12-14 | 新增 macOS／Windows 垃圾桶逐筆永久刪除、三平台 wiki 連結與 `Linked from`、HTML／PDF 匯出、iOS 看板與行事曆，以及不區分大小寫檔案系統的單檔純大小寫更名同步。macOS 的 Inline Code 改用 ⇧⌘I，HTML 匯出用 ⇧⌘E。`66cf5d4` 及後續三筆修正通過 CI `49248074666`（三個 job、229 個測試），待實機驗收。 |
 | 2026-12-15 | App 顯示名稱改為 `HamsterNut`（macOS／iOS 的 `PRODUCT_NAME` 與顯示名稱、Widget、Windows `productName` 與視窗標題）。更名後的產物為 `HamsterNut-macOS.zip`、`HamsterNut.app` 與 `HamsterNut_0.1.0_x64-setup.exe`。沿用 Swift 模組 `Notepad`、Xcode target／scheme `Notepad`／`NotepadWidget`／`NotepadTests`、Bundle ID `com.local.notepad*`、App Group、鑰匙圈 service `notepad`、URL scheme `notepad`、Windows Vault `%USERPROFILE%\Documents\Notepad`、`notepad-*` crates 與 `echoapus/notepad`。新圖示是暖杏色底板上的倉鼠，抱著印有白色 Markdown `#` 的橡實，由 `resources/icon/make_icon.py` 產生（見 11.2）。 |
+| 2026-12-15 | iOS 新增筆記改為立即建立 `Untitled Note`、開啟並聚焦內文末端；筆記畫面更多選單可重新命名。此變更尚未建置或執行測試。 |
 
 ---
 

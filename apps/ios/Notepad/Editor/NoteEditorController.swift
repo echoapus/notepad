@@ -50,6 +50,7 @@ final class NoteEditorController: ObservableObject {
 
     private weak var textView: UITextView?
     private var selection: NSRange = NSRange(location: 0, length: 0)
+    private var pendingInitialFocus = false
 
     // MARK: - Async Tasks & Versioning
 
@@ -125,6 +126,7 @@ final class NoteEditorController: ObservableObject {
         if isLoaded {
             applyLoadedTextToTextView(resetUndo: false)
             restoreSelectionToTextView()
+            applyPendingInitialFocus()
             if lastHighlight?.text != text || lastHighlight?.themeID != themeID {
                 scheduleHighlight(delayNanoseconds: 0)
             }
@@ -135,13 +137,43 @@ final class NoteEditorController: ObservableObject {
 
     func detach(textView: UITextView) {
         guard self.textView === textView else { return }
+        pendingInitialFocus = false
         selection = clampedRange(textView.selectedRange, in: textView.text ?? "")
         self.textView = nil
         flushSave()
     }
 
     func dismissKeyboard() {
+        pendingInitialFocus = false
         textView?.resignFirstResponder()
+    }
+
+    func focusAtEndOfBodyWhenReady() {
+        pendingInitialFocus = true
+        applyPendingInitialFocus()
+    }
+
+    private func applyPendingInitialFocus(attempt: Int = 0) {
+        guard pendingInitialFocus, isLoaded else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pendingInitialFocus, self.isLoaded,
+                  let textView = self.textView else { return }
+            // 新筆記的內文在 front matter 後面；以 UTF-16 長度定位到內文末端。
+            self.selection = NSRange(location: (self.text as NSString).length, length: 0)
+            self.restoreSelectionToTextView()
+            if textView.window == nil || !textView.becomeFirstResponder() {
+                if attempt < 10 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                        self?.applyPendingInitialFocus(attempt: attempt + 1)
+                    }
+                } else {
+                    self.pendingInitialFocus = false
+                }
+                return
+            }
+            self.pendingInitialFocus = false
+            textView.scrollRangeToVisible(self.selection)
+        }
     }
 
     // MARK: - Theme & Font
@@ -438,6 +470,7 @@ final class NoteEditorController: ObservableObject {
 
     func handleTextDidChange() {
         guard !isApplyingProgrammaticText, isLoaded, !isEditingLocked, let textView else { return }
+        pendingInitialFocus = false
         // 輸入法組字中的文字尚未確定，不記錄也不存檔；確定後會再觸發一次
         guard textView.markedTextRange == nil else { return }
         let updatedText = textView.text ?? ""

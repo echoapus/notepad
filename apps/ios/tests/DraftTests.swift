@@ -4,6 +4,41 @@ import UIKit
 
 final class DraftTests: XCTestCase {
     @MainActor
+    func testNewNoteFocusPlacesCaretAtUTF16BodyEnd() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try NotepadCore.open(vaultPath: directory.path)
+        let note = try core.createNote(title: "Untitled Note", notebook: "")
+        let initialText = try core.readNote(id: note.id).text
+        _ = try core.saveNote(id: note.id, text: initialText + "🦫")
+
+        let editor = NoteEditorController(noteID: note.id)
+        let textView = UITextView()
+        editor.attach(textView: textView)
+        editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(editor.isLoaded)
+        XCTAssertEqual(textView.selectedRange.location, 0)
+
+        editor.focusAtEndOfBodyWhenReady()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(textView.selectedRange, NSRange(location: (editor.text as NSString).length, length: 0))
+
+        textView.text = editor.text + "typed"
+        textView.selectedRange = NSRange(location: 1, length: 0)
+        editor.handleTextDidChange()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(textView.selectedRange.location, 1)
+
+        editor.detach(textView: textView)
+        let replacement = UITextView()
+        editor.attach(textView: replacement)
+        XCTAssertEqual(replacement.selectedRange.location, 1)
+    }
+
+    @MainActor
     func testDraftSurvivesOriginalNotebookDeletion() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -35,7 +35,7 @@ struct NoteListView: View {
                 } label: {
                     Label(notebook.title, systemImage: "book.closed")
                         .contextMenu {
-                            Button { prompt(.newNote(notebook.id)) } label: {
+                            Button { createNote(in: notebook.id) } label: {
                                 Label("New Note", systemImage: "plus")
                             }
                             Button { prompt(.renameNotebook(notebook)) } label: {
@@ -69,7 +69,7 @@ struct NoteListView: View {
                 } label: {
                     Label("Unfiled", systemImage: "tray")
                         .contextMenu {
-                            Button { prompt(.newNote("")) } label: {
+                            Button { createNote(in: "") } label: {
                                 Label("New Note", systemImage: "plus")
                             }
                         }
@@ -80,7 +80,7 @@ struct NoteListView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
-                    Button { prompt(.newNote("")) } label: {
+                    Button { createNote(in: "") } label: {
                         Label("New Note", systemImage: "note.text")
                     }
                     Button { prompt(.newNotebook) } label: {
@@ -109,13 +109,6 @@ struct NoteListView: View {
             Button("Save") {
                 let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
                 switch request {
-                case .newNote(let notebook):
-                    if !notebook.isEmpty {
-                        collapsedNotebooks.remove(notebook)
-                    } else {
-                        isUncategorizedExpanded = true
-                    }
-                    model.createNote(in: notebook, title: trimmed)
                 case .newNotebook:
                     model.createNotebook(title: trimmed)
                 case .renameNote(let note):
@@ -233,9 +226,18 @@ struct NoteListView: View {
         switch request {
         case .renameNote(let note): name = note.title
         case .renameNotebook(let notebook): name = notebook.title
-        case .newNote, .newNotebook: name = ""
+        case .newNotebook: name = ""
         }
         isNaming = true
+    }
+
+    private func createNote(in notebook: String) {
+        if notebook.isEmpty {
+            isUncategorizedExpanded = true
+        } else {
+            collapsedNotebooks.remove(notebook)
+        }
+        model.createNote(in: notebook)
     }
 
     private func confirm(_ item: Deletion) {
@@ -245,11 +247,10 @@ struct NoteListView: View {
 }
 
 private enum NameRequest {
-    case newNote(String), newNotebook, renameNote(NoteSummary), renameNotebook(NotebookInfo)
+    case newNotebook, renameNote(NoteSummary), renameNotebook(NotebookInfo)
 
     var title: String {
         switch self {
-        case .newNote: "New Note"
         case .newNotebook: "New Notebook"
         case .renameNote: "Rename Note"
         case .renameNotebook: "Rename Notebook"

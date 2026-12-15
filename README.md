@@ -4,7 +4,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 
 > [!WARNING]
 > **早期版本／Early version（0.1.0）**
-> 2026-12-14 的 CI `49248074666` 三個 job 全數通過，共 229 個測試。iOS App、Widget 與模擬器測試目標已編譯，iOS 測試尚未執行。新功能待實機驗收，Windows App 尚未在實機執行。2026-12-15 的更名與圖示更新尚未經 CI 建置。試用前請先備份資料，並使用 Vault 副本。
+> 2026-12-14 的 CI `49248074666` 三個 job 全數通過，共 229 個測試。iOS App、Widget 與模擬器測試目標已編譯，iOS 測試尚未執行。新功能待實機驗收，Windows App 尚未在實機執行。2026-12-15 的更名、圖示與 iOS 即時新增筆記更新尚未建置或執行測試。試用前請先備份資料，並使用 Vault 副本。
 
 ## 功能特色
 
@@ -24,6 +24,8 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 
 > [!NOTE]
 > iOS／iPadOS 採單篇筆記介面，支援編輯、預覽（含本機圖片顯示）、筆記本管理、前景同步、看板操作、行事曆、Todo 畫面及互動 Widget。垃圾桶管理、插入圖片與直接列印留待後續版本。
+
+iOS／iPadOS 的 **New Note** 會在所選筆記本立即建立 `Untitled Note` 並開啟鍵盤，游標位於內文末端；筆記畫面的 **More Actions → Rename…** 可直接改名。
 
 ## 支援平台與需求
 

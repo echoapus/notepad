@@ -2,6 +2,8 @@
 
 HamsterNut runs on iOS and iPadOS 17 or later. Notes live in the app’s `Documents/Notes` folder, accessible in Files under **On My iPhone** or **On My iPad**. WebDAV sync runs while the app is in the foreground. The interface and built-in labels are in English, including **Unfiled** and **Todo**.
 
+**New Note** immediately creates `Untitled Note` in the chosen notebook, opens it, and places the caret at the end of the body with the keyboard open. Existing notes retain their current opening behavior. Use **More Actions → Rename…** while viewing a note to change its title. This change has not yet been built or tested.
+
 ## Build on an Apple Silicon Mac
 
 Install Xcode 15.3 or later, the matching iOS SDK and simulator runtime, Rust via rustup, and XcodeGen (`brew install xcodegen`). The project uses Swift 5 language mode (`SWIFT_VERSION: "5.0"`). Run these commands from the repository root.
@@ -32,7 +34,7 @@ HamsterNut groups notes into notebooks. New notes are created at the root of `Do
 
 ### Manual verification
 
-1. Use **Add** (+) to create notebooks and notes. Check that notebooks are sorted by name and expand and collapse individually. Notes without a notebook appear in **Unfiled** at the end.
+1. Use **Add** (+), a notebook’s **New Note** action, and **Unfiled → New Note**. Check that each immediately opens `Untitled Note` in the correct group with the keyboard open and caret after the front matter. Reopen an existing note and check that it does not focus automatically. Rename the new note through **More Actions → Rename…**. Check that notebooks are sorted by name and expand and collapse individually. Notes without a notebook appear in **Unfiled** at the end.
 2. Touch and hold a notebook to rename it. Check that a blank name disables **Save**. Enter the name of another notebook with different capitalization and check that saving shows an error.
 3. Touch and hold a note and choose **Move to Notebook…**, or swipe and choose **Move**. Check that the note appears in the destination. On iPad, move an open note and immediately type in it. Check that saving succeeds without a conflict.
 4. Delete a notebook containing notes. Check that the confirmation shows the note count and that confirming moves all its notes to Trash.

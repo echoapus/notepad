@@ -15,6 +15,8 @@ struct NoteScreen: View {
     @State private var backlinks: [NoteSummary] = []
     @State private var exportFormat: NoteExportFormat?
     @State private var exportedNote: ExportedNote?
+    @State private var isRenaming = false
+    @State private var newName = ""
 
     private enum Mode: Equatable {
         case text, preview, board
@@ -143,6 +145,10 @@ struct NoteScreen: View {
                     noteTitle: noteTitle,
                     isLoaded: controller.isLoaded,
                     backlinks: mode == .preview ? backlinks : [],
+                    rename: {
+                        newName = noteTitle
+                        isRenaming = true
+                    },
                     openNote: { model.openNoteLink("notepad-note:\($0)", from: controller) }
                 )
             }
@@ -152,6 +158,14 @@ struct NoteScreen: View {
         }
         .task(id: exportFormat) {
             if let exportFormat { await export(exportFormat) }
+        }
+        .alert("Rename Note", isPresented: $isRenaming) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                model.renameNote(noteID, title: newName.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .alert("This note changed on disk", isPresented: $controller.hasSaveConflict) {
             Button("Load New Version", role: .destructive) {
@@ -171,6 +185,10 @@ struct NoteScreen: View {
             guard isLoaded, !hasAppliedInitialMode else { return }
             hasAppliedInitialMode = true
             if isKanbanNote { mode = .board }
+            if model.takeNewNoteFocus(for: noteID) {
+                mode = .text
+                controller.focusAtEndOfBodyWhenReady()
+            }
         }
         .onChange(of: resolvedThemeID) { _, newThemeID in
             controller.updateTheme(themeID: newThemeID)
@@ -265,6 +283,7 @@ private struct NoteMoreMenu: View {
     let noteTitle: String
     let isLoaded: Bool
     let backlinks: [NoteSummary]
+    let rename: () -> Void
     let openNote: (String) -> Void
 
     private static let numberFormatter: NumberFormatter = {
@@ -298,6 +317,13 @@ private struct NoteMoreMenu: View {
             ShareLink(item: shareText, subject: Text(noteTitle)) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
+            .disabled(!isLoaded)
+
+            Button(action: rename) {
+                Label("Rename…", systemImage: "pencil")
+            }
+            .accessibilityLabel("Rename Note")
+            .keyboardShortcut("r", modifiers: [.command])
             .disabled(!isLoaded)
         } label: {
             Image(systemName: "ellipsis.circle")

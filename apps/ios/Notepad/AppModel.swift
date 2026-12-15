@@ -17,7 +17,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var notebooks: [NotebookInfo] = []
     @Published private(set) var notes: [NoteSummary] = []
     @Published var selectedNoteID: String? = UserDefaults.standard.string(forKey: "selectedNoteID") {
-        didSet { UserDefaults.standard.set(selectedNoteID, forKey: "selectedNoteID") }
+        didSet {
+            UserDefaults.standard.set(selectedNoteID, forKey: "selectedNoteID")
+            if selectedNoteID != pendingNewNoteFocusID { pendingNewNoteFocusID = nil }
+        }
     }
     @Published var notePath: [NoteRoute] = []
     @Published var themeFamily: String = UserDefaults.standard.string(forKey: "themeFamily") ?? "default" {
@@ -43,6 +46,7 @@ final class AppModel: ObservableObject {
     private var todoWrite: Task<Void, Never>?
     private var activationTask: Task<Void, Never>?
     private var scenePhase: ScenePhase = .inactive
+    private var pendingNewNoteFocusID: String?
 
     init() {
         syncChanges = sync.objectWillChange.sink { [weak self] _ in
@@ -211,12 +215,27 @@ final class AppModel: ObservableObject {
         sync.noteEdited()
     }
 
-    func createNote(in notebook: String, title: String) {
-        changeVault(incrementRevision: true) { core in
-            try core.createNote(title: title, notebook: notebook).id
-        } onSuccess: { id in
-            self.selectedNoteID = id
+    func createNote(in notebook: String) {
+        guard let core else { return }
+        Task {
+            do {
+                let id = try await Task.detached(priority: .userInitiated) {
+                    try core.createNote(title: "Untitled Note", notebook: notebook).id
+                }.value
+                await refreshList(incrementRevision: true)?.value
+                sync.noteEdited()
+                pendingNewNoteFocusID = id
+                selectedNoteID = id
+            } catch {
+                report(error)
+            }
         }
+    }
+
+    func takeNewNoteFocus(for id: String) -> Bool {
+        guard pendingNewNoteFocusID == id, selectedNoteID == id else { return false }
+        pendingNewNoteFocusID = nil
+        return true
     }
 
     func createNotebook(title: String) {
