@@ -13,14 +13,21 @@ use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 use wasm_bindgen_futures::{future_to_promise, spawn_local, JsFuture};
 
 use crate::bridge::{
-    decode, delay, export_html_to_downloads, invoke, listen_close, listen_new_board,
-    listen_shortcuts, listen_sync, listen_vault, load, store,
+    decode, delay, export_html_to_downloads, focus_editor, focus_search, invoke, listen_close,
+    listen_new_board, listen_shortcuts, listen_sync, listen_vault, load, store,
 };
+use crate::prompt::Prompt;
 use crate::sync::Sync;
 
 const SESSION_KEY: &str = "notepad.tabs";
 const THEME_KEY: &str = "notepad.theme";
 const SORT_KEY: &str = "notepad.sort";
+const FONT_SIZE_KEY: &str = "notepad.font-size";
+const SIDEBAR_KEY: &str = "notepad.sidebar-collapsed";
+
+pub(crate) const MIN_FONT_SIZE: u32 = 10;
+pub(crate) const MAX_FONT_SIZE: u32 = 32;
+const DEFAULT_FONT_SIZE: u32 = 15;
 
 pub(crate) const TODO_TAB: &str = "shortcut:todo";
 pub(crate) const CALENDAR_TAB: &str = "shortcut:calendar";
@@ -186,6 +193,10 @@ pub(crate) struct App {
     pub trash: RwSignal<Vec<TrashEntry>>,
     pub show_trash: RwSignal<bool>,
     pub quick_open: RwSignal<bool>,
+    pub prompt: RwSignal<Option<Prompt>>,
+    pub font_size: RwSignal<u32>,
+    pub sidebar_collapsed: RwSignal<bool>,
+    closed_tabs: RwSignal<Vec<String>>,
     pub new_board_notebook: RwSignal<Option<String>>,
     pub todo_undo: RwSignal<Vec<TodoUndo>>,
     pub calendar_date: RwSignal<f64>,
@@ -228,6 +239,14 @@ impl App {
             trash: RwSignal::new(Vec::new()),
             show_trash: RwSignal::new(false),
             quick_open: RwSignal::new(false),
+            prompt: RwSignal::new(None),
+            font_size: RwSignal::new(
+                load(FONT_SIZE_KEY)
+                    .unwrap_or(DEFAULT_FONT_SIZE)
+                    .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
+            ),
+            sidebar_collapsed: RwSignal::new(load(SIDEBAR_KEY).unwrap_or(false)),
+            closed_tabs: RwSignal::new(Vec::new()),
             new_board_notebook: RwSignal::new(None),
             todo_undo: RwSignal::new(Vec::new()),
             calendar_date: RwSignal::new(Date::now()),
@@ -325,18 +344,22 @@ impl App {
             self.quick_open.set(true);
             true
         });
+        let run_command =
+            Closure::<dyn FnMut(String)>::new(move |name: String| self.run_command(&name));
         listen_shortcuts(
             toggle_preview.as_ref().unchecked_ref(),
             sync_now.as_ref().unchecked_ref(),
             undo_todo.as_ref().unchecked_ref(),
             open_note.as_ref().unchecked_ref(),
             quick_open.as_ref().unchecked_ref(),
+            run_command.as_ref().unchecked_ref(),
         );
         toggle_preview.forget();
         sync_now.forget();
         undo_todo.forget();
         open_note.forget();
         quick_open.forget();
+        run_command.forget();
 
         if let Ok(Some(media)) = window().match_media("(prefers-color-scheme: dark)") {
             self.system_dark.set(media.matches());
@@ -474,6 +497,92 @@ impl App {
             self.report(error);
         }
         self.refresh();
+    }
+
+    pub fn set_font_size(self, size: u32) {
+        let size = size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        self.font_size.set(size);
+        if let Err(error) = store(FONT_SIZE_KEY, &size) {
+            self.report(error);
+        }
+    }
+
+    pub fn toggle_sidebar(self) {
+        let collapsed = !self.sidebar_collapsed.get_untracked();
+        self.sidebar_collapsed.set(collapsed);
+        if let Err(error) = store(SIDEBAR_KEY, &collapsed) {
+            self.report(error);
+        }
+    }
+
+    fn run_command(self, name: &str) {
+        let size = self.font_size.get_untracked();
+        match name {
+            "font-larger" => self.set_font_size(size + 1),
+            "font-smaller" => self.set_font_size(size - 1),
+            "font-reset" => self.set_font_size(DEFAULT_FONT_SIZE),
+            "toggle-sidebar" => self.toggle_sidebar(),
+            _ if !self.ready.get_untracked() => {}
+            "focus-search" => {
+                if self.sidebar_collapsed.get_untracked() {
+                    self.toggle_sidebar();
+                }
+                focus_search();
+            }
+            "new-note" => crate::sidebar::new_note(self, self.selected_notebook()),
+            "new-board" => crate::kanban::new_board(self, self.selected_notebook()),
+            "next-tab" => self.cycle_tab(true),
+            "previous-tab" => self.cycle_tab(false),
+            "close-tab" if !self.show_trash.get_untracked() => {
+                if let Some(id) = self.active.get_untracked() {
+                    self.close(id);
+                }
+            }
+            "reopen-tab" => self.reopen_tab(),
+            _ => {}
+        }
+    }
+
+    fn cycle_tab(self, forward: bool) {
+        let next = self.tabs.with_untracked(|tabs| {
+            let active = self.active.get_untracked();
+            let index = tabs
+                .iter()
+                .position(|tab| Some(&tab.summary.id) == active.as_ref())?;
+            let step = if forward { 1 } else { tabs.len() - 1 };
+            Some(tabs[(index + step) % tabs.len()].summary.id.clone())
+        });
+        if let Some(id) = next {
+            self.select(id);
+            focus_editor();
+        }
+    }
+
+    fn reopen_tab(self) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        while let Some(id) = self.closed_tabs.try_update(Vec::pop).flatten() {
+            if self.tab(&id).is_some() {
+                continue;
+            }
+            if let Some(shortcut) = [TODO_TAB, CALENDAR_TAB].into_iter().find(|tab| *tab == id) {
+                self.open_shortcut(shortcut);
+                return;
+            }
+            // 關閉後被刪除的筆記略過，改開更早關閉的分頁
+            let exists = self
+                .listing
+                .with_untracked(|listing| listing.notes.iter().any(|note| note.id == id));
+            if exists {
+                self.run(move || async move {
+                    self.open_note(id).await?;
+                    focus_editor();
+                    Ok(())
+                });
+                return;
+            }
+        }
     }
 
     pub fn report(self, error: Error) {
@@ -813,7 +922,17 @@ impl App {
         self.commit_composition();
         self.run(move || async move {
             if self.flush(vec![id.clone()]).await {
+                let active = self
+                    .active
+                    .with_untracked(|active| active.as_ref() == Some(&id));
                 self.remove_tab(&id);
+                self.closed_tabs.update(|tabs| {
+                    tabs.retain(|tab| *tab != id);
+                    tabs.push(id);
+                });
+                if active {
+                    focus_editor();
+                }
             }
             Ok(())
         });

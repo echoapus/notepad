@@ -3,8 +3,10 @@ mod calendar;
 mod editor;
 mod editor_keys;
 mod kanban;
+mod prompt;
 mod quick_open;
 mod quick_open_view;
+mod settings;
 mod sidebar;
 mod state;
 mod sync;
@@ -17,7 +19,9 @@ use wasm_bindgen::JsCast;
 use crate::calendar::Calendar;
 use crate::editor::Editor;
 use crate::kanban::{new_board, Board, NewBoardDialog};
+use crate::prompt::PromptDialog;
 use crate::quick_open_view::QuickOpen;
+use crate::settings::SettingsButton;
 use crate::sidebar::{Sidebar, Trash};
 use crate::state::{App, Appearance, Mode, CALENDAR_TAB, TODO_TAB};
 use crate::sync_view::{SyncBar, SyncSettingsButton};
@@ -45,41 +49,17 @@ fn Notepad() -> impl IntoView {
     };
 
     view! {
-        <div class="app" class:dark=dark>
+        <div class="app" class:dark=dark class:sidebar-collapsed=move || app.sidebar_collapsed.get()
+            style=move || format!("--editor-font-size:{}px", app.font_size.get())>
             <Sidebar app=app/>
             <main class="workspace">
                 <header class="work-header">
+                    <button type="button" aria-label="Sidebar" title="Toggle Sidebar (Ctrl+\\)" aria-keyshortcuts="Control+\\"
+                        aria-controls="sidebar" aria-expanded=move || (!app.sidebar_collapsed.get()).to_string()
+                        on:click=move |_| app.toggle_sidebar()>"☰"</button>
                     <Tabs app=app/>
                     <div class="preferences">
-                        <select aria-label="Theme family"
-                            prop:value=move || app.prefs.with(|prefs| prefs.family.clone())
-                            on:change=move |event| app.set_theme(|prefs| prefs.family = event_target_value(&event))>
-                            {move || app.themes.with(|themes| themes.iter().filter(|theme| !theme.dark)
-                                .map(|theme| {
-                                    let family = theme.family.clone();
-                                    let selected = family.clone();
-                                    let label = theme.display_name.strip_suffix(" Light")
-                                        .unwrap_or(&theme.display_name).to_owned();
-                                    view! {
-                                        <option value=family selected=move || app.prefs.with(|prefs| prefs.family == selected)>
-                                            {label}
-                                        </option>
-                                    }
-                                }).collect_view())}
-                        </select>
-                        <select aria-label="Appearance"
-                            prop:value=move || app.prefs.with(|prefs| prefs.appearance.as_str())
-                            on:change=move |event| app.set_theme(|prefs| {
-                                prefs.appearance = match event_target_value(&event).as_str() {
-                                    "light" => Appearance::Light,
-                                    "dark" => Appearance::Dark,
-                                    _ => Appearance::System,
-                                };
-                            })>
-                            <option value="system">"System"</option>
-                            <option value="light">"Light"</option>
-                            <option value="dark">"Dark"</option>
-                        </select>
+                        <SettingsButton app=app/>
                         <SyncSettingsButton app=app/>
                         <button type="button" aria-keyshortcuts="Control+Shift+S"
                             disabled=move || !app.ready.get() || app.busy.get() || !app.sync.enabled()
@@ -110,6 +90,7 @@ fn Notepad() -> impl IntoView {
                 <SyncBar app=app/>
                 <NewBoardDialog app=app/>
                 <QuickOpen app=app/>
+                <PromptDialog app=app/>
             </main>
         </div>
     }

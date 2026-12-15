@@ -5,7 +5,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::HtmlTextAreaElement;
+use web_sys::{HtmlDialogElement, HtmlTextAreaElement};
 
 #[wasm_bindgen(inline_js = "
 export async function invoke(command, args) {
@@ -15,7 +15,9 @@ export async function listenVault(callback) {
     await window.__TAURI__.event.listen('vault-changed', callback);
 }
 export async function listenNewBoard(callback) {
-    await window.__TAURI__.event.listen('new-kanban-board', () => callback());
+    await window.__TAURI__.event.listen('new-kanban-board', () => {
+        if (!document.querySelector('dialog[open]')) callback();
+    });
 }
 export async function listenSync(callback) {
     await window.__TAURI__.event.listen('sync-event', event => callback(event.payload));
@@ -63,21 +65,56 @@ export function revealQuickOpenSelection() {
         'dialog.quick-open .quick-open-results button.selected'
     )?.scrollIntoView({ block: 'nearest' }));
 }
-export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote, quickOpen) {
-    const showQuickOpen = () => {
+export function showPrompt(dialog) {
+    dialog.showModal();
+    // 等輸入欄與文字更新後再決定焦點；確認對話框預設停在 Cancel
+    requestAnimationFrame(() => {
+        const input = dialog.querySelector('input:not([hidden])');
+        (input ?? dialog.querySelector('.prompt-cancel')).focus();
+        input?.select();
+    });
+}
+export function focusEditor() {
+    requestAnimationFrame(() => {
         if (document.querySelector('dialog[open]')) return;
+        document.querySelector('.tab.selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        document.querySelector('.editor textarea')?.focus();
+    });
+}
+export function focusSearch() {
+    requestAnimationFrame(() => document.getElementById('sidebar-search')?.focus());
+}
+// 與 src-tauri/src/preview-shortcut.js 的對照表一致
+function shortcutCommand(event) {
+    const key = event.key.toLowerCase();
+    if (key === 'tab') return event.shiftKey ? 'previous-tab' : 'next-tab';
+    if (key === '=' || key === '+') return 'font-larger';
+    if (key === '-') return 'font-smaller';
+    if (key === '0') return 'font-reset';
+    return (event.shiftKey
+        ? { f: 'focus-search', n: 'new-board', t: 'reopen-tab' }
+        : { n: 'new-note', w: 'close-tab', '\\\\': 'toggle-sidebar' })[key];
+}
+export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote, quickOpen, runCommand) {
+    const dialogOpen = () => document.querySelector('dialog[open]') !== null;
+    const showQuickOpen = () => {
         const previousFocus = document.activeElement;
         if (quickOpen()) quickOpenFocus = previousFocus;
     };
     window.addEventListener('keydown', event => {
-        if (event.isComposing || !event.ctrlKey || event.altKey || event.metaKey) return;
+        if (event.isComposing || event.keyCode === 229 ||
+            !event.ctrlKey || event.altKey || event.metaKey) return;
         const key = event.key.toLowerCase();
-        if (key === 'o' && !event.shiftKey) {
+        const command = shortcutCommand(event);
+        if (dialogOpen()) {
+            // 對話框開著時不動底下的畫面，也不觸發 WebView 的列印與縮放
+            if (command && key !== 'tab' || 'op'.includes(key) || key === 's' && event.shiftKey) event.preventDefault();
+        } else if (command) {
+            event.preventDefault();
+            if (!event.repeat || key === 'tab' || command.startsWith('font-')) runCommand(command);
+        } else if (key === 'o' && !event.shiftKey) {
             event.preventDefault();
             if (!event.repeat) showQuickOpen();
-        } else if (key === 'f' && event.shiftKey) {
-            event.preventDefault();
-            document.getElementById('sidebar-search')?.focus();
         } else if (key === 'p' && !event.shiftKey && (event.repeat || togglePreview())) {
             event.preventDefault();
         } else if (key === 's' && event.shiftKey) {
@@ -90,12 +127,14 @@ export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote, quic
     });
     window.addEventListener('message', event => {
         const preview = document.querySelector('iframe.preview');
-        if (preview && event.origin === 'http://notepad.localhost' &&
+        if (preview && !dialogOpen() && event.origin === 'http://notepad.localhost' &&
             event.source === preview.contentWindow) {
             if (event.data === 'notepad:toggle-preview') togglePreview();
             if (event.data === 'notepad:sync-now') syncNow();
             if (event.data === 'notepad:quick-open') showQuickOpen();
-            if (event.data === 'notepad:focus-search') document.getElementById('sidebar-search')?.focus();
+            if (typeof event.data === 'string' && event.data.startsWith('notepad:command:')) {
+                runCommand(event.data.slice('notepad:command:'.length));
+            }
             const id = event.data?.openNote;
             if (typeof id === 'string' && id.length === 26 && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)) {
                 openNote(id);
@@ -154,7 +193,14 @@ extern "C" {
         undo_todo: &js_sys::Function,
         open_note: &js_sys::Function,
         quick_open: &js_sys::Function,
+        run_command: &js_sys::Function,
     );
+    #[wasm_bindgen(js_name = showPrompt)]
+    pub(crate) fn show_prompt(dialog: &HtmlDialogElement);
+    #[wasm_bindgen(js_name = focusEditor)]
+    pub(crate) fn focus_editor();
+    #[wasm_bindgen(js_name = focusSearch)]
+    pub(crate) fn focus_search();
     #[wasm_bindgen(js_name = restoreQuickOpenFocus)]
     pub(crate) fn restore_quick_open_focus(restore: bool);
     #[wasm_bindgen(js_name = revealQuickOpenSelection)]

@@ -106,7 +106,7 @@ fn files(count: u32) -> &'static str {
     }
 }
 
-fn modal(show: RwSignal<bool>) -> NodeRef<Dialog> {
+pub(crate) fn modal(show: RwSignal<bool>) -> NodeRef<Dialog> {
     let dialog = NodeRef::<Dialog>::new();
     Effect::new(move |_| {
         let open = show.get();
@@ -210,23 +210,25 @@ pub(crate) fn SyncSettingsButton(app: App) -> impl IntoView {
         });
     };
     let sign_out = move || {
-        if !window().confirm_with_message(
-            "Sign out of WebDAV? This turns off WebDAV sync and removes the saved password from Windows Credential Manager. Your local notes stay on this device.",
-        ).unwrap_or(false) {
-            return;
-        }
-        app.run_sync(move || async move {
-            message.set(None);
-            match sync.sign_out().await {
-                Ok(()) => {
-                    clear_password();
-                    load_draft();
-                    message.set(Some("Signed out of WebDAV.".into()));
-                }
-                Err(error) => message.set(Some(error.message)),
-            }
-            Ok(())
-        });
+        app.confirm(
+            "Sign out of WebDAV?",
+            "This turns off WebDAV sync and removes the saved password from Windows Credential Manager. Your local notes stay on this device.",
+            "Sign Out",
+            move || {
+                app.run_sync(move || async move {
+                    message.set(None);
+                    match sync.sign_out().await {
+                        Ok(()) => {
+                            clear_password();
+                            load_draft();
+                            message.set(Some("Signed out of WebDAV.".into()));
+                        }
+                        Err(error) => message.set(Some(error.message)),
+                    }
+                    Ok(())
+                });
+            },
+        );
     };
 
     view! {

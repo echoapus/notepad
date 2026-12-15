@@ -4,30 +4,20 @@ use serde_json::json;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::bridge::{delay, invoke, purge_trashed_note};
+use crate::bridge::{delay, focus_editor, invoke, purge_trashed_note};
 use crate::kanban::new_board;
 use crate::state::{App, CALENDAR_TAB, TODO_TAB};
 
-pub(crate) fn ask(message: &str, default: &str) -> Option<String> {
-    let input = window()
-        .prompt_with_message_and_default(message, default)
-        .ok()??;
-    let value = input.trim();
-    (!value.is_empty()).then(|| value.to_owned())
-}
-
-pub(crate) fn confirm(message: &str) -> bool {
-    window().confirm_with_message(message).unwrap_or(false)
-}
-
-fn new_note(app: App, notebook: String) {
+pub(crate) fn new_note(app: App, notebook: String) {
     app.run(move || async move {
         let note: NoteSummary = invoke(
             "create_note",
             json!({ "title": "Untitled Note", "notebook": notebook }),
         )
         .await?;
-        app.open_note(note.id).await
+        app.open_note(note.id).await?;
+        focus_editor();
+        Ok(())
     });
 }
 
@@ -110,7 +100,7 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
     });
 
     view! {
-        <aside class="sidebar" aria-label="Notebooks"
+        <aside id="sidebar" class="sidebar" aria-label="Notebooks"
             on:keydown=move |event: web_sys::KeyboardEvent| {
                 if event.key() == "Escape" {
                     context.set(None);
@@ -138,13 +128,15 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                     }).collect_view()}
             </nav>
             <header class="sidebar-header">
-                <button type="button" disabled=move || app.busy.get() || !app.ready.get()
+                <button type="button" title="Ctrl+N" aria-keyshortcuts="Control+N"
+                    disabled=move || app.busy.get() || !app.ready.get()
                     on:click=move |_| new_note(app, app.selected_notebook())>"New Note"</button>
                 <button type="button" disabled=move || app.busy.get() || !app.ready.get()
-                    on:click=move |_| if let Some(title) = ask("New notebook name", "") {
+                    on:click=move |_| app.ask("New notebook name", "", "Create Notebook", move |title| {
                         app.mutate::<NotebookInfo>("create_notebook", json!({ "title": title }), vec![]);
-                    }>"New Notebook"</button>
-                <button class="sidebar-new-board" type="button" disabled=move || app.busy.get() || !app.ready.get()
+                    })>"New Notebook"</button>
+                <button class="sidebar-new-board" type="button" title="Ctrl+Shift+N" aria-keyshortcuts="Control+Shift+N"
+                    disabled=move || app.busy.get() || !app.ready.get()
                     on:click=move |_| new_board(app, app.selected_notebook())>"New Kanban Board"</button>
                 <input id="sidebar-search" type="search" aria-label="Search notes" placeholder="Search notes…"
                     disabled=move || !app.ready.get()
@@ -296,23 +288,29 @@ fn Notebook(app: App, id: String, context: RwSignal<Option<String>>) -> impl Int
                     <div class="context-actions" hidden=unfiled>
                         <button disabled=move || app.busy.get()
                             on:click={let id = rename_id.clone(); move |_| {
-                                if let Some(title) = ask("Notebook name", &title.get_untracked()) {
+                                let id = id.clone();
+                                app.ask("Notebook name", &title.get_untracked(), "Rename", move |title| {
                                     context.set(None);
                                     app.mutate::<NotebookInfo>("rename_notebook", json!({ "id": id, "title": title }), vec![]);
-                                }
+                                });
                             }}>"Rename Notebook"</button>
                         <select aria-label="Merge notebook into"
                             disabled=move || app.busy.get()
                             on:change=move |event: web_sys::Event| {
                                 let into = event_target_value(&event);
-                                if !into.is_empty() && confirm("Merge this notebook into the selected notebook?") {
-                                    let notes = notebook_notes(app, &merge_id);
-                                    context.set(None);
-                                    app.mutate::<NotebookInfo>(
-                                        "merge_notebook",
-                                        json!({ "from": merge_id, "into": into }),
-                                        notes,
-                                    );
+                                if !into.is_empty() {
+                                    let from = merge_id.clone();
+                                    let target = app.listing.with_untracked(|listing| listing.notebooks.iter()
+                                        .find(|book| book.id == into).map(|book| book.title.clone()).unwrap_or_default());
+                                    let message = format!("All notes in “{}” move to “{target}”.", title.get_untracked());
+                                    app.confirm("Merge notebooks?", message, "Merge", move || {
+                                        context.set(None);
+                                        app.mutate::<NotebookInfo>(
+                                            "merge_notebook",
+                                            json!({ "from": from, "into": into }),
+                                            notebook_notes(app, &from),
+                                        );
+                                    });
                                 }
                                 if let Some(select) = event.target()
                                     .and_then(|target| target.dyn_into::<web_sys::HtmlSelectElement>().ok())
@@ -326,10 +324,12 @@ fn Notebook(app: App, id: String, context: RwSignal<Option<String>>) -> impl Int
                         <button disabled=move || app.busy.get()
                             on:click={let id = delete_id.clone(); move |_| {
                                 let notes = notebook_notes(app, &id);
-                                if confirm(&format!("Delete this notebook and move {} notes to Trash?", notes.len())) {
+                                let id = id.clone();
+                                let message = format!("Delete “{}” and move {} notes to Trash?", title.get_untracked(), notes.len());
+                                app.confirm("Delete notebook?", message, "Delete Notebook", move || {
                                     context.set(None);
-                                    app.mutate::<()>("delete_notebook", json!({ "id": id, "notes": notes }), notes);
-                                }
+                                    app.mutate::<()>("delete_notebook", json!({ "id": id, "notes": notes }), notes.clone());
+                                });
                             }}>"Delete Notebook"</button>
                     </div>
             </div>
@@ -424,10 +424,11 @@ fn NoteRow(app: App, id: String, context: RwSignal<Option<String>>) -> impl Into
         <div class="context" hidden=move || !menu_open()>
                 <button disabled=move || app.busy.get()
                     on:click={let id = rename_id.clone(); move |_| {
-                        if let Some(title) = ask("Note title", &title.get_untracked()) {
+                        let id = id.clone();
+                        app.ask("Note title", &title.get_untracked(), "Rename", move |title| {
                             context.set(None);
                             app.mutate::<NoteSummary>("rename_note", json!({ "id": id, "title": title }), vec![id.clone()]);
-                        }
+                        });
                     }}>"Rename Note"</button>
                 <select aria-label="Move note to notebook" disabled=move || app.busy.get()
                     on:change={let id = move_id.clone(); move |event: web_sys::Event| {
@@ -448,10 +449,12 @@ fn NoteRow(app: App, id: String, context: RwSignal<Option<String>>) -> impl Into
                 </select>
                 <button disabled=move || app.busy.get()
                     on:click={let id = delete_id.clone(); move |_| {
-                        if confirm(&format!("Move “{}” to Trash?", title.get_untracked())) {
+                        let id = id.clone();
+                        let message = format!("Move “{}” to Trash?", title.get_untracked());
+                        app.confirm("Move to Trash?", message, "Move to Trash", move || {
                             context.set(None);
                             app.mutate::<()>("delete_note", json!({ "id": id }), vec![id.clone()]);
-                        }
+                        });
                     }}>"Move to Trash"</button>
         </div>
     }
@@ -464,9 +467,12 @@ pub(crate) fn Trash(app: App) -> impl IntoView {
             <header>
                 <h1 id="trash-title">"Trash"</h1>
                 <button type="button" disabled=move || app.busy.get()
-                    on:click=move |_| if confirm("Permanently delete all items in Trash?") {
-                        app.mutate::<u32>("empty_trash", json!({}), vec![]);
-                    }>"Empty Trash"</button>
+                    on:click=move |_| app.confirm(
+                        "Empty Trash?",
+                        "Permanently delete all items in Trash? This can't be undone.",
+                        "Empty Trash",
+                        move || app.mutate::<u32>("empty_trash", json!({}), vec![]),
+                    )>"Empty Trash"</button>
             </header>
             <Show when=move || app.trash.with(Vec::is_empty)>
                 <p>"Trash is empty."</p>
@@ -492,9 +498,17 @@ pub(crate) fn Trash(app: App) -> impl IntoView {
                                         "Restore"
                                     </button>
                                     <button type="button" disabled=move || app.busy.get()
-                                        on:click=move |_| if confirm("This note will be deleted permanently. This can't be undone.") {
+                                        on:click=move |_| {
                                             let id = purge_id.clone();
-                                            app.run(move || purge_trashed_note(id));
+                                            app.confirm(
+                                                "Delete permanently?",
+                                                "This note will be deleted permanently. This can't be undone.",
+                                                "Delete Permanently",
+                                                move || {
+                                                    let id = id.clone();
+                                                    app.run(move || purge_trashed_note(id));
+                                                },
+                                            );
                                         }>
                                         "Delete permanently"
                                     </button>

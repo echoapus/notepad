@@ -1,13 +1,26 @@
-window.addEventListener('keydown', event => {
-    if (event.isComposing || !event.ctrlKey || event.altKey || event.metaKey) return;
+// 與 ui/src/bridge.rs 的對照表一致
+function shortcutCommand(event) {
     const key = event.key.toLowerCase();
-    const action = key === 'o' && !event.shiftKey ? 'notepad:quick-open'
-        : key === 'f' && event.shiftKey ? 'notepad:focus-search'
+    if (key === 'tab') return event.shiftKey ? 'previous-tab' : 'next-tab';
+    if (key === '=' || key === '+') return 'font-larger';
+    if (key === '-') return 'font-smaller';
+    if (key === '0') return 'font-reset';
+    return (event.shiftKey
+        ? { f: 'focus-search', n: 'new-board', t: 'reopen-tab' }
+        : { n: 'new-note', w: 'close-tab', '\\': 'toggle-sidebar' })[key];
+}
+
+window.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229 || !event.ctrlKey || event.altKey || event.metaKey) return;
+    const key = event.key.toLowerCase();
+    const command = shortcutCommand(event);
+    const action = command ? `notepad:command:${command}`
+        : key === 'o' && !event.shiftKey ? 'notepad:quick-open'
         : key === 'p' && !event.shiftKey ? 'notepad:toggle-preview'
         : key === 's' && event.shiftKey ? 'notepad:sync-now' : null;
     if (action) {
         event.preventDefault();
-        if (!event.repeat) window.parent.postMessage(action, '*');
+        if (!event.repeat || key === 'tab' || command?.startsWith('font-')) window.parent.postMessage(action, '*');
     }
 });
 

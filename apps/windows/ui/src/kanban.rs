@@ -7,14 +7,9 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::DragEvent;
 
 use crate::bridge::{invoke, io_error};
-use crate::sidebar::{ask, confirm};
 use crate::state::App;
 
 const DEFAULT_COLUMNS: &str = "To Do\nIn Progress\nDone";
-
-fn ask_single_line(message: &str, default: &str) -> Option<String> {
-    ask(message, default).map(|text| text.replace("\r\n", " ").replace(['\r', '\n'], " "))
-}
 
 pub(crate) fn new_board(app: App, notebook: String) {
     if app.ready.get_untracked() && !app.busy.get_untracked() {
@@ -150,12 +145,20 @@ struct BoardActions {
 
 impl BoardActions {
     fn apply(self, edit: BoardEdit) {
-        if self.disabled.get_untracked() {
+        let app = self.app;
+        // 對話框開著時看板可能已經重新產生，舊的欄位與卡片編號不能再用
+        let (Some(id), Some(expected), Some(disabled)) = (
+            self.id.try_get_value(),
+            self.expected.try_get_value(),
+            self.disabled.try_get_untracked(),
+        ) else {
+            app.error
+                .set(Some("This board has changed. Try again.".into()));
+            return;
+        };
+        if disabled {
             return;
         }
-        let app = self.app;
-        let id = self.id.get_value();
-        let expected = self.expected.get_value();
         app.run(move || async move {
             if !app.flush(vec![id.clone()]).await {
                 return Ok(());
@@ -300,17 +303,16 @@ fn BoardContents(
                                 disabled=move || { disabled.get() || index + 1 >= count }
                                 on:click=move |_| actions.apply(BoardEdit::MoveColumn { from: index, to: index + 1 })>"→"</button>
                             <button type="button" disabled=move || disabled.get()
-                                on:click=move |_| {
-                                    if let Some(title) = ask_single_line("Column title", &title.get_value()) {
-                                        actions.apply(BoardEdit::RenameColumn { column: index, title });
-                                    }
-                                }>"Rename"</button>
+                                on:click=move |_| app.ask("Column title", &title.get_value(), "Rename", move |title| {
+                                    actions.apply(BoardEdit::RenameColumn { column: index, title });
+                                })>"Rename"</button>
                             <button type="button" disabled=move || disabled.get()
-                                on:click=move |_| {
-                                    if confirm(&format!("Delete “{}” and all its cards?", title.get_value())) {
-                                        actions.apply(BoardEdit::DeleteColumn { column: index });
-                                    }
-                                }>"Delete"</button>
+                                on:click=move |_| app.confirm(
+                                    "Delete column?",
+                                    format!("Delete “{}” and all its cards?", title.get_value()),
+                                    "Delete Column",
+                                    move || actions.apply(BoardEdit::DeleteColumn { column: index }),
+                                )>"Delete"</button>
                         </div>
                         <ol class="board-cards">
                             {column.cards.into_iter().enumerate().map(|(card_index, card)| {
@@ -323,20 +325,16 @@ fn BoardContents(
                             {card_drop_zone(actions, index, card_count)}
                         </ol>
                         <button type="button" disabled=move || disabled.get()
-                            on:click=move |_| {
-                                if let Some(text) = ask_single_line("New card", "") {
-                                    actions.apply(BoardEdit::AddCard { column: index, text });
-                                }
-                            }>"Add Card"</button>
+                            on:click=move |_| app.ask("New card", "", "Add Card", move |text| {
+                                actions.apply(BoardEdit::AddCard { column: index, text });
+                            })>"Add Card"</button>
                     </section>
                 }
             }).collect_view()}
             <button class="add-column" type="button" disabled=move || disabled.get()
-                on:click=move |_| {
-                    if let Some(title) = ask_single_line("New column title", "") {
-                        actions.apply(BoardEdit::AddColumn { title });
-                    }
-                }>"Add Column"</button>
+                on:click=move |_| app.ask("New column title", "", "Add Column", move |title| {
+                    actions.apply(BoardEdit::AddColumn { title });
+                })>"Add Column"</button>
         </div>
     }
 }
@@ -418,17 +416,16 @@ fn board_card(
             }).collect_view()}
             <div class="feature-actions">
                 <button type="button" disabled=move || disabled.get()
-                    on:click=move |_| {
-                        if let Some(text) = ask_single_line("Edit card", &text.get_value()) {
-                            actions.apply(BoardEdit::EditCard { column, index, text });
-                        }
-                    }>"Edit"</button>
+                    on:click=move |_| app.ask("Edit card", &text.get_value(), "Save", move |text| {
+                        actions.apply(BoardEdit::EditCard { column, index, text });
+                    })>"Edit"</button>
                 <button type="button" disabled=move || disabled.get()
-                    on:click=move |_| {
-                        if confirm(&format!("Delete “{}”?", text.get_value())) {
-                            actions.apply(BoardEdit::DeleteCard { column, index });
-                        }
-                    }>"Delete"</button>
+                    on:click=move |_| app.confirm(
+                        "Delete card?",
+                        format!("Delete “{}”?", text.get_value()),
+                        "Delete Card",
+                        move || actions.apply(BoardEdit::DeleteCard { column, index }),
+                    )>"Delete"</button>
                 <button type="button" aria-label="Move card up"
                     disabled=move || disabled.get() || index == 0
                     on:click=move |_| move_card(column, index.saturating_sub(1))>"↑"</button>

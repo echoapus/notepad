@@ -10,6 +10,8 @@ The text editor keeps accepting typing and formatting during sync. Draft saves w
 
 Type `[[` in the editor to list matching note titles at the bottom of the editor. Use the arrow keys, then Enter or Tab to insert, or Esc to close. **Linked from** also appears, collapsed, while editing. This change has not been built or tested yet.
 
+Shortcuts work in the editor and the preview: `Ctrl+N` new note, `Ctrl+Shift+N` new Kanban board, `Ctrl+W` close tab, `Ctrl+Shift+T` reopen the last closed tab, `Ctrl+Tab` and `Ctrl+Shift+Tab` switch tabs, `Ctrl+\` toggle the sidebar, and `Ctrl+=`, `Ctrl+-`, `Ctrl+0` change the editor font size. **Settings** holds the theme, appearance, and font size. Names and confirmations use in-app dialogs. This change has not been built or tested yet.
+
 The sidebar search now finds titles and bodies across notebooks and shows a snippet for each result. Press `Ctrl+Shift+F` to focus the field. This change has not been built or tested yet.
 
 CI runs 49216599730 and 49248074666 passed native and wasm32 Clippy checks, Rust tests, and `cargo tauri build`, including NSIS packaging. The app has yet to run on a physical Windows machine.
@@ -38,6 +40,8 @@ Open the repository's **Actions → Build** workflow and select a successful run
 - Open several notes, drag to reorder their tabs, close a tab, and restart. Confirm tab order, selection, and per-tab preview mode are restored. Use the arrow keys on a tab to switch and Alt+Arrow to reorder.
 - Type Markdown with emoji and CJK text. Check wrapping, caret/selection alignment while scrolling, highlighting, and the word count. Try the format toolbar and Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+Shift+E, and Ctrl+K. Check Enter on ordered lists and tasks and Tab and Shift+Tab in a fenced code block.
 - Verify autosave updates **Saved** and persists edits when switching tabs or closing the app. Change an open file externally with a clean editor and confirm the editor reloads. Repeat with unsaved edits and try both **Keep mine** and **Use disk version**. Delete a dirty note externally and try **Keep mine** to recover the draft as a new note, then repeat with **Discard draft** to close the tab.
+- Try every shortcut above with focus in the editor, in the preview, and after closing the last tab. Confirm they do nothing while a dialog is open or an IME is composing. Close a tab with unsaved edits and reopen it. Collapse the sidebar, change the font size, restart, and confirm both are remembered and the highlighted text still lines up with the caret.
+- Rename a note, then submit an empty name and confirm the inline error. Confirm Esc cancels, Enter submits, focus returns to the previous control, and delete dialogs start on **Cancel**.
 - Use Ctrl+P to enter preview, click inside the preview, and use Ctrl+P again to return to the editor. Confirm fenced code, Mermaid, and an inserted local image render. Verify the editor and preview follow both theme family and appearance, and switching appearance leaves the family labels unchanged. Verify a Markdown image referencing a path outside the vault cannot load.
 - Open a vault containing trash items older and newer than 30 days. Confirm startup removes only the expired items. Restore one item and confirm it returns to the sidebar. Permanently delete one item and confirm the other items remain. Empty Trash and reopen the app. Confirm the items are gone. Try keyboard-only navigation and check visible focus and control labels.
 
