@@ -146,5 +146,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.notepad.ios.tests
+        # XcodeGen derives the host from the target name; the product is HamsterNut.app.
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/HamsterNut.app/HamsterNut
+        BUNDLE_LOADER: $(TEST_HOST)
         SWIFT_VERSION: "5.0"  # Swift 5 language mode (compiler from Xcode 15.3+)
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
