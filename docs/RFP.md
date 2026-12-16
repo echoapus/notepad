@@ -67,6 +67,8 @@ A note-taking app
 
 2026-12-15 的 Windows 快捷鍵、App 內對話框、可收合側邊欄與 `Settings` 已加入；此變更尚未建置或執行測試。
 
+2026-12-15 的三平台筆記釘選已加入；此變更尚未建置或執行測試。
+
 - ✅ M1、M2：Rust 核心（儲存、Markdown 轉換、語法上色、格式工具列、主題、字數、索引、三方合併、同步引擎、WebDAV）與測試用 CLI；全工作區測試、Clippy 與格式檢查已通過。
 - ✅ Mermaid 11.17.2 已加入預覽資源
 - 🟡 M3 macOS App：Apple Silicon Release 已通過 CI 建置並提供下載。編輯器換行、捲動位置與拖曳修正待實機驗收。

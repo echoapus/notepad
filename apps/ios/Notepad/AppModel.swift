@@ -307,6 +307,12 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func setNotePinned(_ id: String, pinned: Bool) {
+        mutateNote(id) { core in
+            _ = try core.setNotePinned(id: id, pinned: pinned)
+        }
+    }
+
     func deleteNote(_ id: String) {
         Task {
             // 先非同步存下編輯中的內容，垃圾桶裡才是最新版本，也不阻塞主執行緒

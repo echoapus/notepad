@@ -21,6 +21,7 @@ pub(crate) struct FrontMatter<'a> {
     pub title: Option<String>,
     pub created: Option<String>,
     pub notebook: Option<String>,
+    pub pinned: bool,
     header: &'a str,
     pub body: &'a str,
 }
@@ -31,6 +32,7 @@ impl<'a> FrontMatter<'a> {
             title: None,
             created: None,
             notebook: None,
+            pinned: false,
             header: "",
             body: text,
         };
@@ -48,6 +50,10 @@ impl<'a> FrontMatter<'a> {
                             Some(("title", value)) => parsed.title = scalar(value),
                             Some(("notebook", value)) => {
                                 parsed.notebook = scalar(value).filter(|value| !value.is_empty());
+                            }
+                            Some(("pinned", value)) => {
+                                parsed.pinned = scalar(value)
+                                    .is_some_and(|value| value.eq_ignore_ascii_case("true"));
                             }
                             Some(("created", value)) => {
                                 parsed.created = scalar(value)
@@ -247,9 +253,15 @@ pub(crate) fn heading(body: &str) -> Option<&str> {
         })
 }
 
-/// Replace only the `notebook` line of existing front matter (`""` removes it), keeping every
-/// other byte. `None` when the text has no front matter.
+/// Replace only the `notebook` line of existing front matter (`""` removes it).
 pub(crate) fn replace_notebook(text: &str, notebook: &str) -> Option<String> {
+    let value = (!notebook.is_empty()).then(|| quote(notebook));
+    replace_field(text, "notebook", value.as_deref())
+}
+
+/// Replace only one line of existing front matter (`None` removes it), keeping every other
+/// byte. `None` when the text has no front matter.
+pub(crate) fn replace_field(text: &str, key: &str, value: Option<&str>) -> Option<String> {
     let parsed = FrontMatter::parse(text);
     if parsed.body.len() == text.len() {
         return None;
@@ -259,10 +271,10 @@ pub(crate) fn replace_notebook(text: &str, notebook: &str) -> Option<String> {
     let mut header: String = parsed
         .header
         .split_inclusive('\n')
-        .filter(|line| line.split_once(':').map(|(key, _)| key) != Some("notebook"))
+        .filter(|line| line.split_once(':').map(|(name, _)| name) != Some(key))
         .collect();
-    if !notebook.is_empty() {
-        header.push_str(&format!("notebook: {}\n", quote(notebook)));
+    if let Some(value) = value {
+        header.push_str(&format!("{key}: {value}\n"));
     }
     Some(format!("{}{header}{}", &text[..start], &text[end..]))
 }

@@ -4,6 +4,7 @@ enum QuickOpenRanking {
     static func notes(_ notes: [NoteSummary], matching rawQuery: String) -> [NoteSummary] {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return notes.compactMap { note -> (Int, NoteSummary)? in
+            if query.isEmpty { return (note.isPinned ? 0 : 1, note) }
             guard let rank = rank(title: note.title.lowercased(), query: query) else { return nil }
             return (rank, note)
         }
@@ -18,7 +19,7 @@ enum QuickOpenRanking {
     }
 
     private static func rank(title: String, query: String) -> Int? {
-        if query.isEmpty || title == query { return 0 }
+        if title == query { return 0 }
         if title.hasPrefix(query) { return 1 }
         var search = title.startIndex..<title.endIndex
         while let match = title.range(of: query, range: search) {

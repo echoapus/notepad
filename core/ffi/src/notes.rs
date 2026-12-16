@@ -35,6 +35,7 @@ pub struct NoteSummary {
     pub is_kanban: bool,
     pub is_todo: bool,
     pub daily: String,
+    pub is_pinned: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -256,6 +257,13 @@ impl NotepadCore {
         let notebook = parse_notebook(&notebook)?;
         let state = self.lock()?;
         state.vault.move_note(id, notebook)?;
+        state.update_note(id)
+    }
+
+    pub fn set_note_pinned(&self, id: String, pinned: bool) -> Result<NoteSummary, CoreError> {
+        let id = parse_id(&id)?;
+        let state = self.lock()?;
+        state.vault.set_note_pinned(id, pinned)?;
         state.update_note(id)
     }
 
@@ -729,6 +737,7 @@ fn note_summary(vault: &Vault, note: &Note) -> NoteSummary {
         is_kanban: notepad_kanban::is_board(&note.text),
         is_todo: notepad_todo::is_todo_list(&note.text),
         daily: notepad_todo::daily_date(&note.text).unwrap_or_default(),
+        is_pinned: note.is_pinned,
     }
 }
 
@@ -748,6 +757,7 @@ fn entry_summary(entry: &Entry, known: &BTreeSet<String>) -> NoteSummary {
         is_kanban: entry.is_kanban,
         is_todo: entry.is_todo,
         daily: entry.daily.clone(),
+        is_pinned: entry.is_pinned,
     }
 }
 

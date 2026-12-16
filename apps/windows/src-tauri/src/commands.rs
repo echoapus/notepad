@@ -79,6 +79,10 @@ vault_command!(
     edit | core | core.rename_note(id, title).map(Convert::convert)
 );
 vault_command!(
+    set_note_pinned(id: String, pinned: bool) -> api::NoteSummary,
+    edit | core | core.set_note_pinned(id, pinned).map(Convert::convert)
+);
+vault_command!(
     move_note(id: String, notebook: String) -> api::NoteSummary,
     edit | core | core.move_note(id, notebook).map(Convert::convert)
 );

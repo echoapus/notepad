@@ -983,6 +983,7 @@ final class AppState: ObservableObject {
             persistTabs()
         }
         if treeOrder == .modified || previous?.isKanban != summary.isKanban
+            || previous?.isPinned != summary.isPinned
             || previous?.notebook != summary.notebook || previous?.title != summary.title {
             reloadTree()
         }
@@ -1565,6 +1566,13 @@ final class AppState: ObservableObject {
         guard findNote(id: id) != nil else { return }
         performVaultChange(noteIDs: [id], refreshEditors: true) { core in
             _ = try core.moveNote(id: id, notebook: notebook)
+        }
+    }
+
+    func setNotePinned(id: String, pinned: Bool) {
+        guard findNote(id: id) != nil else { return }
+        performVaultChange(noteIDs: [id], refreshEditors: true) { core in
+            _ = try core.setNotePinned(id: id, pinned: pinned)
         }
     }
 

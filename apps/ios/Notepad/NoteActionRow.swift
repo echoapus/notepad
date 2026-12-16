@@ -8,8 +8,10 @@ enum NoteListData {
         return formatter
     }()
 
+    /// 釘選的筆記在前，其餘依修改時間新到舊
     static func newestFirst(_ notes: [NoteSummary]) -> [NoteSummary] {
         notes.sorted {
+            if $0.isPinned != $1.isPinned { return $0.isPinned }
             if $0.modifiedUnix != $1.modifiedUnix { return $0.modifiedUnix > $1.modifiedUnix }
             if $0.title != $1.title { return $0.title < $1.title }
             return $0.id < $1.id
@@ -131,6 +133,7 @@ struct AllNotesScreen: View {
 
 @MainActor
 struct NoteActionRow: View {
+    @EnvironmentObject private var model: AppModel
     let note: NoteSummary
     var notebookName: String? = nil
     var snippet: String? = nil
@@ -145,6 +148,10 @@ struct NoteActionRow: View {
     }
 
     private var rowLabel: String {
+        note.isPinned ? "Pinned, \(noteLabel)" : noteLabel
+    }
+
+    private var noteLabel: String {
         guard let notebookName else { return displayTitle }
         if let snippet { return "\(displayTitle), \(notebookName), \(snippet)" }
         guard showModifiedDate, let modified = NoteListData.modifiedDescription(note.modifiedUnix) else {
@@ -169,6 +176,11 @@ struct NoteActionRow: View {
         }
         .accessibilityLabel(rowLabel)
         .contextMenu {
+            Button {
+                model.setNotePinned(note.id, pinned: !note.isPinned)
+            } label: {
+                Label(note.isPinned ? "Unpin" : "Pin", systemImage: note.isPinned ? "pin.slash" : "pin")
+            }
             Button(action: onMove) {
                 Label("Move to Notebook…", systemImage: "book.closed")
             }
@@ -217,6 +229,13 @@ struct NoteActionRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
+            }
+            if note.isPinned {
+                Spacer(minLength: 0)
+                Image(systemName: "pin.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

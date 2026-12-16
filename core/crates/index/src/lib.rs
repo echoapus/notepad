@@ -9,9 +9,9 @@ use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 const INDEX_PATH: &str = ".notepad/index.sqlite";
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 const ENTRY_COLUMNS: &str =
-    "id, path, title, created, modified, content_hash, sync_state, is_kanban, notebook, is_todo, daily";
+    "id, path, title, created, modified, content_hash, sync_state, is_kanban, notebook, is_todo, daily, is_pinned";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -66,6 +66,7 @@ pub struct Entry {
     pub is_todo: bool,
     /// Valid `daily` front matter date (YYYY-MM-DD); empty when absent.
     pub daily: String,
+    pub is_pinned: bool,
 }
 
 impl Entry {
@@ -90,6 +91,7 @@ impl Entry {
             notebook: note.notebook.clone(),
             is_todo: notepad_todo::is_todo_list(&note.text),
             daily: notepad_todo::daily_date(&note.text).unwrap_or_default(),
+            is_pinned: note.is_pinned,
         }
     }
 
@@ -113,6 +115,7 @@ impl Entry {
             notebook: row.get(8)?,
             is_todo: row.get(9)?,
             daily: row.get(10)?,
+            is_pinned: row.get(11)?,
         })
     }
 }
@@ -135,7 +138,7 @@ impl Index {
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match version {
             SCHEMA_VERSION => {}
-            3 => Self::migrate_v3_to_v4(&transaction, vault)?,
+            3 | 4 => Self::migrate_in_place(&transaction, vault, version)?,
             0..=2 => {
                 // Older caches are reconstructed from the vault.
                 transaction.execute_batch(
@@ -151,7 +154,8 @@ impl Index {
                          is_kanban INTEGER NOT NULL,
                          notebook TEXT NOT NULL,
                          is_todo INTEGER NOT NULL,
-                         daily TEXT NOT NULL
+                         daily TEXT NOT NULL,
+                         is_pinned INTEGER NOT NULL
                      );",
                 )?;
                 transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -162,12 +166,20 @@ impl Index {
         Ok(Self(connection))
     }
 
-    fn migrate_v3_to_v4(transaction: &rusqlite::Transaction<'_>, vault: &Vault) -> Result<()> {
-        // Migrate v3 -> v4 in place so existing rows preserve their sync_state.
-        transaction.execute_batch(
-            "ALTER TABLE notes ADD COLUMN is_todo INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE notes ADD COLUMN daily TEXT NOT NULL DEFAULT '';",
-        )?;
+    fn migrate_in_place(
+        transaction: &rusqlite::Transaction<'_>,
+        vault: &Vault,
+        version: i32,
+    ) -> Result<()> {
+        // Migrate v3 and v4 in place so existing rows preserve their sync_state.
+        if version == 3 {
+            transaction.execute_batch(
+                "ALTER TABLE notes ADD COLUMN is_todo INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE notes ADD COLUMN daily TEXT NOT NULL DEFAULT '';",
+            )?;
+        }
+        transaction
+            .execute_batch("ALTER TABLE notes ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0;")?;
         let existing: Vec<(String, String)> = {
             let mut statement = transaction.prepare("SELECT id, path FROM notes")?;
             let rows = statement.query_map([], |row| {
@@ -191,8 +203,8 @@ impl Index {
                         let is_todo = notepad_todo::is_todo_list(&note.text);
                         let daily = notepad_todo::daily_date(&note.text).unwrap_or_default();
                         transaction.execute(
-                            "UPDATE notes SET is_todo=?1, daily=?2 WHERE id=?3",
-                            params![is_todo, daily, id],
+                            "UPDATE notes SET is_todo=?1, daily=?2, is_pinned=?3 WHERE id=?4",
+                            params![is_todo, daily, note.is_pinned, id],
                         )?;
                     }
                     Err(notepad_vault::Error::Io(e))
@@ -300,12 +312,12 @@ impl Index {
 
     fn write(connection: &Connection, entry: &Entry) -> rusqlite::Result<()> {
         connection.execute(
-            "INSERT INTO notes (id,path,title,created,modified,content_hash,sync_state,is_kanban,notebook,is_todo,daily)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+            "INSERT INTO notes (id,path,title,created,modified,content_hash,sync_state,is_kanban,notebook,is_todo,daily,is_pinned)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
             ON CONFLICT(id) DO UPDATE SET path=excluded.path,title=excluded.title,created=excluded.created,
             modified=excluded.modified,content_hash=excluded.content_hash,
             sync_state=excluded.sync_state,is_kanban=excluded.is_kanban,notebook=excluded.notebook,
-            is_todo=excluded.is_todo,daily=excluded.daily",
+            is_todo=excluded.is_todo,daily=excluded.daily,is_pinned=excluded.is_pinned",
             params![
                 entry.id.to_string(),
                 portable_path(&entry.path),
@@ -318,6 +330,7 @@ impl Index {
                 entry.notebook,
                 entry.is_todo,
                 entry.daily,
+                entry.is_pinned,
             ],
         )?;
         Ok(())
@@ -357,7 +370,7 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// List notes. Modification times sort newest first, then by title.
+    /// List notes, pinned notes first. Modification times sort newest first, then by title.
     /// Other orders are ascending. Remaining ties are broken by path.
     /// Invalid creation timestamps sort before valid ones.
     pub fn list(&self, order: TreeOrder) -> Result<Vec<Entry>> {
@@ -372,6 +385,7 @@ impl Index {
                     .then_with(|| left.title.cmp(&right.title))
             }),
         }
+        entries.sort_by_key(|entry| !entry.is_pinned);
         Ok(entries)
     }
 }
@@ -561,6 +575,34 @@ mod tests {
         let mut index = Index::open(&vault)?;
         index.rebuild_from_vault(&vault)?;
         assert!(index.get(id)?.expect("rebuilt board").is_kanban);
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_version_four_schema_and_lists_pinned_notes_first() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::open(directory.path())?;
+        let plain = vault.create_note("A", None)?;
+        let pinned = vault.create_note("B", None)?;
+        vault.set_note_pinned(pinned, true)?;
+        let index = Index::open(&vault)?;
+        for id in [plain, pinned] {
+            index.upsert(&Entry::from_note(&vault.read_note(id)?, SyncState::Synced))?;
+        }
+        index.0.execute_batch(
+            "ALTER TABLE notes DROP COLUMN is_pinned;
+             PRAGMA user_version = 4;",
+        )?;
+        drop(index);
+
+        let index = Index::open(&vault)?;
+        let entry = index.get(pinned)?.expect("migrated pinned note");
+        assert!(entry.is_pinned);
+        assert_eq!(entry.sync_state, SyncState::Synced);
+        assert!(!index.get(plain)?.expect("migrated note").is_pinned);
+        for order in [TreeOrder::Title, TreeOrder::Created, TreeOrder::Modified] {
+            assert_eq!(index.list(order)?[0].id, pinned);
+        }
         Ok(())
     }
 

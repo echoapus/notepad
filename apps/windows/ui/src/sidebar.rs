@@ -87,8 +87,9 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                 .collect::<Vec<_>>();
             notes.sort_by(|left, right| {
                 right
-                    .modified_unix
-                    .cmp(&left.modified_unix)
+                    .is_pinned
+                    .cmp(&left.is_pinned)
+                    .then_with(|| right.modified_unix.cmp(&left.modified_unix))
                     .then_with(|| left.title.cmp(&right.title))
                     .then_with(|| left.id.cmp(&right.id))
             });
@@ -367,6 +368,8 @@ fn notebook_options(app: App, exclude: &str) -> impl IntoView {
 fn NoteRow(app: App, id: String, context: RwSignal<Option<String>>) -> impl IntoView {
     let title_id = id.clone();
     let notebook_id = id.clone();
+    let pinned_id = id.clone();
+    let pin_id = id.clone();
     let active_id = id.clone();
     let open_id = id.clone();
     let drag_id = id.clone();
@@ -396,6 +399,14 @@ fn NoteRow(app: App, id: String, context: RwSignal<Option<String>>) -> impl Into
                 .unwrap_or_default()
         })
     });
+    let pinned = Memo::new(move |_| {
+        app.listing.with(|listing| {
+            listing
+                .notes
+                .iter()
+                .any(|note| note.id == pinned_id && note.is_pinned)
+        })
+    });
     view! {
         <div class="sidebar-row note-row"
             class:selected=move || !app.show_trash.get() && app.active.with(|active| active.as_ref() == Some(&active_id))
@@ -414,7 +425,10 @@ fn NoteRow(app: App, id: String, context: RwSignal<Option<String>>) -> impl Into
                 on:click=move |_| {
                     context.set(None);
                     app.open(open_id.clone());
-                }>{move || title.get()}</button>
+                }>
+                <Show when=move || pinned.get()><span role="img" aria-label="Pinned">"📌 "</span></Show>
+                {move || title.get()}
+            </button>
             <button class="menu-button" type="button" aria-label=move || format!("Actions for {}", title.get())
                 aria-expanded={let open = menu_open.clone(); move || open().to_string()}
                 on:click=move |_| context.update(|current| {
@@ -430,6 +444,15 @@ fn NoteRow(app: App, id: String, context: RwSignal<Option<String>>) -> impl Into
                             app.mutate::<NoteSummary>("rename_note", json!({ "id": id, "title": title }), vec![id.clone()]);
                         });
                     }}>"Rename Note"</button>
+                <button disabled=move || app.busy.get()
+                    on:click=move |_| {
+                        context.set(None);
+                        app.mutate::<NoteSummary>(
+                            "set_note_pinned",
+                            json!({ "id": pin_id, "pinned": !pinned.get_untracked() }),
+                            vec![pin_id.clone()],
+                        );
+                    }>{move || if pinned.get() { "Unpin Note" } else { "Pin Note" }}</button>
                 <select aria-label="Move note to notebook" disabled=move || app.busy.get()
                     on:change={let id = move_id.clone(); move |event: web_sys::Event| {
                         let destination = event_target_value(&event);

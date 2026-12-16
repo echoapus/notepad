@@ -331,6 +331,7 @@ struct SidebarView: View {
         let flatNotes = flatList.map { mode in
             appState.notes.filter { mode == .allNotes || $0.isKanban }
                 .sorted {
+                    if $0.isPinned != $1.isPinned { return $0.isPinned }
                     if $0.modifiedUnix != $1.modifiedUnix { return $0.modifiedUnix > $1.modifiedUnix }
                     if $0.title != $1.title { return $0.title < $1.title }
                     return $0.id < $1.id
@@ -750,6 +751,12 @@ private struct NoteRowView: View {
             }
 
             Spacer(minLength: 0)
+            if note.isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Pinned")
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -789,6 +796,9 @@ private struct NoteRowView: View {
             }
             Button("Rename") {
                 onPrompt(.renameNote(note))
+            }
+            Button(note.isPinned ? "Unpin" : "Pin") {
+                appState.setNotePinned(id: note.id, pinned: !note.isPinned)
             }
             Button("Move to Notebook…") {
                 onPrompt(.moveNote(note))

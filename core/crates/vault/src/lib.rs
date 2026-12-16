@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use front_matter::{heading, FrontMatter};
+use front_matter::{heading, replace_field, FrontMatter};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use percent_encoding::percent_decode_str;
 use pulldown_cmark::{Event, Parser, Tag};
@@ -58,6 +58,8 @@ pub struct Note {
     pub created: String,
     /// Raw `notebook` front matter value; empty when absent.
     pub notebook: String,
+    /// Front matter has `pinned: true`.
+    pub is_pinned: bool,
     pub modified: SystemTime,
     /// Full normalized Markdown, including front matter when present.
     pub text: String,
@@ -202,12 +204,14 @@ impl Vault {
             .created
             .unwrap_or_else(|| timestamp(metadata.created().unwrap_or(modified)));
         let notebook = parsed.notebook.unwrap_or_default();
+        let is_pinned = parsed.pinned;
         Ok(Note {
             id: note_id(path),
             path: path.to_owned(),
             title,
             created,
             notebook,
+            is_pinned,
             modified,
             text,
         })
@@ -254,6 +258,23 @@ impl Vault {
         let _guard = self.lock()?;
         let note = self.read_note(id)?;
         let saved = FrontMatter::parse(&note.text).serialize(title, &note.created);
+        Ok(fs::atomic_write(&self.path(&note.path)?, saved.as_bytes())?)
+    }
+
+    /// Only the `pinned` line changes; other front matter lines stay byte for byte.
+    pub fn set_note_pinned(&self, id: NoteId, pinned: bool) -> Result<()> {
+        let _guard = self.lock()?;
+        let note = self.read_note(id)?;
+        if note.is_pinned == pinned {
+            return Ok(());
+        }
+        let value = pinned.then_some("true");
+        let saved = replace_field(&note.text, "pinned", value)
+            .or_else(|| {
+                let text = FrontMatter::parse(&note.text).serialize(&note.title, &note.created);
+                replace_field(&text, "pinned", value)
+            })
+            .expect("serialized notes have front matter");
         Ok(fs::atomic_write(&self.path(&note.path)?, saved.as_bytes())?)
     }
 

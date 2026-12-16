@@ -49,7 +49,7 @@ macro_rules! enumeration {
 }
 
 record!(ffi => api, NoteSummary {
-    id, title, notebook, path, created, modified_unix, is_kanban, is_todo, daily,
+    id, title, notebook, path, created, modified_unix, is_kanban, is_todo, daily, is_pinned,
 });
 impl Convert<api::SearchHit> for ffi::SearchHit {
     fn convert(self) -> api::SearchHit {

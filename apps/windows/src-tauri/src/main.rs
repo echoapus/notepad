@@ -142,6 +142,7 @@ fn main() {
             commands::merge_notebook,
             commands::create_note,
             commands::rename_note,
+            commands::set_note_pinned,
             commands::move_note,
             commands::delete_note,
             commands::read_note,

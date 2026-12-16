@@ -1234,6 +1234,7 @@ mod tests {
                 is_kanban: false,
                 is_todo: false,
                 daily: String::new(),
+                is_pinned: false,
             },
             text: text.into(),
         }

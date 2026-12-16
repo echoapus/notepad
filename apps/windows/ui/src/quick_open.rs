@@ -5,7 +5,11 @@ pub(crate) fn ranked_notes(notes: &[NoteSummary], query: &str) -> Vec<NoteSummar
     let mut matches: Vec<_> = notes
         .iter()
         .filter_map(|note| {
-            let rank = match_rank(&note.title.to_lowercase(), &query)?;
+            let rank = if query.is_empty() {
+                u8::from(!note.is_pinned)
+            } else {
+                match_rank(&note.title.to_lowercase(), &query)?
+            };
             Some((rank, note))
         })
         .collect();
@@ -24,7 +28,7 @@ pub(crate) fn ranked_notes(notes: &[NoteSummary], query: &str) -> Vec<NoteSummar
 }
 
 fn match_rank(title: &str, query: &str) -> Option<u8> {
-    if query.is_empty() || title == query {
+    if title == query {
         Some(0)
     } else if title.starts_with(query) {
         Some(1)
@@ -82,10 +86,12 @@ mod tests {
             "FO,forest,foo,Focus,x fo,Notes for today,f-o"
         );
 
-        let many: Vec<_> = (0..60).map(|time| note(&time.to_string(), time)).collect();
+        let mut many: Vec<_> = (0..60).map(|time| note(&time.to_string(), time)).collect();
         let recent = ranked_notes(&many, "");
         assert_eq!(recent.len(), 50);
         assert_eq!(recent[0].modified_unix, 59);
         assert_eq!(recent[49].modified_unix, 10);
+        many[0].is_pinned = true;
+        assert_eq!(ranked_notes(&many, "")[0].modified_unix, 0);
     }
 }

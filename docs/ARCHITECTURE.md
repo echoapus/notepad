@@ -267,7 +267,7 @@ macOS 左欄頂端有四個捷徑，下方仍是筆記本分組。iOS 的 Todo �
 
 | 捷徑 | 行為 |
 |---|---|
-| `All Notes` | 左欄改成平面列表，列出全部筆記（不分筆記本），依修改時間新到舊；再點一次或點筆記本區回到分組 |
+| `All Notes` | 左欄改成平面列表，列出全部筆記（不分筆記本），釘選的在前，其餘依修改時間新到舊；再點一次或點筆記本區回到分組 |
 | `Kanban` | 左欄只列出看板筆記（`kanban: true`），依修改時間新到舊 |
 | `Todo` | 右側開啟「Todo」分頁（同一時間只有一個），以清單介面顯示所有待辦清單筆記的項目 |
 | `Calendar` | 右側開啟「Calendar」分頁（同一時間只有一個），顯示月曆 |
@@ -386,12 +386,12 @@ MyNotes/                                   ← Vault（使用者自選位置；�
 │   ├── 01JE7Y…….md                         ← 被刪除的筆記
 │   └── assets/01JE7Y……/                     ← 連同它的圖片
 └── .notepad/                              ← App 內部資料（不同步，可刪除重建）
-    ├── index.sqlite                       ← schema v4，索引與同步狀態
+    ├── index.sqlite                       ← schema v5，索引與同步狀態
     ├── notebooks-migrated                 ← 這台裝置已完成資料夾移轉（5.4）
     └── base/                              ← 上次同步的版本（三方合併用）
 ```
 
-SQLite 索引的 schema v4 增加 `is_todo` 與 `daily`。v3 索引在交易中原地移轉，從現有筆記補值、移除已失效的筆記索引，保留有效項目的 `sync_state`。更早版本的索引從 Vault 重建。
+SQLite 索引的 schema v4 增加 `is_todo` 與 `daily`，v5 增加 `is_pinned`。v3 與 v4 索引在交易中原地移轉，從現有筆記補值、移除已失效的筆記索引，保留有效項目的 `sync_state`。更早版本的索引從 Vault 重建。
 
 ### 5.2 筆記檔案格式
 
@@ -414,6 +414,7 @@ notebook: 01JF3K2M4N6P8Q0R2S4T6V8W0X
 - `kanban: true`：看板筆記（見 `docs/FFI.md` 第 8 節）
 - `todo: true`：待辦清單筆記（頂層 front matter 鍵，值可加引號與行尾 `#` 註解，見 5.7）
 - `daily: YYYY-MM-DD`：該日的每日筆記（頂層 front matter 鍵，值可加引號與行尾 `#` 註解，見 3.8）
+- `pinned: true`：釘選的筆記，列表中排在最前（頂層 front matter 鍵）
 - 不認得的欄位原樣保留（之後的 `tags` 等欄位不會被舊版 App 洗掉）
 - front matter 在編輯模式中以淡色顯示；預覽模式不顯示
 - 用其他 App 建立、沒有 front matter 的 `.md` 檔：標題用第一個 `#` 標題或檔名，建立時間用檔案時間；第一次在本 App 編輯時補上 front matter
@@ -808,6 +809,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-15 | 核心新增掃描式全文搜尋；macOS、iOS、Windows 的既有搜尋欄顯示標題、筆記本與摘要，約 200 毫秒防抖並捨棄過期結果；macOS／Windows 可用 ⌘⇧F／Ctrl+Shift+F 聚焦。此變更尚未建置或執行測試。 |
 | 2026-12-15 | 三平台編輯器輸入 `[[` 時提供筆記標題補全，編輯模式也顯示 `Linked from`；`backlinks` 掃描期間不再占用核心鎖，讀不到的筆記略過。此變更尚未建置或執行測試。 |
 | 2026-12-15 | Windows 新增鍵盤快捷鍵（新增筆記／看板、關閉／重開／切換分頁、側邊欄、編輯器字級）、可收合側邊欄與 `Settings` 對話框，並以 App 內對話框取代瀏覽器的輸入與確認視窗；看板在對話框開啟期間改變時拒絕套用。此變更尚未建置或執行測試。 |
+| 2026-12-15 | 三平台筆記選單新增 `Pin`／`Unpin`（front matter `pinned: true`），釘選的筆記在筆記本、`All Notes` 與空白查詢的 `Quick Open…` 中排在最前；索引 schema v5 原地移轉。此變更尚未建置或執行測試。 |
 
 ---
 

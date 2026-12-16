@@ -170,6 +170,36 @@ fn deleting_a_notebook_trashes_only_confirmed_notes() -> Result<()> {
 }
 
 #[test]
+fn pinning_a_note_only_touches_its_pinned_line() -> Result<()> {
+    let scratch = Scratch::new()?;
+    let vault = Vault::open(&scratch.0)?;
+    let id = NoteId::generate();
+    let file = vault.root().join(format!("{id}.md"));
+    let text = "---\ntitle:  '標題'\npinned: no # later\ntags: [a, b]\n---\n\n內文 pinned: true\n";
+    disk::write(&file, text)?;
+
+    vault.set_note_pinned(id, false)?;
+    assert_eq!(disk::read_to_string(&file)?, text);
+    vault.set_note_pinned(id, true)?;
+    vault.set_note_pinned(id, true)?;
+    assert_eq!(
+        disk::read_to_string(&file)?,
+        "---\ntitle:  '標題'\ntags: [a, b]\npinned: true\n---\n\n內文 pinned: true\n"
+    );
+    vault.save_note(id, "只有內文\n")?;
+    assert!(vault.read_note(id)?.is_pinned);
+    vault.set_note_pinned(id, false)?;
+    assert!(!disk::read_to_string(&file)?.contains("pinned"));
+
+    disk::write(&file, "# 外部筆記\n")?;
+    vault.set_note_pinned(id, true)?;
+    let note = vault.read_note(id)?;
+    assert!(note.is_pinned && note.text.ends_with("---\n# 外部筆記\n"));
+    assert_eq!(note.title, "外部筆記");
+    Ok(())
+}
+
+#[test]
 fn moving_a_note_only_touches_its_notebook_line() -> Result<()> {
     let scratch = Scratch::new()?;
     let vault = Vault::open(&scratch.0)?;

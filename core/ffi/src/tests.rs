@@ -126,6 +126,30 @@ fn purge_trashed_note_rejects_active_and_missing_ids() {
 }
 
 #[test]
+fn pinned_notes_are_listed_first() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    core.create_note("A".into(), String::new()).unwrap();
+    let note = core.create_note("B".into(), String::new()).unwrap();
+    assert!(!note.is_pinned);
+    assert!(
+        core.set_note_pinned(note.id.clone(), true)
+            .unwrap()
+            .is_pinned
+    );
+    let notes = core.list_vault(TreeOrder::Title).unwrap().notes;
+    assert!(notes[0].id == note.id && notes[0].is_pinned);
+    assert!(
+        !core
+            .set_note_pinned(note.id.clone(), false)
+            .unwrap()
+            .is_pinned
+    );
+    let notes = core.list_vault(TreeOrder::Title).unwrap().notes;
+    assert_eq!(notes[0].title, "A");
+}
+
+#[test]
 fn note_lifecycle_updates_the_index_and_moves_assets_with_trash() {
     let scratch = Scratch::new();
     let core = scratch.open();
