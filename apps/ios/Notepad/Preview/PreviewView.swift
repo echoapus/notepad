@@ -97,6 +97,12 @@ private enum PreviewHTMLBuilder {
 }
 
 /// 將 `WKWebView` 包裝為 iOS SwiftUI 預覽檢視，支援非同步渲染、主題切換、`vault://` 資源與連結攔截
+/// 要求預覽捲到第 `index` 個標題；每次點選都是新的 `id`
+struct PreviewHeadingJump {
+    let id = UUID()
+    let index: Int
+}
+
 struct PreviewView: UIViewRepresentable {
     /// 所有預覽共用同一個暫存資料區，避免每次切換預覽都新建一個
     @MainActor private static let dataStore = WKWebsiteDataStore.nonPersistent()
@@ -108,6 +114,7 @@ struct PreviewView: UIViewRepresentable {
     let vaultPath: String
     let vaultRevision: Int
     let editorFontSize: Double
+    let headingJump: PreviewHeadingJump?
     var onOpenNoteLink: (@MainActor (String) -> Void)?
 
     private var fontCSS: String {
@@ -138,6 +145,7 @@ struct PreviewView: UIViewRepresentable {
         webView.scrollView.backgroundColor = backgroundColor
         webView.underPageBackgroundColor = backgroundColor
 
+        context.coordinator.handledJumpID = headingJump?.id
         context.coordinator.attach(
             webView: webView,
             schemeHandler: schemeHandler,
@@ -168,6 +176,7 @@ struct PreviewView: UIViewRepresentable {
             vaultRevision: vaultRevision,
             fontCSS: fontCSS
         )
+        coordinator.jumpIfNeeded(headingJump)
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
@@ -180,6 +189,7 @@ struct PreviewView: UIViewRepresentable {
         private var schemeHandler: VaultSchemeHandler?
 
         var onOpenNoteLink: (@MainActor (String) -> Void)?
+        var handledJumpID: UUID?
 
         private var lastRenderedNoteID: String?
         private var lastRenderedMarkdown: String?
@@ -212,6 +222,15 @@ struct PreviewView: UIViewRepresentable {
             webView = nil
             schemeHandler = nil
             onOpenNoteLink = nil
+        }
+
+        func jumpIfNeeded(_ jump: PreviewHeadingJump?) {
+            guard let jump, jump.id != handledJumpID else { return }
+            handledJumpID = jump.id
+            webView?.evaluateJavaScript(
+                "document.querySelectorAll('h1,h2,h3,h4,h5,h6')[\(jump.index)]?.scrollIntoView()",
+                completionHandler: nil
+            )
         }
 
         func renderIfNeeded(

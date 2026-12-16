@@ -182,6 +182,13 @@ pub struct FormatStateInfo {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct OutlineItem {
+    pub level: u8,
+    pub title: String,
+    pub utf16_offset: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct WordStats {
     pub total: u32,
     pub cjk: u32,

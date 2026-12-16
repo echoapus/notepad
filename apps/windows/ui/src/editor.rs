@@ -4,8 +4,8 @@ use js_sys::{Date, Uint8Array};
 use leptos::html::{self, Textarea};
 use leptos::prelude::*;
 use notepad_windows_api::{
-    FormatCommand, FormatStateInfo, HighlightResult, ListType, NoteSummary, StyledSpan, TextEdit,
-    WordStats,
+    FormatCommand, FormatStateInfo, HighlightResult, ListType, NoteSummary, OutlineItem,
+    StyledSpan, TextEdit, WordStats,
 };
 use serde_json::json;
 use wasm_bindgen::{JsCast, JsValue};
@@ -13,10 +13,12 @@ use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{HtmlTextAreaElement, KeyboardEvent};
 
 use crate::bridge::{
-    self, delay, invoke, io_error, print_preview, replace_merged_text, replace_text,
+    self, delay, invoke, io_error, print_preview, replace_merged_text, replace_text, reveal_offset,
+    show_preview_heading,
 };
 use crate::editor_keys::{byte_offset, key_edit, link_edit, link_query, link_titles};
 use crate::state::{App, DiskChange, Mode};
+use crate::sync_view::modal;
 
 #[derive(Clone, PartialEq)]
 struct LinkCompletion {
@@ -319,6 +321,37 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
         });
     };
 
+    let outline = RwSignal::new(Vec::<OutlineItem>::new());
+    let show_outline = RwSignal::new(false);
+    let outline_dialog = modal(show_outline);
+    let open_outline = move || {
+        let value = text.get_untracked();
+        spawn_local(async move {
+            match invoke("note_outline", json!({ "text": value })).await {
+                Ok(items) => {
+                    let _ = outline.try_set(items);
+                    let _ = show_outline.try_set(true);
+                }
+                Err(error) => app.report(error),
+            }
+        });
+    };
+    let go_to_heading = move |index: usize, offset: u32| {
+        // 先關閉，焦點還給原本的按鈕後再移到編輯區
+        if let Some(dialog) = outline_dialog.get_untracked() {
+            dialog.close();
+        }
+        show_outline.set(false);
+        if preview.get_untracked() {
+            show_preview_heading(index as u32);
+        } else if let (Some(editor), Some(layer)) =
+            (textarea.get_untracked(), overlay.get_untracked())
+        {
+            reveal_offset(&editor, &layer, offset);
+            update_cursor();
+        }
+    };
+
     let toolbar = [
         ("Bold", "Ctrl+B", FormatCommand::Bold),
         ("Italic", "Ctrl+I", FormatCommand::Italic),
@@ -382,6 +415,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                             on:change=move |event| insert_image(app, note_id.get_value(), textarea, &event)/>
                     </label>
                 </div>
+                <button type="button" class="outline-button" on:click=move |_| open_outline()>"Outline"</button>
                 <button type="button" class="preview-toggle" aria-keyshortcuts="Control+P"
                     disabled=move || app.busy.get()
                     aria-pressed=move || preview.get().to_string()
@@ -408,6 +442,27 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                     </button>
                 </div>
             </Show>
+            <dialog node_ref=outline_dialog class="sync-dialog" aria-labelledby="outline-title"
+                on:close=move |_| show_outline.set(false)>
+                <h2 id="outline-title">"Outline"</h2>
+                <Show when=move || outline.with(Vec::is_empty)><p>"No headings in this note."</p></Show>
+                <ul class="quick-open-results" hidden=move || outline.with(Vec::is_empty)>
+                    {move || outline.get().into_iter().enumerate().map(|(index, item)| {
+                        let indent = format!("padding-left:{}px", 9 + 16 * u32::from(item.level.saturating_sub(1)));
+                        let title = if item.title.trim().is_empty() { "Untitled Heading".to_owned() } else { item.title };
+                        view! {
+                            <li><button type="button" style=indent
+                                aria-label=format!("{title}, heading level {}", item.level)
+                                on:click=move |_| go_to_heading(index, item.utf16_offset)>
+                                <span>{title.clone()}</span>
+                            </button></li>
+                        }
+                    }).collect_view()}
+                </ul>
+                <div class="dialog-actions">
+                    <button type="button" on:click=move |_| show_outline.set(false)>"Close"</button>
+                </div>
+            </dialog>
             <div class="editor" hidden=move || preview.get()>
                 <div class="editor-stack">
                     <pre aria-hidden="true" node_ref=overlay>

@@ -1660,6 +1660,28 @@ final class EditorController: ObservableObject {
         }
     }
 
+    /// 游標移到指定位置，並把該行捲到畫面上方；文字變短時取最後位置
+    func reveal(utf16Offset: Int) {
+        guard isLoaded, let textView else { return }
+        commitCompositionIfNeeded()
+        scrollRestoreTask?.cancel()
+        scrollRestoreTask = nil
+        let location = max(0, min(utf16Offset, (textView.string as NSString).length))
+        selection = NSRange(location: location, length: 0)
+        textView.window?.makeFirstResponder(textView)
+        // 先排好整篇，估計的高度才不會讓位置偏掉
+        if let layoutManager = textView.textLayoutManager,
+           let contentManager = layoutManager.textContentManager {
+            layoutManager.ensureLayout(for: contentManager.documentRange)
+            textView.sizeToFit()
+        }
+        guard let rect = textView.caretRect(atUTF16Offset: location) else {
+            textView.scrollRangeToVisible(selection)
+            return
+        }
+        textView.scroll(NSPoint(x: 0, y: max(0, rect.minY - 12)))
+    }
+
     private func restoreSelectionAndScroll() {
         syncSelectionToTextView()
         scrollRestoreTask?.cancel()

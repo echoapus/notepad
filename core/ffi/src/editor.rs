@@ -349,6 +349,25 @@ impl From<notepad_stats::Stats> for WordStats {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OutlineItem {
+    pub level: u8,
+    pub title: String,
+    pub utf16_offset: u32,
+}
+
+#[uniffi::export]
+pub fn note_outline(markdown: String) -> Vec<OutlineItem> {
+    notepad_markdown::headings(&markdown)
+        .into_iter()
+        .map(|heading| OutlineItem {
+            level: heading.level,
+            title: heading.title,
+            utf16_offset: heading.utf16_offset,
+        })
+        .collect()
+}
+
 #[uniffi::export]
 pub fn word_stats(text: String) -> WordStats {
     notepad_stats::count(&text).into()

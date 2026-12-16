@@ -121,7 +121,7 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .note-panel { flex: 1; }
 .editor-tools { gap: 7px; padding: 7px 9px; border-bottom: 1px solid var(--line); }
 .format-tools { flex: 1; flex-wrap: wrap; gap: 4px; }
-.preview-toggle { margin-left: auto; }
+.outline-button { margin-left: auto; }
 .image-picker {
     position: relative;
     display: inline-flex;

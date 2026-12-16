@@ -12,6 +12,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 - **全文搜尋**：三平台既有搜尋欄可搜尋標題與正文，結果顯示筆記本及摘要；macOS／Windows 按 ⌘⇧F／Ctrl+Shift+F 聚焦搜尋。此變更尚未建置或執行測試。
 - **快速切換筆記**：macOS 按 ⌘O、Windows 按 Ctrl+O，依標題搜尋並開啟筆記分頁；無查詢時先顯示最近修改的筆記。
 - **釘選筆記**：三平台的筆記選單可用 `Pin`／`Unpin` 釘選，釘選的筆記在筆記本與 `All Notes` 中排在最前（front matter `pinned: true`）。此變更尚未建置或執行測試。
+- **筆記大綱**：`Outline` 列出筆記的標題，點選後跳到該處，編輯與預覽皆可用（iOS 在 **More Actions** 選單）。此變更尚未建置或執行測試。
 - **預覽與筆記互連**：切換到預覽即可渲染 Mermaid 11.17.2 流程圖、複製 Code box，並開啟 `[[標題]]` 或 `Linked from` 反向連結指向的筆記。
 - **筆記連結補全**：編輯時輸入 `[[` 會列出筆記標題，選取後補成完整連結；`Linked from` 在編輯模式也能查看。此變更尚未建置或執行測試。
 - **HTML 與 PDF 匯出**：macOS 以 ⇧⌘E 匯出 HTML，Windows 將 HTML 存到下載資料夾。兩個桌面平台可用列印對話框存成 PDF，iOS／iPadOS 可從分享面板匯出 HTML 或 PDF。

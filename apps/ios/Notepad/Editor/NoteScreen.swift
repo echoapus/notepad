@@ -17,6 +17,9 @@ struct NoteScreen: View {
     @State private var exportedNote: ExportedNote?
     @State private var isRenaming = false
     @State private var newName = ""
+    @State private var outline: [OutlineItem] = []
+    @State private var isShowingOutline = false
+    @State private var headingJump: PreviewHeadingJump?
 
     private enum Mode: Equatable {
         case text, preview, board
@@ -75,6 +78,7 @@ struct NoteScreen: View {
                     vaultPath: model.vaultPath,
                     vaultRevision: model.vaultRevision,
                     editorFontSize: model.editorFontSize,
+                    headingJump: headingJump,
                     onOpenNoteLink: { href in
                         model.openNoteLink(href, from: controller)
                     }
@@ -142,6 +146,10 @@ struct NoteScreen: View {
                     noteTitle: noteTitle,
                     isLoaded: controller.isLoaded,
                     backlinks: mode == .board ? [] : backlinks,
+                    showOutline: mode == .board ? nil : {
+                        outline = noteOutline(markdown: controller.text)
+                        isShowingOutline = true
+                    },
                     rename: {
                         newName = noteTitle
                         isRenaming = true
@@ -152,6 +160,16 @@ struct NoteScreen: View {
         }
         .sheet(item: $exportedNote) { note in
             NoteShareSheet(url: note.url) { exportedNote = nil }
+        }
+        .sheet(isPresented: $isShowingOutline) {
+            OutlineSheet(items: outline) { index, item in
+                if mode == .preview {
+                    headingJump = PreviewHeadingJump(index: index)
+                } else {
+                    controller.reveal(utf16Offset: Int(item.utf16Offset))
+                }
+            }
+            .presentationDetents([.medium, .large])
         }
         .task(id: exportFormat) {
             if let exportFormat { await export(exportFormat) }
@@ -295,6 +313,45 @@ struct NoteScreen: View {
     }
 }
 
+/// 筆記的標題清單；點選後關閉並跳到該處
+private struct OutlineSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let items: [OutlineItem]
+    let onSelect: (Int, OutlineItem) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List(Array(items.enumerated()), id: \.offset) { index, item in
+                let title = item.title.trimmingCharacters(in: .whitespaces)
+                Button {
+                    dismiss()
+                    onSelect(index, item)
+                } label: {
+                    Text(title.isEmpty ? "Untitled Heading" : title)
+                        .padding(.leading, CGFloat(item.level - 1) * 14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .foregroundStyle(.primary)
+                .accessibilityHint("Heading level \(item.level)")
+            }
+            .overlay {
+                if items.isEmpty {
+                    ContentUnavailableView("No headings in this note", systemImage: "list.bullet.indent")
+                }
+            }
+            .navigationTitle("Outline")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 /// 導覽列「⋯」更多選單：顯示即時同步狀態、字數統計與系統分享
 private struct NoteMoreMenu: View {
     @ObservedObject var sync: SyncController
@@ -303,6 +360,7 @@ private struct NoteMoreMenu: View {
     let noteTitle: String
     let isLoaded: Bool
     let backlinks: [NoteSummary]
+    let showOutline: (() -> Void)?
     let rename: () -> Void
     let openNote: (String) -> Void
 
@@ -332,6 +390,13 @@ private struct NoteMoreMenu: View {
                         }
                     }
                 }
+            }
+
+            if let showOutline {
+                Button(action: showOutline) {
+                    Label("Outline", systemImage: "list.bullet.indent")
+                }
+                .disabled(!isLoaded)
             }
 
             ShareLink(item: shareText, subject: Text(noteTitle)) {

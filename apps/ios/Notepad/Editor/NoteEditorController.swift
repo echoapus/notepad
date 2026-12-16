@@ -238,6 +238,26 @@ final class NoteEditorController: ObservableObject {
         applyPendingInitialFocus()
     }
 
+    /// 游標移到指定位置，並把該行捲到畫面上方；文字變短時取最後位置
+    func reveal(utf16Offset: Int) {
+        guard isLoaded, let textView else { return }
+        pendingInitialFocus = false
+        let location = max(0, min(utf16Offset, ((textView.text ?? "") as NSString).length))
+        selection = NSRange(location: location, length: 0)
+        restoreSelectionToTextView()
+        // 先排好整篇，估計的高度才不會讓位置偏掉
+        if let layoutManager = textView.textLayoutManager,
+           let contentManager = layoutManager.textContentManager {
+            layoutManager.ensureLayout(for: contentManager.documentRange)
+        }
+        textView.layoutIfNeeded()
+        guard let position = textView.position(from: textView.beginningOfDocument, offset: location) else { return }
+        let inset = textView.adjustedContentInset
+        let top = textView.caretRect(for: position).minY - 12 - inset.top
+        let bottom = textView.contentSize.height + inset.bottom - textView.bounds.height
+        textView.setContentOffset(CGPoint(x: 0, y: max(-inset.top, min(top, bottom))), animated: false)
+    }
+
     private func applyPendingInitialFocus(attempt: Int = 0) {
         guard pendingInitialFocus, isLoaded else { return }
         DispatchQueue.main.async { [weak self] in

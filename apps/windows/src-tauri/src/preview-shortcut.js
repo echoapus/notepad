@@ -45,7 +45,10 @@ function handleLink(event) {
 document.addEventListener('click', handleLink);
 document.addEventListener('auxclick', handleLink);
 window.addEventListener('message', event => {
-    if (event.source === window.parent && event.data === 'notepad:print-preview') {
-        window.print();
+    if (event.source !== window.parent) return;
+    if (event.data === 'notepad:print-preview') window.print();
+    const heading = event.data?.showHeading;
+    if (Number.isInteger(heading)) {
+        document.querySelectorAll('h1, h2, h3, h4, h5, h6')[heading]?.scrollIntoView();
     }
 });

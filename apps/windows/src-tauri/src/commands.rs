@@ -365,6 +365,17 @@ pub(crate) async fn word_stats(text: String) -> Result<api::WordStats> {
     background(move || Ok(ffi::word_stats(text).convert())).await
 }
 
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn note_outline(text: String) -> Result<Vec<api::OutlineItem>> {
+    background(move || {
+        Ok(ffi::note_outline(text)
+            .into_iter()
+            .map(Convert::convert)
+            .collect())
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

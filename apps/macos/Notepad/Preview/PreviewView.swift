@@ -121,6 +121,12 @@ private enum PreviewHTMLBuilder {
 }
 
 /// 將 `WKWebView` 包裝為 SwiftUI 預覽檢視，支援非同步渲染、主題切換、捲動位置保留、外部連結攔截與列印
+/// 要求預覽捲到第 `index` 個標題；每次點選都是新的 `id`
+struct PreviewHeadingJump {
+    let id = UUID()
+    let index: Int
+}
+
 struct PreviewView: NSViewRepresentable {
     /// 所有預覽共用同一個暫存資料區，避免每次切換預覽都新建一個
     @MainActor private static let dataStore = WKWebsiteDataStore.nonPersistent()
@@ -133,6 +139,7 @@ struct PreviewView: NSViewRepresentable {
     let vaultPath: String
     let vaultRevision: Int
     let initialScrollPosition: Double
+    let headingJump: PreviewHeadingJump?
     let appState: AppState
     var onScrollPositionChange: (@MainActor (Double) -> Void)?
     var onAppearanceChange: (@MainActor (Bool) -> Void)?
@@ -165,6 +172,7 @@ struct PreviewView: NSViewRepresentable {
             coordinator?.scheduleScrollCapture()
         }
 
+        context.coordinator.handledJumpID = headingJump?.id
         context.coordinator.attach(
             webView: webView,
             schemeHandler: schemeHandler,
@@ -212,6 +220,7 @@ struct PreviewView: NSViewRepresentable {
             vaultRevision: vaultRevision,
             fontCSS: fontCSS
         )
+        coordinator.jumpIfNeeded(headingJump)
     }
 
     static func dismantleNSView(_ webView: PreviewWKWebView, coordinator: Coordinator) {
@@ -228,6 +237,7 @@ struct PreviewView: NSViewRepresentable {
         private weak var appState: AppState?
 
         private(set) var tabID: String = ""
+        var handledJumpID: UUID?
         var noteTitle: String = ""
         var onScrollPositionChange: (@MainActor (Double) -> Void)?
         var onOpenNoteLink: (@MainActor (String) -> Void)?
@@ -430,6 +440,16 @@ struct PreviewView: NSViewRepresentable {
         }
 
         // MARK: - Scroll Tracking & Restoration
+
+        func jumpIfNeeded(_ jump: PreviewHeadingJump?) {
+            guard let jump, jump.id != handledJumpID else { return }
+            handledJumpID = jump.id
+            webView?.evaluateJavaScript(
+                "document.querySelectorAll('h1,h2,h3,h4,h5,h6')[\(jump.index)]?.scrollIntoView()",
+                completionHandler: nil
+            )
+            scheduleScrollCapture()
+        }
 
         func scheduleScrollCapture() {
             guard hasRestoredInitialScroll else { return }

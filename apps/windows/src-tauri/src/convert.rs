@@ -64,6 +64,7 @@ record!(ffi => api, TrashEntry { id, title, original_notebook, deleted_unix });
 record!(ffi => api, EditorPalette { background, foreground, selection, cursor });
 record!(ffi => api, ThemeInfo { id, family, display_name, dark });
 record!(ffi => api, TextEdit { start, end, new_text, sel_start, sel_end });
+record!(ffi => api, OutlineItem { level, title, utf16_offset });
 record!(ffi => api, WordStats { total, cjk, words, chars });
 record!(ffi => api, CodeBoxRange {
     start, end, language, is_mermaid, background, border, content_start, content_end,

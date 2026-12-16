@@ -257,6 +257,10 @@ struct FormatToolbar: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            OutlineButton(controller: controller) { _, item in
+                controller.reveal(utf16Offset: Int(item.utf16Offset))
+            }
+
             if isKanban {
                 KanbanModeSwitcher(activeMode: .edit, onSelectMode: onSelectMode)
                     .fixedSize()
@@ -291,20 +295,18 @@ struct FormatToolbar: View {
 
 /// 預覽模式上方的精簡工具列，保留模式切換控制項
 struct PreviewToolbar: View {
+    let controller: EditorController
     let isKanban: Bool
+    let onSelectHeading: (Int) -> Void
     let onSelectMode: (TabMode) -> Void
-
-    init(
-        isKanban: Bool = false,
-        onSelectMode: @escaping (TabMode) -> Void
-    ) {
-        self.isKanban = isKanban
-        self.onSelectMode = onSelectMode
-    }
 
     var body: some View {
         HStack(spacing: 4) {
             Spacer(minLength: 8)
+
+            OutlineButton(controller: controller) { index, _ in
+                onSelectHeading(index)
+            }
 
             if isKanban {
                 KanbanModeSwitcher(activeMode: .preview, onSelectMode: onSelectMode)
@@ -390,6 +392,65 @@ private struct FormatIconButton: View {
             return Color.primary.opacity(0.08)
         }
         return Color.clear
+    }
+}
+
+/// 列出筆記的標題；每次開啟時才從目前文字產生
+private struct OutlineButton: View {
+    @ObservedObject var controller: EditorController
+    let onSelect: (Int, OutlineItem) -> Void
+
+    @State private var items: [OutlineItem]?
+
+    var body: some View {
+        FormatIconButton(
+            systemImage: "list.bullet.indent",
+            accessibilityLabel: "Outline",
+            helpText: "Outline",
+            isActive: items != nil,
+            isDisabled: !controller.isLoaded
+        ) {
+            items = noteOutline(markdown: controller.text)
+        }
+        .popover(
+            isPresented: Binding(get: { items != nil }, set: { if !$0 { items = nil } }),
+            arrowEdge: .bottom
+        ) {
+            list(items ?? [])
+        }
+    }
+
+    @ViewBuilder
+    private func list(_ items: [OutlineItem]) -> some View {
+        if items.isEmpty {
+            Text("No headings in this note.")
+                .foregroundStyle(.secondary)
+                .padding(16)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                        let title = item.title.trimmingCharacters(in: .whitespaces)
+                        Button {
+                            self.items = nil
+                            onSelect(index, item)
+                        } label: {
+                            Text(title.isEmpty ? "Untitled Heading" : title)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .padding(.leading, CGFloat(item.level - 1) * 14)
+                                .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Heading level \(item.level)")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            .frame(width: 300, height: min(CGFloat(items.count) * 26 + 16, 380))
+        }
     }
 }
 

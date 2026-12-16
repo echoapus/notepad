@@ -204,6 +204,8 @@ WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_
 #[derive(uniffi::Record)] pub struct LanguageOption { pub name: String, pub token: String }   // token：寫在 ``` 後面的字
 
 // 字數
+#[derive(uniffi::Record)] pub struct OutlineItem { pub level: u8, pub title: String, pub utf16_offset: u32 }
+#[uniffi::export] pub fn note_outline(markdown: String) -> Vec<OutlineItem>;   // 依序列出標題；位置是原文（含 front matter）的 UTF-16 位置
 #[uniffi::export] pub fn word_stats(text: String) -> WordStats;
 #[uniffi::export] pub fn word_stats_range(text: String, start: u32, end: u32) -> WordStats;
 #[derive(uniffi::Record)] pub struct WordStats { pub total: u32, pub cjk: u32, pub words: u32, pub chars: u32 }
@@ -338,3 +340,4 @@ impl NotepadCore {
 | 2026-12-14 | 新增 Windows 系統帳密儲存區支援（Windows Credential Manager，透過 `keyring`，以小寫 `%xx` 編碼邏輯 account 保留大小寫區別；編碼後超過 513 位元組時回傳 `CoreError::InvalidInput`），WebDAV 密碼函式與 macOS／iOS 共用相同契約；Linux 維持不支援（回傳 `Result` 者為 `CoreError::Unsupported`，`has_webdav_password` 為 `false`）。補充 macOS／iOS／Windows 同步大小寫衝突檢查與純大小寫更名限制。 |
 | 2026-12-14 | 新增 `purge_trashed_note`、`render_note_preview`、`backlinks`、`resolve_wiki_link` 與 `export_html`。同步支援單檔純大小寫更名，資料夾純大小寫更名仍回傳 `CoreError::Sync`。 |
 | 2026-12-15 | 新增 `set_note_pinned` 與 `NoteSummary.is_pinned`；`list_vault` 各種排序都先列釘選的筆記。 |
+| 2026-12-15 | 新增 `note_outline` 與 `OutlineItem`。 |

@@ -104,16 +104,65 @@ pub fn wiki_links(md: &str) -> Vec<String> {
     titles
 }
 
-fn markdown_events(body: &str) -> impl Iterator<Item = (Event<'_>, bool)> {
-    let options = Options::ENABLE_TABLES
+/// 筆記中的一個標題。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Heading {
+    pub level: u8,
+    /// 去除行內格式的純文字，可能是空字串。
+    pub title: String,
+    /// 標題開頭在原文（含 front matter）中的 UTF-16 位置。
+    pub utf16_offset: u32,
+}
+
+/// 依出現順序列出標題，與預覽中的標題元素一一對應。
+pub fn headings(md: &str) -> Vec<Heading> {
+    let body = strip_front_matter(md);
+    let base = md.len() - body.len();
+    let mut headings = Vec::new();
+    let mut current: Option<Heading> = None;
+    let mut counted = (0, 0);
+    for (event, range) in Parser::new_ext(body, markdown_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let start = base + range.start;
+                counted.1 += md[counted.0..start].encode_utf16().count();
+                counted.0 = start;
+                current = Some(Heading {
+                    level: level as u8,
+                    title: String::new(),
+                    utf16_offset: u32::try_from(counted.1).unwrap_or(u32::MAX),
+                });
+            }
+            Event::End(TagEnd::Heading(_)) => headings.extend(current.take()),
+            Event::Text(text) | Event::Code(text) => {
+                if let Some(heading) = &mut current {
+                    heading.title.push_str(&text);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some(heading) = &mut current {
+                    heading.title.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+    headings
+}
+
+fn markdown_options() -> Options {
+    Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_FOOTNOTES;
+        | Options::ENABLE_FOOTNOTES
+}
+
+fn markdown_events(body: &str) -> impl Iterator<Item = (Event<'_>, bool)> {
     let mut events: Vec<(Event<'_>, bool, usize)> = Vec::new();
     let mut excluded_depth = 0;
     let mut inline_tags = Vec::new();
     // Only paired inline HTML tags suppress wiki links in their contents.
-    for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(body, markdown_options()).into_offset_iter() {
         match &event {
             Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => {
                 inline_tags.clear();
@@ -872,6 +921,26 @@ let a = b < c && d > e;
         assert!(html.contains("<a href=\"#\">實體混淆</a>"));
         assert!(html.contains("<img src=\"\" alt=\"壞圖\" />"));
         assert!(html.contains("src=\"vault://x%22%20onerror=%22alert(6)\""));
+    }
+
+    #[test]
+    fn headings_use_utf16_offsets_in_the_original_text() {
+        let md = "---\ntitle: 標題 🐹\n---\n前言 🐹\n\n# 第 **一** `章` [連結](x)\n\n```\n# 程式碼\n```\n\n底線\n標題\n---\n\n> ### 引用\n\n#\n";
+        let found = headings(md);
+        let summary: Vec<_> = found
+            .iter()
+            .map(|heading| (heading.level, heading.title.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [(1, "第 一 章 連結"), (2, "底線 標題"), (3, "引用"), (1, "")]
+        );
+        let units: Vec<u16> = md.encode_utf16().collect();
+        for (heading, start) in found.iter().zip(["# 第", "底線", "### 引用", "#\n"]) {
+            let rest = String::from_utf16(&units[heading.utf16_offset as usize..]).unwrap();
+            assert!(rest.starts_with(start), "{rest}");
+        }
+        assert!(headings("沒有標題\n").is_empty());
     }
 
     #[test]

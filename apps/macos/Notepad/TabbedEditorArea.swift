@@ -257,11 +257,16 @@ private struct PreviewTabContentView: View {
     @ObservedObject var controller: EditorController
     let vaultPath: String
 
+    @State private var headingJump: PreviewHeadingJump?
+
     var body: some View {
         VStack(spacing: 0) {
-            PreviewToolbar(isKanban: appState.isKanbanNote(id: tab.noteID)) { mode in
-                appState.updateTabMode(id: tab.id, mode: mode)
-            }
+            PreviewToolbar(
+                controller: controller,
+                isKanban: appState.isKanbanNote(id: tab.noteID),
+                onSelectHeading: { headingJump = PreviewHeadingJump(index: $0) },
+                onSelectMode: { appState.updateTabMode(id: tab.id, mode: $0) }
+            )
             Divider()
 
             ZStack {
@@ -275,6 +280,7 @@ private struct PreviewTabContentView: View {
                         vaultPath: vaultPath,
                         vaultRevision: appState.vaultRevision,
                         initialScrollPosition: tab.scrollPosition,
+                        headingJump: headingJump,
                         appState: appState,
                         onScrollPositionChange: { scrollY in
                             Task { @MainActor in

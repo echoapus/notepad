@@ -5,7 +5,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{HtmlDialogElement, HtmlTextAreaElement};
+use web_sys::{HtmlDialogElement, HtmlPreElement, HtmlTextAreaElement};
 
 #[wasm_bindgen(inline_js = "
 export async function invoke(command, args) {
@@ -147,6 +147,31 @@ export function printPreview() {
         'notepad:print-preview', 'http://notepad.localhost'
     );
 }
+export function showPreviewHeading(index) {
+    document.querySelector('iframe.preview')?.contentWindow?.postMessage(
+        { showHeading: index }, 'http://notepad.localhost'
+    );
+}
+export function revealOffset(editor, layer, offset) {
+    const start = Math.min(offset, editor.value.length);
+    editor.focus({ preventScroll: true });
+    editor.setSelectionRange(start, start);
+    // 底層的 <pre> 與輸入區排版相同，用它量出該字的高度
+    const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+    let rest = start;
+    while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (rest < node.length) {
+            const range = document.createRange();
+            range.setStart(node, rest);
+            range.setEnd(node, rest + 1);
+            const top = range.getBoundingClientRect().top - layer.getBoundingClientRect().top;
+            editor.scrollTop = Math.max(0, top + layer.scrollTop - 20);
+            return;
+        }
+        rest -= node.length;
+    }
+}
 export function delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -207,6 +232,10 @@ extern "C" {
     pub(crate) fn reveal_quick_open_selection();
     #[wasm_bindgen(js_name = printPreview)]
     pub(crate) fn print_preview();
+    #[wasm_bindgen(js_name = showPreviewHeading)]
+    pub(crate) fn show_preview_heading(index: u32);
+    #[wasm_bindgen(js_name = revealOffset)]
+    pub(crate) fn reveal_offset(editor: &HtmlTextAreaElement, layer: &HtmlPreElement, offset: u32);
     #[wasm_bindgen(js_name = delay)]
     fn js_delay(ms: u32) -> Promise;
     #[wasm_bindgen(js_name = replaceText)]

@@ -345,7 +345,7 @@ final class MarkdownNSTextView: NSTextView {
         }
     }
 
-    private func caretRect(atUTF16Offset offset: Int) -> NSRect? {
+    func caretRect(atUTF16Offset offset: Int) -> NSRect? {
         let origin = textContainerOrigin
         let fallbackHeight = max(lineWidthReferenceFont.pointSize + 6, 18)
 

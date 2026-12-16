@@ -165,6 +165,7 @@ fn main() {
             commands::resolve_theme,
             commands::editor_colors,
             commands::word_stats,
+            commands::note_outline,
             commands::list_conflicts,
             features::create_board,
             features::board_columns,
