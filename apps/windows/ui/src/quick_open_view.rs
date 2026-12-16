@@ -101,7 +101,7 @@ pub(crate) fn QuickOpen(app: App) -> impl IntoView {
                                         app.quick_open.set(false);
                                         app.open(id.clone());
                                     }>
-                                    <span>{label}</span><small>{notebook}</small>
+                                    <span>{label.clone()}</span><small>{notebook.clone()}</small>
                                 </button>
                             </li>
                         }

@@ -1092,7 +1092,11 @@ impl App {
             let Some(current) = self.tab(id) else {
                 continue;
             };
-            if current.saving || current.base != snapshot.base {
+            // 讀檔期間可能開始組字；結束組字時會再重新載入
+            if current.saving
+                || current.base != snapshot.base
+                || self.composing.with_untracked(|notes| notes.contains(id))
+            {
                 continue;
             }
             match document {
@@ -1113,9 +1117,10 @@ impl App {
                             continue;
                         }
                     };
-                    if self
-                        .tab(id)
-                        .is_some_and(|tab| tab.edit == current.edit && tab.base == current.base)
+                    if !self.composing.with_untracked(|notes| notes.contains(id))
+                        && self
+                            .tab(id)
+                            .is_some_and(|tab| tab.edit == current.edit && tab.base == current.base)
                     {
                         if merged.conflicted {
                             self.update_tab(id, |tab| {
