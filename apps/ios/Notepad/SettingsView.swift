@@ -28,6 +28,10 @@ struct SettingsView: View {
                     }
                 }
                 Section("Sync") {
+                    LabeledContent("Status", value: sync.statusText)
+                    if !sync.conflicts.isEmpty {
+                        LabeledContent("Sync Conflicts", value: sync.conflicts.count.formatted())
+                    }
                     Toggle("Enable WebDAV Sync", isOn: Binding(
                         get: { draft.kind == .webdav },
                         set: { draft.kind = $0 ? .webdav : .none }

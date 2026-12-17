@@ -3,12 +3,12 @@ import SwiftUI
 @MainActor
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var compactColumn: NavigationSplitViewColumn = .sidebar
     @State private var isShowingSettings = false
     @State private var shortcut: Shortcut?
 
     private enum Shortcut {
-        case allNotes
         case todo(UUID)
         case calendar
     }
@@ -20,7 +20,7 @@ struct ContentView: View {
                     NoteListView(
                         isShowingSettings: $isShowingSettings,
                         selection: noteSelection,
-                        openAllNotes: { openShortcut(.allNotes) },
+                        isCompact: horizontalSizeClass == .compact,
                         openTodo: { openShortcut(.todo(UUID())) },
                         openCalendar: { openShortcut(.calendar) }
                     )
@@ -91,8 +91,6 @@ struct ContentView: View {
     @ViewBuilder
     private var detailRoot: some View {
         switch shortcut {
-        case .allNotes:
-            AllNotesScreen()
         case .todo(let id):
             TodoListView().id(id)
         case .calendar:

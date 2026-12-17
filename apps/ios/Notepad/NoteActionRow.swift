@@ -1,12 +1,48 @@
 import Foundation
 import SwiftUI
 
+enum NoteListScope: Equatable {
+    case all, notebook(String), unfiled, kanban
+
+    var newNoteNotebook: String {
+        if case .notebook(let id) = self { return id }
+        return ""
+    }
+
+    func available(in notebooks: Set<String>) -> Self {
+        if case .notebook(let id) = self, !notebooks.contains(id) { return .all }
+        return self
+    }
+}
+
 enum NoteListData {
-    private static let relativeDateFormatter: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        return formatter
-    }()
+    struct Row: Identifiable {
+        let note: NoteSummary
+        let snippet: String?
+
+        var id: String { note.id }
+    }
+
+    static func searchRows(_ hits: [SearchHit], in notes: [NoteSummary]) -> [Row] {
+        // 用列表裡的最新摘要，改名立即更新，刪除立即消失。
+        let notesByID = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
+        return hits.compactMap { hit in
+            notesByID[hit.note.id].map { Row(note: $0, snippet: hit.snippet) }
+        }
+    }
+
+    static func filteredNotes(
+        _ notes: [NoteSummary], scope: NoteListScope, notebookIDs: Set<String>
+    ) -> [NoteSummary] {
+        let filtered: [NoteSummary]
+        switch scope.available(in: notebookIDs) {
+        case .all: filtered = notes
+        case .notebook(let id): filtered = notes.filter { $0.notebook == id }
+        case .unfiled: filtered = notes.filter { $0.notebook.isEmpty || !notebookIDs.contains($0.notebook) }
+        case .kanban: filtered = notes.filter(\.isKanban)
+        }
+        return newestFirst(filtered)
+    }
 
     /// 釘選的筆記在前，其餘依修改時間新到舊
     static func newestFirst(_ notes: [NoteSummary]) -> [NoteSummary] {
@@ -18,10 +54,22 @@ enum NoteListData {
         }
     }
 
-    static func modifiedDescription(_ modifiedUnix: Int64, relativeTo now: Date = .now) -> String? {
+    static func modifiedDescription(
+        _ modifiedUnix: Int64,
+        relativeTo now: Date = .now,
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> String? {
         guard modifiedUnix > 0 else { return nil }
         let modified = Date(timeIntervalSince1970: TimeInterval(modifiedUnix))
-        return relativeDateFormatter.localizedString(for: modified, relativeTo: now)
+        if calendar.isDate(modified, inSameDayAs: now) { return "Today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: now)),
+           calendar.isDate(modified, inSameDayAs: yesterday) {
+            return "Yesterday"
+        }
+        return modified.formatted(Date.FormatStyle(
+            date: .numeric, time: .omitted, locale: locale, calendar: calendar, timeZone: calendar.timeZone
+        ))
     }
 }
 
@@ -41,7 +89,6 @@ struct NoteActionPresentation: ViewModifier {
     @EnvironmentObject private var model: AppModel
     @Binding var request: NoteActionRequest?
     @Binding var newTitle: String
-    var onMoved: ((String) -> Void)? = nil
 
     func body(content: Content) -> some View {
         content
@@ -63,7 +110,6 @@ struct NoteActionPresentation: ViewModifier {
                 MoveNoteSheet(note: action.note, notebooks: model.notebooks) { target in
                     request = nil
                     if target != action.note.notebook {
-                        onMoved?(target)
                         model.moveNote(action.note.id, to: target)
                     }
                 } onCancel: {
@@ -93,94 +139,62 @@ struct NoteActionPresentation: ViewModifier {
 }
 
 @MainActor
-struct AllNotesScreen: View {
-    @EnvironmentObject private var model: AppModel
-    @State private var noteAction: NoteActionRequest?
-    @State private var newTitle = ""
-
-    var body: some View {
-        let notes = NoteListData.newestFirst(model.notes)
-        let notebookNames = Dictionary(uniqueKeysWithValues: model.notebooks.map { ($0.id, $0.title) })
-
-        List {
-            ForEach(notes, id: \.id) { note in
-                NoteActionRow(
-                    note: note,
-                    notebookName: notebookNames[note.notebook] ?? "Unfiled",
-                    showModifiedDate: true,
-                    onRename: { requestAction(.rename, for: note) },
-                    onMove: { requestAction(.move, for: note) },
-                    onDelete: { requestAction(.delete, for: note) },
-                    onOpen: { model.pushNote(note.id) }
-                )
-            }
-        }
-        .modifier(NoteActionPresentation(request: $noteAction, newTitle: $newTitle))
-        .overlay {
-            if notes.isEmpty {
-                ContentUnavailableView("No notes", systemImage: "doc.on.doc")
-            }
-        }
-        .navigationTitle("All Notes")
-        .refreshable { await model.refreshNotes() }
-    }
-
-    private func requestAction(_ kind: NoteActionKind, for note: NoteSummary) {
-        if kind == .rename { newTitle = note.title }
-        noteAction = NoteActionRequest(kind: kind, note: note)
-    }
-}
-
-@MainActor
 struct NoteActionRow: View {
     @EnvironmentObject private var model: AppModel
     let note: NoteSummary
-    var notebookName: String? = nil
-    var snippet: String? = nil
-    var showModifiedDate = false
+    let notebookName: String
+    let snippet: String?
     let onRename: () -> Void
     let onMove: () -> Void
     let onDelete: () -> Void
-    var onOpen: (() -> Void)? = nil
 
     private var displayTitle: String {
         note.title.isEmpty ? "Untitled Note" : note.title
     }
 
-    private var rowLabel: String {
-        note.isPinned ? "Pinned, \(noteLabel)" : noteLabel
-    }
-
-    private var noteLabel: String {
-        guard let notebookName else { return displayTitle }
-        if let snippet { return "\(displayTitle), \(notebookName), \(snippet)" }
-        guard showModifiedDate, let modified = NoteListData.modifiedDescription(note.modifiedUnix) else {
-            return "\(displayTitle), \(notebookName)"
-        }
-        return "\(displayTitle), \(notebookName), Modified \(modified)"
+    private var excerpt: String? {
+        let text = snippet.flatMap { $0.isEmpty ? nil : $0 } ?? note.excerpt
+        if !text.isEmpty { return text }
+        return note.isKanban ? "Kanban" : nil
     }
 
     var body: some View {
-        Group {
-            if let onOpen {
-                Button(action: onOpen) {
-                    label
+        let date = NoteListData.modifiedDescription(note.modifiedUnix)
+        let excerpt = self.excerpt
+        let subtitle = [date, excerpt].compactMap { $0 }.joined(separator: "  ")
+        let rowLabel = [
+            note.isPinned ? "Pinned" : nil, displayTitle, notebookName,
+            date.map { "Modified \($0)" }, excerpt
+        ].compactMap { $0 }.joined(separator: ", ")
+
+        NavigationLink(value: note.id) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(displayTitle)
+                        .font(.body.weight(.medium))
+                        .lineLimit(1)
+                    if note.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityHidden(true)
+                    }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.primary)
-            } else {
-                NavigationLink(value: note.id) {
-                    label
+                .foregroundStyle(Color("SidebarInk"))
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(Color("SidebarMuted"))
+                        .lineLimit(1)
                 }
             }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel(rowLabel)
         .contextMenu {
-            Button {
-                model.setNotePinned(note.id, pinned: !note.isPinned)
-            } label: {
-                Label(note.isPinned ? "Unpin" : "Pin", systemImage: note.isPinned ? "pin.slash" : "pin")
-            }
+            pinAction
             Button(action: onMove) {
                 Label("Move to Notebook…", systemImage: "book.closed")
             }
@@ -190,6 +204,10 @@ struct NoteActionRow: View {
             Button(role: .destructive, action: onDelete) {
                 Label("Delete", systemImage: "trash")
             }
+        }
+        .swipeActions(edge: .leading) {
+            pinAction
+                .tint(Color.accentColor)
         }
         .swipeActions(allowsFullSwipe: false) {
             Button(role: .destructive, action: onDelete) {
@@ -206,39 +224,11 @@ struct NoteActionRow: View {
         }
     }
 
-    private var label: some View {
-        HStack(spacing: 10) {
-            Image(systemName: note.isKanban ? "rectangle.split.3x1" : "note.text")
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(displayTitle)
-                if let notebookName {
-                    HStack(spacing: 8) {
-                        Text(notebookName)
-                        if showModifiedDate, let modified = NoteListData.modifiedDescription(note.modifiedUnix) {
-                            Text("·")
-                            Text(modified)
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                if let snippet, !snippet.isEmpty {
-                    Text(snippet)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-            }
-            if note.isPinned {
-                Spacer(minLength: 0)
-                Image(systemName: "pin.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
+    private var pinAction: some View {
+        Button {
+            model.setNotePinned(note.id, pinned: !note.isPinned)
+        } label: {
+            Label(note.isPinned ? "Unpin" : "Pin", systemImage: note.isPinned ? "pin.slash" : "pin")
         }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
     }
 }

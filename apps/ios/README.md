@@ -8,9 +8,9 @@ The text editor keeps accepting typing and formatting during sync. It saves the 
 
 **New Note** immediately creates `Untitled Note` in the chosen notebook, opens it, and places the caret at the end of the body with the keyboard open. Existing notes retain their current opening behavior. Use **More Actions → Rename…** while viewing a note to change its title. This change has not yet been built or tested.
 
-Search the Notes list by title and body across notebooks; results show each notebook and a snippet, and clearing the search restores collapsed groups. Body search has not been built or tested yet. **All Notes** shows every note, newest modified first, with its notebook and relative modified date when available. Both lists keep note actions open while results update. These additions have not yet been built or tested.
+Use the list’s title menu to switch between **All Notes**, a notebook, and **Unfiled** or to manage notebooks. Pinned notes appear first, followed by newest modified notes. Each row shows a date and a one-line excerpt, and VoiceOver also reads the notebook name. The **Search** field below the title searches titles and bodies across all notebooks. Results appear in relevance order, and the previous results stay visible while the new search runs. Press Search on the keyboard to dismiss it or use **Clear Search** to return to the selected list. Swipe right to pin or unpin, or left to delete, rename, or move a note.
 
-The shared core now provides a one-line body excerpt in each note summary for future list subtitles. This change has yet to be built or tested.
+The floating **New Note** button, shown as a pencil in a square, creates a note in the selected notebook or in **Unfiled**. **More** opens **Todo**, **Calendar**, the **Kanban** filter, and **Settings**. Pull down to refresh. The list footer appears when sync needs attention and opens Settings, where the current sync status is always available. The list redesign has not yet been built or tested.
 
 ## Build on an Apple Silicon Mac
 
@@ -42,12 +42,12 @@ HamsterNut groups notes into notebooks. New notes are created at the root of `Do
 
 ### Manual verification
 
-1. Use **Add** (+), a notebook’s **New Note** action, and **Unfiled → New Note**. Check that each immediately opens `Untitled Note` in the correct group with the keyboard open and caret after the front matter. Reopen an existing note and check that it does not focus automatically. Rename the new note through **More Actions → Rename…**. Check that notebooks are sorted by name and expand and collapse individually. Notes without a notebook appear in **Unfiled** at the end.
-2. Touch and hold a notebook to rename it. Check that a blank name disables **Save**. Enter the name of another notebook with different capitalization and check that saving shows an error.
+1. Use the floating **New Note** button from **All Notes**, a notebook, and **Unfiled**. Check that each immediately opens `Untitled Note` in the correct notebook or **Unfiled**, with the keyboard open and the caret after the front matter. Reopen an existing note and check that it does not focus automatically. Rename the new note through **More Actions → Rename…**.
+2. Choose **New Notebook…** from the title menu, select the new notebook, and choose **Rename…** from the same menu. Check that a blank name disables **Save**. Enter the name of another notebook with different capitalization and check that saving shows an error.
 3. Touch and hold a note and choose **Move to Notebook…**, or swipe and choose **Move**. Check that the note appears in the destination. On iPad, move an open note and immediately type in it. Check that saving succeeds without a conflict.
-4. Delete a notebook containing notes. Check that the confirmation shows the note count and that confirming moves all its notes to Trash.
+4. Select a notebook containing notes and choose **Delete…** from the title menu. Check that the confirmation shows the note count and that confirming moves those notes to Trash and returns the list to **All Notes**.
 5. Sync with a Mac. Rename a notebook on one device while moving a note on the other. Check that both devices agree and that no conflict copy appears.
-6. Collapse a notebook, search for a title in another notebook and for `Untitled Note`, then clear the search. Check that the same notebook remains collapsed. Open, rename, move, and delete a search result. Open **All Notes** and check newest-first order, notebook names, relative dates, row actions, and Back navigation after opening a note.
+6. Select a notebook and search for text from another notebook. Check that a title match appears ahead of a newer, pinned body match. Edit the query and check that results stay visible until the new results arrive. Submit the query to dismiss the keyboard, then clear it and check that the same notebook filter returns. Check pinned-first order, date and excerpt text, the **More → Kanban** filter, and Back navigation on iPhone. On iPad, check the sidebar toggle and switch notes while editing to verify that the draft is saved or recoverable. With Full Keyboard Access and VoiceOver, verify the menus, search field and clear button, note rows, and **New Note** button. Check that the button leaves room to scroll the last row fully into view.
 
 ## Todo screen and widget (M9)
 
@@ -57,7 +57,7 @@ The English interface, Todo screen, and interactive WidgetKit widget passed CI c
 
 ### Manual verification
 
-1. With sync off and no todo notes, open **Todo** from the top of **Notes**. Check that it opens on iPhone and iPad and creates a `Todo` note under **Unfiled**. With sync enabled on a fresh vault, open **Todo** while the first sync is running. Check that it waits and uses a downloaded list if one exists.
+1. With sync off and no todo notes, open **More → Todo** from the note list. Check that it opens on iPhone and iPad and creates a `Todo` note under **Unfiled**. With sync enabled on a fresh vault, open **Todo** while the first sync is running. Check that it waits and uses a downloaded list if one exists.
 2. Add items to multiple notes with `todo: true`. Check that the screen shows all lists, includes source titles when there are multiple lists, and adds new items to the oldest list. Complete and reopen an item, edit its text, set and clear its due date, and toggle **Hide Completed**.
 3. Swipe left to delete an item and tap **Undo**. Check that its original Markdown is restored. Repeat the deletion, change that note in Files, then tap **Undo** and check that an error appears, the stale undo entry is removed, and the changed file is preserved. Repeat and edit, complete, or add a todo in the same note. Check that these changes clear its earlier undo entry. Delete an item and tap **Dismiss** to hide the bar while keeping the deletion.
 4. Add the **Todo** widget to the Home Screen in all three sizes. Add open items due yesterday, today, on a later date, and with no due date. Check that the widget orders them by due date with undated items last, shows English date labels and only open items, and shows **No todos** when empty. Verify that editing a todo in Markdown and receiving one from sync both update the widget.

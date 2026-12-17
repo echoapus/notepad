@@ -145,14 +145,14 @@ struct SidebarView: View {
             Task { @MainActor in isSearchFocused = true }
         }
         .task(id: SearchKey(query: trimmedFilter, notes: appState.notes, vaultPath: appState.vaultPath)) {
-            guard !trimmedFilter.isEmpty, let core = appState.core else {
+            let query = trimmedFilter
+            guard !query.isEmpty, let core = appState.core else {
                 searchHits = []
                 searchedQuery = ""
                 return
             }
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard !Task.isCancelled else { return }
-            let query = trimmedFilter
             let result = try? await Task.detached(priority: .userInitiated) {
                 try core.searchNotes(query: query, limit: 200)
             }.value
@@ -320,7 +320,7 @@ struct SidebarView: View {
 
     private var noteList: some View {
         let isSearching = !trimmedFilter.isEmpty
-        let hits = isSearching && searchedQuery == trimmedFilter ? currentSearchHits : []
+        let hits = isSearching ? currentSearchHits : []
         let snippets = Dictionary(uniqueKeysWithValues: hits.map { ($0.note.id, $0.snippet) })
         let notes = isSearching ? hits.map(\.note) : listedNotes
         let showsNotebookNames = appState.sidebarList == .allNotes || isSearching
