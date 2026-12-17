@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 單一筆記畫面：負責載入／自動儲存、編輯與預覽切換、字數與同步狀態選單、衝突處理與背景存檔
+/// 單一筆記畫面：負責載入／自動儲存、編輯與預覽切換、筆記操作、衝突處理與背景存檔
 @MainActor
 struct NoteScreen: View {
     @EnvironmentObject private var model: AppModel
@@ -44,15 +44,19 @@ struct NoteScreen: View {
         model.core.map(ObjectIdentifier.init)
     }
 
-    private var noteTitle: String {
-        model.summary(id: noteID)?.title ?? controller.summary?.title ?? "Note"
+    private var noteSummary: NoteSummary? {
+        model.summary(id: noteID) ?? controller.summary
     }
+
+    private var noteTitle: String { noteSummary?.title ?? "Note" }
 
     private var isKanbanNote: Bool {
         controller.summary?.isKanban ?? model.summary(id: noteID)?.isKanban ?? false
     }
 
     var body: some View {
+        let palette = editorColors(themeId: resolvedThemeID)
+        let background = Color(uiColor: UIColor(hex: palette.background) ?? .systemBackground)
         ZStack {
             if let loadError = controller.loadError, !controller.isLoaded {
                 ContentUnavailableView {
@@ -68,7 +72,7 @@ struct NoteScreen: View {
             } else if !controller.isLoaded {
                 ProgressView("Loading…")
             } else if mode == .board {
-                KanbanBoardScreen(controller: controller)
+                KanbanBoardScreen(controller: controller, cardBackground: background)
             } else if mode == .preview, let core = model.core {
                 PreviewView(
                     core: core,
@@ -84,10 +88,11 @@ struct NoteScreen: View {
                     }
                 )
             } else {
-                MarkdownTextView(controller: controller, linkableNotes: model.notes)
+                MarkdownTextView(controller: controller, linkableNotes: model.notes, palette: palette)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(background.ignoresSafeArea())
         .task(id: BacklinksKey(core: coreIdentity, revision: model.vaultRevision, mode: mode)) {
             guard mode != .board, let core = model.core else { return }
             // 編輯中每次自動存檔都可能更新，等停下來再掃描
@@ -101,11 +106,24 @@ struct NoteScreen: View {
         }
         .navigationTitle(noteTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                // 保留導覽標題供輔助使用及返回記錄使用。
+                Text(noteTitle)
+                    .lineLimit(1)
+                    .foregroundStyle(Color.clear)
+                    .accessibilityAddTraits(.isHeader)
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if mode == .board {
-                    Button("Edit as Text") { mode = .text }
-                        .disabled(controller.isEditingLocked)
+                    Button {
+                        mode = .text
+                    } label: {
+                        Label("Edit as Text", systemImage: "doc.plaintext")
+                            .labelStyle(.iconOnly)
+                    }
+                    .disabled(controller.isEditingLocked)
                 } else {
                     if isKanbanNote {
                         Button {
@@ -113,6 +131,7 @@ struct NoteScreen: View {
                             if controller.flushSaveSync() { mode = .board }
                         } label: {
                             Label("Kanban Board", systemImage: "rectangle.split.3x1")
+                                .labelStyle(.iconOnly)
                         }
                         .disabled(!controller.isLoaded || controller.isEditingLocked)
                     }
@@ -126,36 +145,31 @@ struct NoteScreen: View {
                     .disabled(!controller.isLoaded)
                 }
 
-                Menu {
-                    Button("Export HTML") { exportFormat = .html }
-                    Button("Export PDF") { exportFormat = .pdf }
-                } label: {
-                    if exportFormat == nil {
-                        Label("Export", systemImage: "square.and.arrow.up")
-                    } else {
-                        ProgressView()
-                            .accessibilityLabel("Preparing export")
-                    }
+                if exportFormat != nil {
+                    ProgressView()
+                        .accessibilityLabel("Preparing export")
+                } else {
+                    NoteMoreMenu(
+                        sync: model.sync,
+                        wordCount: controller.stats.total,
+                        shareText: controller.text,
+                        noteTitle: noteTitle,
+                        isLoaded: controller.isLoaded,
+                        isPinned: noteSummary?.isPinned,
+                        backlinks: mode == .board ? [] : backlinks,
+                        showOutline: mode == .board ? nil : {
+                            outline = noteOutline(markdown: controller.text)
+                            isShowingOutline = true
+                        },
+                        rename: {
+                            newName = noteTitle
+                            isRenaming = true
+                        },
+                        setPinned: { model.setNotePinned(noteID, pinned: $0) },
+                        export: { exportFormat = $0 },
+                        openNote: { model.openNoteLink("notepad-note:\($0)", from: controller) }
+                    )
                 }
-                .disabled(!controller.isLoaded || exportFormat != nil)
-
-                NoteMoreMenu(
-                    sync: model.sync,
-                    wordCount: controller.stats.total,
-                    shareText: controller.text,
-                    noteTitle: noteTitle,
-                    isLoaded: controller.isLoaded,
-                    backlinks: mode == .board ? [] : backlinks,
-                    showOutline: mode == .board ? nil : {
-                        outline = noteOutline(markdown: controller.text)
-                        isShowingOutline = true
-                    },
-                    rename: {
-                        newName = noteTitle
-                        isRenaming = true
-                    },
-                    openNote: { model.openNoteLink("notepad-note:\($0)", from: controller) }
-                )
             }
         }
         .sheet(item: $exportedNote) { note in
@@ -359,9 +373,12 @@ private struct NoteMoreMenu: View {
     let shareText: String
     let noteTitle: String
     let isLoaded: Bool
+    let isPinned: Bool?
     let backlinks: [NoteSummary]
     let showOutline: (() -> Void)?
     let rename: () -> Void
+    let setPinned: (Bool) -> Void
+    let export: (NoteExportFormat) -> Void
     let openNote: (String) -> Void
 
     private static let numberFormatter: NumberFormatter = {
@@ -410,8 +427,24 @@ private struct NoteMoreMenu: View {
             .accessibilityLabel("Rename Note")
             .keyboardShortcut("r", modifiers: [.command])
             .disabled(!isLoaded)
+
+            if let isPinned {
+                Button {
+                    setPinned(!isPinned)
+                } label: {
+                    Label(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin")
+                }
+                .disabled(!isLoaded)
+            }
+
+            Section {
+                Button("Export HTML") { export(.html) }
+                    .disabled(!isLoaded)
+                Button("Export PDF") { export(.pdf) }
+                    .disabled(!isLoaded)
+            }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: "ellipsis")
         }
         .accessibilityLabel("More Actions")
     }

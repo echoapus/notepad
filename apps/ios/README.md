@@ -12,6 +12,8 @@ Use the list’s title menu to switch between **All Notes**, a notebook, and **U
 
 The floating **New Note** button, shown as a pencil in a square, creates a note in the selected notebook or in **Unfiled**. **More** opens **Todo**, **Calendar**, the **Kanban** filter, and **Settings**. Pull down to refresh. The list footer appears when sync needs attention and opens Settings, where the current sync status is always available. The list redesign has not yet been built or tested.
 
+In a note, use the eye or pencil to switch between preview and editing. The title stays available to VoiceOver and Back history. The **More Actions** ellipsis opens note actions including **Pin** and **Unpin**. Editing and preview share 24 pt side margins and 16 pt of space at the top. On wide iPad layouts, the text column is centered and capped at 680 pt. The borderless keyboard bar starts with Bold, Italic, Heading 1–3, Todo, Bulleted List, Numbered List, and Link. All its buttons have at least a 44 × 44 pt target. The note screen update has not yet been built or tested.
+
 ## Build on an Apple Silicon Mac
 
 Install Xcode 15.3 or later, the matching iOS SDK and simulator runtime, Rust via rustup, and XcodeGen (`brew install xcodegen`). The project uses Swift 5 language mode (`SWIFT_VERSION: "5.0"`). Run these commands from the repository root.
@@ -70,8 +72,8 @@ The English interface, Todo screen, and interactive WidgetKit widget passed CI c
 
 The existing features passed CI compilation and await device verification. The Calendar additions below have not yet been built or tested.
 
-- Notes with `kanban: true` open as boards. Use **Edit as Text** to switch to Markdown. Touch and hold a card to edit, move, or delete it. Moving a card into the last column marks it complete, and moving it out reopens it.
+- Notes with `kanban: true` open as boards with warm column and card colors. Use **Edit as Text** to switch to Markdown. Touch and hold a card to edit, move, or delete it. Moving a card into the last column marks it complete, and moving it out reopens it.
 - **Calendar** opens a Monday-first month grid. Distinct shapes and accessibility hints mark a daily note, local note activity, and open todos due that day. Select a date to open or create its daily note, view open and completed todos due that day, toggle and undo their completion, open their source notes, and see notes created or modified on that date.
 - Type `[[` while editing to replace the row above the keyboard with matching note titles, then tap one to insert the link. This change has not been built or tested yet.
 - In Preview, follow `[[wiki links]]`. While editing or previewing, open **More Actions → Linked from** to see notes that link to the current note. The menu appears when there are backlinks.
-- Open **Export** in the note toolbar to share the saved note as an HTML or PDF file.
+- Choose **Export HTML** or **Export PDF** from **More Actions** to share the saved note. A progress indicator takes the place of the ellipsis while the file is prepared.

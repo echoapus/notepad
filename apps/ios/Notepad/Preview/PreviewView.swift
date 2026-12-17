@@ -31,9 +31,23 @@ private enum PreviewHTMLBuilder {
 
     static func buildPage(content: PreviewContent, fontCSS: String) -> (html: String, baseURL: URL?) {
         let safeDataTheme = content.dataTheme == "dark" ? "dark" : "light"
+        let margin = NoteReadingLayout.horizontalMargin
+        let columnWidth = NoteReadingLayout.maxTextWidth + 2 * margin
+        let screenCSS = fontCSS + """
+
+        @media screen {
+          main#content {
+            box-sizing: border-box;
+            max-width: \(columnWidth)px;
+            padding-inline: \(margin)px;
+            padding-top: \(NoteReadingLayout.topMargin)px;
+          }
+          main#content > :first-child { margin-top: 0; }
+        }
+        """
 
         guard let template = cachedTemplate else {
-            return (fallbackHTML(content: content, dataTheme: safeDataTheme, fontCSS: fontCSS), nil)
+            return (fallbackHTML(content: content, dataTheme: safeDataTheme, screenCSS: screenCSS), nil)
         }
 
         var page = template.html
@@ -47,7 +61,7 @@ private enum PreviewHTMLBuilder {
 
         // 2. 替換主題 CSS 變數佔位符
         if let range = page.range(of: "/*THEME_VARS*/") {
-            page.replaceSubrange(range, with: content.themeCss + fontCSS)
+            page.replaceSubrange(range, with: content.themeCss + screenCSS)
         }
 
         // 3. 最後替換正文 HTML，確保筆記原文含上述佔位字樣時不會干擾前面替換
@@ -61,7 +75,7 @@ private enum PreviewHTMLBuilder {
     private static func fallbackHTML(
         content: PreviewContent,
         dataTheme: String,
-        fontCSS: String
+        screenCSS: String
     ) -> String {
         """
         <!DOCTYPE html>
@@ -73,19 +87,19 @@ private enum PreviewHTMLBuilder {
           <title>Note Preview</title>
           <style>
             \(content.themeCss)
-            \(fontCSS)
             body {
               margin: 0;
-              padding: 1.5rem 1rem;
               background: var(--bg, #ffffff);
               color: var(--fg, #2a2320);
               font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif;
               line-height: 1.85;
             }
             main#content {
-              max-width: 80ch;
               margin: 0 auto;
+              padding-bottom: 24px;
+              overflow-wrap: break-word;
             }
+            \(screenCSS)
           </style>
         </head>
         <body>

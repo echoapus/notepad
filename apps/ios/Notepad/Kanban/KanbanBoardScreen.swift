@@ -5,6 +5,7 @@ struct KanbanBoardScreen: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.openURL) private var openURL
     @ObservedObject var controller: NoteEditorController
+    let cardBackground: Color
     @ScaledMetric(relativeTo: .body) private var columnWidth = 280.0
     @State private var form: KanbanForm?
     @State private var formError: String?
@@ -86,6 +87,7 @@ struct KanbanBoardScreen: View {
             HStack(spacing: 0) {
                 Text(column.title)
                     .font(.headline)
+                    .foregroundStyle(Color("SidebarInk"))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button {
@@ -131,7 +133,7 @@ struct KanbanBoardScreen: View {
             }
         }
         .frame(width: columnWidth)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+        .background(Color("SidebarBackground"), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func cardRow(_ board: KanbanBoard, columnIndex: Int, cardIndex: Int, snapshot: String) -> some View {
@@ -160,6 +162,7 @@ struct KanbanBoardScreen: View {
                 }
             } label: {
                 Image(systemName: card.done ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(card.done ? Color.accentColor : Color("SidebarMuted"))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -170,7 +173,7 @@ struct KanbanBoardScreen: View {
 
             Text(cardText)
                 .strikethrough(card.done)
-                .foregroundStyle(card.done ? .secondary : .primary)
+                .foregroundStyle(card.done ? Color("SidebarMuted") : Color("SidebarInk"))
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
                 .padding(.trailing, 10)
@@ -179,7 +182,7 @@ struct KanbanBoardScreen: View {
                     return .handled
                 })
         }
-        .background(.background, in: RoundedRectangle(cornerRadius: 8))
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 8))
         .contextMenu {
             Button("Edit Card") { form = edit }
                 .disabled(!canWrite)

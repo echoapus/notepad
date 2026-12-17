@@ -1,22 +1,45 @@
 import SwiftUI
 import UIKit
 
+enum NoteReadingLayout {
+    static let horizontalMargin: CGFloat = 24
+    static let topMargin: CGFloat = 16
+    static let maxTextWidth: CGFloat = 680
+
+    static func horizontalInset(for width: CGFloat) -> CGFloat {
+        max(horizontalMargin, (width - maxTextWidth) / 2)
+    }
+}
+
+private final class ReadingTextView: UITextView {
+    override func layoutSubviews() {
+        // 調整文字容器的邊距，讓捲動區維持完整寬度。
+        let margin = NoteReadingLayout.horizontalInset(for: bounds.width)
+        let insets = UIEdgeInsets(top: NoteReadingLayout.topMargin, left: margin, bottom: 24, right: margin)
+        if textContainerInset != insets {
+            textContainerInset = insets
+        }
+        super.layoutSubviews()
+    }
+}
+
 /// 將 `UITextView` 與鍵盤上方的格式輔助列包裝為 SwiftUI 檢視
 struct MarkdownTextView: UIViewRepresentable {
     @ObservedObject var controller: NoteEditorController
     let linkableNotes: [NoteSummary]
+    let palette: EditorPalette
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let textView = UITextView()
+        let textView = ReadingTextView()
         configurePlainTextEditor(textView)
         textView.delegate = context.coordinator
 
         let coordinator = context.coordinator
-        textView.inputAccessoryView = FormatAccessoryView(
+        let accessory = FormatAccessoryView(
             onFormat: { [weak coordinator] command in
                 coordinator?.controller?.applyFormatCommand(command)
             },
@@ -27,6 +50,8 @@ struct MarkdownTextView: UIViewRepresentable {
                 coordinator?.insertLink(title)
             }
         )
+        accessory.applyPalette(palette)
+        textView.inputAccessoryView = accessory
 
         coordinator.linkableNotes = linkableNotes
         coordinator.attach(textView: textView, to: controller)
@@ -34,6 +59,7 @@ struct MarkdownTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
+        (textView.inputAccessoryView as? FormatAccessoryView)?.applyPalette(palette)
         context.coordinator.linkableNotes = linkableNotes
         if context.coordinator.controller !== controller {
             context.coordinator.detach()
@@ -60,7 +86,7 @@ struct MarkdownTextView: UIViewRepresentable {
         textView.autocorrectionType = .default
         textView.spellCheckingType = .default
         textView.adjustsFontForContentSizeCategory = false
-        textView.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
+        textView.textContainer.lineFragmentPadding = 0
     }
 
     @MainActor

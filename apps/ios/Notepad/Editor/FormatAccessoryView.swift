@@ -19,20 +19,20 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
     private static let items: [FormatItem] = [
         FormatItem(label: .symbol("bold"), accessibilityLabel: "Bold", command: .bold),
         FormatItem(label: .symbol("italic"), accessibilityLabel: "Italic", command: .italic),
+        FormatItem(label: .text("H1"), accessibilityLabel: "Heading 1", command: .heading(level: 1)),
+        FormatItem(label: .text("H2"), accessibilityLabel: "Heading 2", command: .heading(level: 2)),
+        FormatItem(label: .text("H3"), accessibilityLabel: "Heading 3", command: .heading(level: 3)),
+        FormatItem(label: .symbol("checklist"), accessibilityLabel: "Todo List", command: .taskList),
+        FormatItem(label: .symbol("list.bullet"), accessibilityLabel: "Bulleted List", command: .bulletList),
+        FormatItem(label: .symbol("list.number"), accessibilityLabel: "Numbered List", command: .numberedList),
+        FormatItem(label: .symbol("link"), accessibilityLabel: "Insert Link", command: .link),
         FormatItem(label: .symbol("strikethrough"), accessibilityLabel: "Strikethrough", command: .strikethrough),
         FormatItem(
             label: .symbol("chevron.left.forwardslash.chevron.right"),
             accessibilityLabel: "Inline Code",
             command: .inlineCode
         ),
-        FormatItem(label: .text("H1"), accessibilityLabel: "Heading 1", command: .heading(level: 1)),
-        FormatItem(label: .text("H2"), accessibilityLabel: "Heading 2", command: .heading(level: 2)),
-        FormatItem(label: .text("H3"), accessibilityLabel: "Heading 3", command: .heading(level: 3)),
-        FormatItem(label: .symbol("list.bullet"), accessibilityLabel: "Bulleted List", command: .bulletList),
-        FormatItem(label: .symbol("list.number"), accessibilityLabel: "Numbered List", command: .numberedList),
-        FormatItem(label: .symbol("checklist"), accessibilityLabel: "Todo List", command: .taskList),
         FormatItem(label: .symbol("text.quote"), accessibilityLabel: "Block Quote", command: .quote),
-        FormatItem(label: .symbol("link"), accessibilityLabel: "Insert Link", command: .link),
         FormatItem(label: .symbol("curlybraces"), accessibilityLabel: "Insert Code Block", command: .codeBlock(language: "")),
         FormatItem(label: .symbol("tablecells"), accessibilityLabel: "Insert Table", command: .table(rows: 3, cols: 3)),
     ]
@@ -57,7 +57,7 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
         self.onSelectLink = onSelectLink
         super.init(
             frame: CGRect(x: 0, y: 0, width: 0, height: Self.barHeight),
-            inputViewStyle: .keyboard
+            inputViewStyle: .default
         )
         autoresizingMask = [.flexibleWidth]
         setupLayout()
@@ -68,49 +68,33 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func setupLayout() {
-        let topBorder = UIView()
-        topBorder.backgroundColor = .separator
-        topBorder.translatesAutoresizingMaskIntoConstraints = false
+    func applyPalette(_ palette: EditorPalette) {
+        backgroundColor = UIColor(hex: palette.background) ?? .systemBackground
+        tintColor = UIColor(hex: palette.foreground) ?? .label
+        linkScrollView.tintColor = UIColor(hex: palette.cursor) ?? tintColor
+    }
 
+    private func setupLayout() {
         let stackView = UIStackView()
         for item in Self.items {
             stackView.addArrangedSubview(makeFormatButton(for: item))
         }
 
-        let divider = UIView()
-        divider.backgroundColor = .separator
-        divider.translatesAutoresizingMaskIntoConstraints = false
-
         let dismissButton = makeDismissButton()
-
-        addSubview(topBorder)
-        addSubview(divider)
         addSubview(dismissButton)
 
-        let hairline: CGFloat = 0.5
         NSLayoutConstraint.activate([
-            topBorder.topAnchor.constraint(equalTo: topAnchor),
-            topBorder.leadingAnchor.constraint(equalTo: leadingAnchor),
-            topBorder.trailingAnchor.constraint(equalTo: trailingAnchor),
-            topBorder.heightAnchor.constraint(equalToConstant: hairline),
-
-            divider.widthAnchor.constraint(equalToConstant: hairline),
-            divider.heightAnchor.constraint(equalToConstant: 22),
-            divider.centerYAnchor.constraint(equalTo: centerYAnchor),
-            divider.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -4),
-
             dismissButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             dismissButton.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -6),
-            dismissButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 38),
-            dismissButton.heightAnchor.constraint(equalToConstant: 34),
+            dismissButton.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.barHeight),
+            dismissButton.heightAnchor.constraint(equalToConstant: Self.barHeight),
         ])
-        addRow(formatScrollView, stackView: stackView, below: topBorder, before: divider)
-        addRow(linkScrollView, stackView: linkStackView, below: topBorder, before: divider)
+        addRow(formatScrollView, stackView: stackView, before: dismissButton)
+        addRow(linkScrollView, stackView: linkStackView, before: dismissButton)
         linkScrollView.isHidden = true
     }
 
-    private func addRow(_ scrollView: UIScrollView, stackView: UIStackView, below: UIView, before: UIView) {
+    private func addRow(_ scrollView: UIScrollView, stackView: UIStackView, before: UIView) {
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
         scrollView.alwaysBounceHorizontal = true
@@ -123,7 +107,7 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
         scrollView.addSubview(stackView)
         addSubview(scrollView)
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: below.bottomAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: before.leadingAnchor),
@@ -148,7 +132,7 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
     }
 
     private func makeLinkButton(_ title: String) -> UIButton {
-        var config = UIButton.Configuration.gray()
+        var config = UIButton.Configuration.plain()
         config.title = title
         config.titleLineBreakMode = .byTruncatingTail
         config.buttonSize = .small
@@ -157,14 +141,16 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
             self?.onSelectLink(title)
         })
         button.accessibilityLabel = "Link to \(title)"
-        button.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.barHeight),
+            button.widthAnchor.constraint(lessThanOrEqualToConstant: 220),
+            button.heightAnchor.constraint(equalToConstant: Self.barHeight),
+        ])
         return button
     }
 
     private func makeFormatButton(for item: FormatItem) -> UIButton {
         var config = UIButton.Configuration.plain()
-        config.baseForegroundColor = .label
         config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
 
         switch item.label {
@@ -186,15 +172,14 @@ final class FormatAccessoryView: UIInputView, UIInputViewAudioFeedback {
         button.accessibilityLabel = item.accessibilityLabel
         button.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
-            button.heightAnchor.constraint(equalToConstant: 34),
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.barHeight),
+            button.heightAnchor.constraint(equalToConstant: Self.barHeight),
         ])
         return button
     }
 
     private func makeDismissButton() -> UIButton {
         var config = UIButton.Configuration.plain()
-        config.baseForegroundColor = .label
         config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
         let symbolConfig = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
         config.image = UIImage(systemName: "keyboard.chevron.compact.down", withConfiguration: symbolConfig)
