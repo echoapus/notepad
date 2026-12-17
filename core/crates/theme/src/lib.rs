@@ -323,6 +323,91 @@ mod tests {
     }
 
     #[test]
+    fn default_theme_text_has_accessible_contrast() {
+        fn luminance(hex: &str) -> f64 {
+            let rgb = u32::from_str_radix(hex.strip_prefix('#').unwrap(), 16).unwrap();
+            let linear = |shift: u32| {
+                let channel = f64::from((rgb >> shift) & 0xff) / 255.0;
+                if channel <= 0.04045 {
+                    channel / 12.92
+                } else {
+                    ((channel + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+        }
+
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let theme = get("default", appearance).unwrap();
+            let e = &theme.editor;
+            let p = &theme.preview;
+            let assert_contrast = |role: &str, foreground: &str, background: &str| {
+                let fg = luminance(foreground);
+                let bg = luminance(background);
+                let ratio = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+                assert!(
+                    ratio >= 4.5,
+                    "{} {role}: {foreground} on {background} has contrast {ratio:.2}:1",
+                    theme.id
+                );
+            };
+
+            for (role, foreground) in [
+                ("body", &e.foreground),
+                ("heading", &e.heading),
+                ("marker", &e.syntax_marker),
+                ("strong", &e.strong),
+                ("emphasis", &e.emphasis),
+                ("strikethrough", &e.strikethrough),
+                ("link", &e.link_text),
+                ("URL", &e.link_url),
+                ("list marker", &e.list_marker),
+                ("quote", &e.blockquote),
+                ("front matter", &e.front_matter),
+                ("table pipe", &e.table_pipe),
+                ("horizontal rule", &e.horizontal_rule),
+            ] {
+                assert_contrast(role, foreground, &e.background);
+            }
+            for (role, foreground, background) in [
+                ("selected text", &e.foreground, &e.selection),
+                ("inline code", &e.inline_code_fg, &e.inline_code_bg),
+                ("inline code delimiter", &e.syntax_marker, &e.inline_code_bg),
+                ("code block", &e.code_block_fg, &e.code_block_bg),
+                ("code block label", &e.code_block_label, &e.code_block_bg),
+                ("code fence", &e.syntax_marker, &e.code_block_bg),
+                ("Mermaid source", &e.code_block_fg, &e.mermaid_bg),
+                ("Mermaid fence", &e.syntax_marker, &e.mermaid_bg),
+                ("preview inline code", &p.inline_code_fg, &p.inline_code_bg),
+                ("preview code", &p.code_fg, &p.code_bg),
+                ("preview code label", &p.code_label_fg, &p.code_header_bg),
+                ("preview copy status", &p.accent, &p.code_header_bg),
+                ("preview code hover", &p.fg, &p.code_bg),
+            ] {
+                assert_contrast(role, foreground, background);
+            }
+            for background in [
+                &p.bg,
+                &p.blockquote_bg,
+                &p.table_header_bg,
+                &p.table_stripe_bg,
+                &p.mermaid_bg,
+            ] {
+                for (role, foreground) in [
+                    ("preview body", &p.fg),
+                    ("preview heading", &p.heading_fg),
+                    ("preview muted text", &p.muted_fg),
+                    ("preview quote", &p.blockquote_fg),
+                    ("preview link", &p.link_fg),
+                    ("preview link hover", &p.link_hover_fg),
+                ] {
+                    assert_contrast(role, foreground, background);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn all_builtin_themes_reference_valid_syntect_themes() {
         for theme in list() {
             assert!(

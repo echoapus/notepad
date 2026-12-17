@@ -93,6 +93,7 @@ targets:
         PRODUCT_NAME: HamsterNut
         PRODUCT_MODULE_NAME: Notepad
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         PRODUCT_BUNDLE_IDENTIFIER: com.local.notepad.ios
         SWIFT_VERSION: "5.0"  # Swift 5 language mode (compiler from Xcode 15.3+)
         # build-core.sh 只產生 arm64 模擬器版本

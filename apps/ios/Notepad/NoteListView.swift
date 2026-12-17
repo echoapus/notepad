@@ -77,7 +77,7 @@ struct NoteListView: View {
                         Button { prompt(.renameNotebook(notebook)) } label: {
                             Label("Rename", systemImage: "pencil")
                         }
-                        .tint(.blue)
+                        .tint(Color.accentColor)
                     }
                 }
 

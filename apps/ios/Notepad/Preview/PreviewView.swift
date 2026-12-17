@@ -23,9 +23,9 @@ private enum PreviewHTMLBuilder {
         return BundleTemplate(html: html, baseURL: folderURL)
     }()
 
-    /// 預覽沿用編輯器字級：預設 17 點對應預覽原本的 16px
+    /// 預覽沿用編輯器字級：預設 17 點對應預覽的 17px
     static func fontCSS(size: Double) -> String {
-        let pixels = (16 * size / 17.0 * 10).rounded() / 10
+        let pixels = (size * 10).rounded() / 10
         return "\n@media screen { body { font-size: \(pixels)px; } }"
     }
 
@@ -78,9 +78,9 @@ private enum PreviewHTMLBuilder {
               margin: 0;
               padding: 1.5rem 1rem;
               background: var(--bg, #ffffff);
-              color: var(--fg, #1f2328);
+              color: var(--fg, #2a2320);
               font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif;
-              line-height: 1.75;
+              line-height: 1.85;
             }
             main#content {
               max-width: 80ch;

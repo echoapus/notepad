@@ -23,15 +23,15 @@ button:hover:not(:disabled), select:hover:not(:disabled) { background: var(--hov
 button[aria-pressed="true"], .selected { background: var(--selected); }
 
 .app {
-    --surface: #fff;
-    --panel: #f3f4f6;
-    --hover: #e7ebf0;
-    --line: #c8cdd4;
-    --text: #202632;
-    --muted: #505b6d;
-    --accent: #1454a0;
-    --selected: #dceafb;
-    --notice: #fff1d2;
+    --surface: #ffffff;
+    --panel: #f8f5f1;
+    --hover: #f3ede6;
+    --line: #ebe4dc;
+    --text: #2a2320;
+    --muted: #6f6156;
+    --accent: #8a4b1f;
+    --selected: #efe6dc;
+    --notice: #f3dfc9;
     display: grid;
     grid-template-columns: minmax(205px, 252px) minmax(0, 1fr);
     height: 100vh;
@@ -40,16 +40,21 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
     color-scheme: light;
 }
 .app.dark {
-    --surface: #202329;
-    --panel: #292e36;
-    --hover: #383e48;
-    --line: #555e6b;
-    --text: #f0f2f6;
-    --muted: #c4cbd6;
-    --accent: #93c3ff;
-    --selected: #263f63;
-    --notice: #4c3b22;
+    --surface: #1f1b18;
+    --panel: #191613;
+    --hover: #29231e;
+    --line: #342d28;
+    --text: #ece5dd;
+    --muted: #a89b8f;
+    --accent: #f0a04b;
+    --selected: #322a24;
+    --notice: #57402a;
     color-scheme: dark;
+}
+
+.app input::placeholder {
+    color: var(--muted);
+    opacity: 1;
 }
 
 .app.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
@@ -156,7 +161,7 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
     overflow-y: scroll;
     tab-size: 4;
     overflow-anchor: none;
-    font: var(--editor-font-size, 15px)/1.58 Consolas, "Cascadia Mono", monospace;
+    font: var(--editor-font-size, 16px)/1.8 Consolas, "Cascadia Mono", monospace;
     font-variant-ligatures: none;
 }
 .editor pre { pointer-events: none; scrollbar-color: transparent transparent; }

@@ -198,11 +198,11 @@ struct NoteActionRow: View {
             Button(action: onRename) {
                 Label("Rename", systemImage: "pencil")
             }
-            .tint(.blue)
+            .tint(Color.accentColor)
             Button(action: onMove) {
                 Label("Move", systemImage: "book.closed")
             }
-            .tint(.indigo)
+            .tint(Color.accentColor)
         }
     }
 

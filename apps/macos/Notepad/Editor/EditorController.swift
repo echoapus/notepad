@@ -86,10 +86,10 @@ final class EditorController: ObservableObject {
 
     // MARK: - Configuration & Dependencies
 
-    static let defaultFontSize: CGFloat = 14
+    static let defaultFontSize: CGFloat = 16
     static let minFontSize: CGFloat = 10
     static let maxFontSize: CGFloat = 32
-    static let defaultLineSpacing: CGFloat = 1.0
+    static let defaultLineSpacing: CGFloat = 1.6
     static let lineSpacingChoices: [CGFloat] = [1.0, 1.3, 1.6]
     static let defaultMaxLineWidth: Int = 80
     static let minMaxLineWidth: Int = 60
@@ -1657,7 +1657,11 @@ final class EditorController: ObservableObject {
             textView.badgeForegroundColor = foreground
             textView.textColor = foreground
             textView.insertionPointColor = cursor
-            textView.selectedTextAttributes = [.backgroundColor: selectionColor]
+            var selectionAttributes: [NSAttributedString.Key: Any] = [.backgroundColor: selectionColor]
+            if themeID == "default-light" || themeID == "default-dark" {
+                selectionAttributes[.foregroundColor] = foreground
+            }
+            textView.selectedTextAttributes = selectionAttributes
             textView.needsDisplay = true
         }
     }

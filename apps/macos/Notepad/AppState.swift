@@ -183,10 +183,10 @@ final class AppState: ObservableObject {
     @Published var errorMessage: String?
     @Published var isShowingError: Bool = false
 
-    static let defaultEditorFontSize: Double = 14
+    static let defaultEditorFontSize = Double(EditorController.defaultFontSize)
     static let minEditorFontSize: Double = 10
     static let maxEditorFontSize: Double = 32
-    static let defaultEditorLineSpacing: Double = 1.0
+    static let defaultEditorLineSpacing = Double(EditorController.defaultLineSpacing)
     static let editorLineSpacingChoices: [Double] = [1.0, 1.3, 1.6]
     static let defaultEditorMaxLineWidth: Int = 80
     static let minEditorMaxLineWidth: Int = 60

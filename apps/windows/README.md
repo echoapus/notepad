@@ -2,6 +2,8 @@
 
 Phase 1 covers notebooks, multiple editor tabs, Markdown formatting and preview, light and dark themes, and trash. The app creates its vault at `%USERPROFILE%\Documents\Notepad` on first launch. It uses the repository's Rust core and stores notes as UTF-8 Markdown.
 
+The interface uses hazel brown in light mode and hamster orange in dark mode. The editor and its highlighting layer both default to 16 px with a 1.8 line height. Markdown preview defaults to 17 px with a 1.85 line height. These appearance changes have yet to be built or tested.
+
 Phase 2 implements WebDAV and local folder sync. Phase 3 adds Kanban boards and the All Notes, Kanban, Todo, and Calendar sidebar shortcuts. In Markdown preview, click a resolved wiki link such as `[[Note title]]` or a title under **Linked from** to open that note in a tab. Trash supports restoring notes, permanently deleting individual notes, and emptying Trash. **Export HTML** saves a standalone HTML file to `%USERPROFILE%\Downloads` and reveals it in File Explorer. Use **Print / Save as PDF** in preview to open the print dialog.
 
 The text editor keeps accepting typing and formatting during sync. Draft saves wait until sync ends, then merge clean disk changes; conflicts keep the draft for the disk-change actions. This change has not yet been built or tested.

@@ -27,7 +27,7 @@ const SIDEBAR_KEY: &str = "notepad.sidebar-collapsed";
 
 pub(crate) const MIN_FONT_SIZE: u32 = 10;
 pub(crate) const MAX_FONT_SIZE: u32 = 32;
-const DEFAULT_FONT_SIZE: u32 = 15;
+const DEFAULT_FONT_SIZE: u32 = 16;
 
 pub(crate) const TODO_TAB: &str = "shortcut:todo";
 pub(crate) const CALENDAR_TAB: &str = "shortcut:calendar";

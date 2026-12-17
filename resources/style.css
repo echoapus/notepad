@@ -2,54 +2,54 @@
 
 /* 預設淺色主題變數（與 resources/themes/default-light.toml 一致；使用 :where 保持 0 權重，確保 #theme-vars 的 :root 規則必定覆寫） */
 :where(:root) {
-  --accent: #0969da;
+  --accent: #8a4b1f;
   --bg: #ffffff;
-  --blockquote-bg: #f6f8fa;
-  --blockquote-border: #d0d7de;
-  --blockquote-fg: #57606a;
-  --border: #d0d7de;
-  --code-bg: #f6f8fa;
-  --code-border: #d0d7de;
-  --code-fg: #1f2328;
-  --code-header-bg: #eaeef2;
-  --code-label: #57606a;
-  --fg: #1f2328;
-  --heading: #1f2328;
-  --inline-code-bg: #eff1f3;
-  --inline-code-fg: #1f2328;
-  --link: #0969da;
-  --link-hover: #0550ae;
-  --mermaid-bg: #f6f8fa;
-  --muted: #656d76;
-  --table-border: #d0d7de;
-  --table-header-bg: #f6f8fa;
-  --table-stripe-bg: #f6f8fa;
+  --blockquote-bg: #fbf8f5;
+  --blockquote-border: #ebe4dc;
+  --blockquote-fg: #6f6156;
+  --border: #ebe4dc;
+  --code-bg: #fbf8f5;
+  --code-border: #ebe4dc;
+  --code-fg: #2a2320;
+  --code-header-bg: #f8f5f1;
+  --code-label: #6f6156;
+  --fg: #2a2320;
+  --heading: #2a2320;
+  --inline-code-bg: #fbf8f5;
+  --inline-code-fg: #2a2320;
+  --link: #8a4b1f;
+  --link-hover: #8a4b1f;
+  --mermaid-bg: #fbf8f5;
+  --muted: #6f6156;
+  --table-border: #ebe4dc;
+  --table-header-bg: #f8f5f1;
+  --table-stripe-bg: #fbf8f5;
 }
 
 /* 預設深色主題變數（與 resources/themes/default-dark.toml 一致；同樣保持 0 權重） */
 :where(:root[data-theme="dark"]) {
-  --accent: #58a6ff;
-  --bg: #0d1117;
-  --blockquote-bg: #161b22;
-  --blockquote-border: #30363d;
-  --blockquote-fg: #8b949e;
-  --border: #30363d;
-  --code-bg: #161b22;
-  --code-border: #30363d;
-  --code-fg: #e6edf3;
-  --code-header-bg: #21262d;
-  --code-label: #8b949e;
-  --fg: #e6edf3;
-  --heading: #f0f6fc;
-  --inline-code-bg: #21262d;
-  --inline-code-fg: #e6edf3;
-  --link: #58a6ff;
-  --link-hover: #79c0ff;
-  --mermaid-bg: #161b22;
-  --muted: #8b949e;
-  --table-border: #30363d;
-  --table-header-bg: #161b22;
-  --table-stripe-bg: #161b22;
+  --accent: #f0a04b;
+  --bg: #1f1b18;
+  --blockquote-bg: #25201c;
+  --blockquote-border: #342d28;
+  --blockquote-fg: #a89b8f;
+  --border: #342d28;
+  --code-bg: #25201c;
+  --code-border: #342d28;
+  --code-fg: #ece5dd;
+  --code-header-bg: #29231e;
+  --code-label: #a89b8f;
+  --fg: #ece5dd;
+  --heading: #ece5dd;
+  --inline-code-bg: #25201c;
+  --inline-code-fg: #ece5dd;
+  --link: #f0a04b;
+  --link-hover: #f0a04b;
+  --mermaid-bg: #25201c;
+  --muted: #a89b8f;
+  --table-border: #342d28;
+  --table-header-bg: #29231e;
+  --table-stripe-bg: #25201c;
 }
 
 :root {
@@ -79,9 +79,13 @@ body {
   color: var(--fg);
   font-family: var(--font-sans);
   font-size: 16px;
-  line-height: 1.75;
+  line-height: 1.85;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+body {
+  font-size: 17px;
 }
 
 /* 內文區限制約 40 個中文字／80 個英文字寬並置中 */
@@ -117,13 +121,11 @@ h6 {
 h1 {
   font-size: 1.875em;
   padding-bottom: 0.3em;
-  border-bottom: 1px solid var(--border);
 }
 
 h2 {
   font-size: 1.5em;
   padding-bottom: 0.25em;
-  border-bottom: 1px solid var(--border);
 }
 
 h3 {

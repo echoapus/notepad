@@ -1197,7 +1197,7 @@ final class NoteEditorController: ObservableObject {
         let totalLength = textStorage.length
         let baseFont = resolvedFont(size: baseFontSize, monospace: false, bold: false, italic: false)
         let baseForeground = UIColor(hex: palette.foreground) ?? .label
-        let baseParagraphStyle = makeBaseParagraphStyle()
+        let baseParagraphStyle = makeBaseParagraphStyle(font: baseFont)
         let baseAttributes: [NSAttributedString.Key: Any] = [
             .font: baseFont,
             .foregroundColor: baseForeground,
@@ -1347,9 +1347,9 @@ final class NoteEditorController: ObservableObject {
         return finalFont
     }
 
-    private func makeBaseParagraphStyle() -> NSParagraphStyle {
+    private func makeBaseParagraphStyle(font: UIFont) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = 4
+        style.lineSpacing = font.pointSize * 1.8 - font.lineHeight
         return style
     }
 
@@ -1387,7 +1387,7 @@ final class NoteEditorController: ObservableObject {
         guard let textView else { return }
         let baseFont = resolvedFont(size: baseFontSize, monospace: false, bold: false, italic: false)
         let foreground = UIColor(hex: palette.foreground) ?? .label
-        let paragraphStyle = makeBaseParagraphStyle()
+        let paragraphStyle = makeBaseParagraphStyle(font: baseFont)
         textView.typingAttributes = [
             .font: baseFont,
             .foregroundColor: foreground,

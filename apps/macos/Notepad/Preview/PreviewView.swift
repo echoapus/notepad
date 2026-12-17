@@ -50,9 +50,9 @@ private enum PreviewHTMLBuilder {
         return BundleTemplate(html: html, baseURL: folderURL)
     }()
 
-    /// 預覽沿用編輯器字型與字級：預設 14 點對應預覽原本的 16px
+    /// 預覽沿用編輯器字型與字級：預設 16 點對應預覽的 17px
     static func fontCSS(family: String, size: Double) -> String {
-        let pixels = (16 * size / AppState.defaultEditorFontSize * 10).rounded() / 10
+        let pixels = (17 * size / AppState.defaultEditorFontSize * 10).rounded() / 10
         let name = family.filter { !"\"\\<>;{}".contains($0) }
         let stack = name.isEmpty ? "" : "font-family: \"\(name)\", var(--font-sans);"
         // 字級只套用在螢幕上，列印沿用 style.css 的列印字級
@@ -102,9 +102,10 @@ private enum PreviewHTMLBuilder {
               margin: 0;
               padding: 2rem 1.5rem;
               background: var(--bg, #ffffff);
-              color: var(--fg, #1f2328);
+              color: var(--fg, #2a2320);
               font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif;
-              line-height: 1.75;
+              font-size: 17px;
+              line-height: 1.85;
             }
             main#content {
               max-width: 80ch;
