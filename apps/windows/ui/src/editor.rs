@@ -10,13 +10,14 @@ use notepad_windows_api::{
 use serde_json::json;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{HtmlTextAreaElement, KeyboardEvent};
+use web_sys::{FocusEvent, HtmlTextAreaElement, KeyboardEvent};
 
 use crate::bridge::{
     self, delay, invoke, io_error, print_preview, replace_merged_text, replace_text, reveal_offset,
     show_preview_heading,
 };
 use crate::editor_keys::{byte_offset, key_edit, link_edit, link_query, link_titles};
+use crate::sidebar::focus_left;
 use crate::state::{App, DiskChange, Mode};
 use crate::sync_view::modal;
 
@@ -46,12 +47,61 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     let spans = RwSignal::new(None::<(String, String, Vec<StyledSpan>)>);
     let preview_url = RwSignal::new(None::<String>);
     let backlinks = RwSignal::new(Vec::<NoteSummary>::new());
-    let stats = RwSignal::new(0);
     let cursor = RwSignal::new(0);
     let format = RwSignal::new(FormatStateInfo::default());
     let leave_editor = RwSignal::new(false);
     let composing = RwSignal::new(false);
     let links = RwSignal::new(None::<LinkCompletion>);
+    let print_on_load = RwSignal::new(false);
+    let floating_format = RwSignal::new(false);
+    let selection_revision = RwSignal::new(0_u32);
+    let pending_save = Memo::new(move |_| {
+        tab()
+            .filter(|tab| tab.dirty() && tab.disk.is_none())
+            .map(|tab| tab.edit)
+    });
+    let overdue_save = RwSignal::new(None::<u64>);
+    Effect::new(move |_| {
+        overdue_save.set(None);
+        if let Some(edit) = pending_save.get() {
+            spawn_local(async move {
+                delay(2000).await;
+                if pending_save.try_get_untracked() == Some(Some(edit)) {
+                    overdue_save.set(Some(edit));
+                }
+            });
+        }
+    });
+    let hide_format = move || {
+        selection_revision.update(|revision| *revision = revision.wrapping_add(1));
+        floating_format.set(false);
+    };
+    let settle_selection = move || {
+        let Some(editor) = textarea.get_untracked() else {
+            return;
+        };
+        let range = selection(&editor);
+        if range.0 == range.1 || composing.get_untracked() || untrack(|| app.editor_locked()) {
+            hide_format();
+            return;
+        }
+        hide_format();
+        let revision = selection_revision.get_untracked();
+        spawn_local(async move {
+            delay(150).await;
+            if selection_revision.try_get_untracked() == Some(revision)
+                && preview.try_get_untracked() == Some(false)
+                && composing.try_get_untracked() == Some(false)
+                && !untrack(|| app.editor_locked())
+                && links.with_untracked(Option::is_none)
+                && document().active_element().as_ref()
+                    == Some(editor.unchecked_ref::<web_sys::Element>())
+                && selection(&editor) == range
+            {
+                floating_format.set(true);
+            }
+        });
+    };
     // 按 Esc 關閉的那個 `[[`，離開它之前不再自動開啟
     let dismissed_link = RwSignal::new(None::<u32>);
 
@@ -66,6 +116,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
         if editor.value() == value {
             return;
         }
+        hide_format();
         let (start, end) = selection(&editor);
         let top = editor.scroll_top();
         let left = editor.scroll_left();
@@ -84,22 +135,6 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     Effect::new(move |_| {
         let value = text.get();
         let theme_id = app.theme_id.get();
-        let stats_text = value.clone();
-        spawn_local(async move {
-            delay(90).await;
-            let current = || text.try_get_untracked().as_deref() == Some(stats_text.as_str());
-            if !current() {
-                return;
-            }
-            let result = invoke::<WordStats>("word_stats", json!({ "text": stats_text })).await;
-            if current() {
-                match result {
-                    Ok(result) => stats.set(result.total),
-                    Err(error) => app.report(error),
-                }
-            }
-        });
-
         if !preview.get() {
             spawn_local(async move {
                 delay(65).await;
@@ -127,7 +162,13 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     });
 
     Effect::new(move |_| {
+        preview.track();
+        hide_format();
+    });
+
+    Effect::new(move |_| {
         if !preview.get() {
+            print_on_load.set(false);
             preview_url.set(None);
             return;
         }
@@ -220,6 +261,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     let sync_scroll = move || {
         if let (Some(editor), Some(layer)) = (textarea.get_untracked(), overlay.get_untracked()) {
             layer.set_scroll_top(editor.scroll_top());
+            layer.set_scroll_left(editor.scroll_left());
         }
     };
     let update_cursor = move || {
@@ -289,12 +331,17 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
         let Some(editor) = textarea.get_untracked() else {
             return;
         };
-        if untrack(|| app.editor_locked()) || preview.get_untracked() {
+        if composing.get_untracked() || untrack(|| app.editor_locked()) || preview.get_untracked() {
             return;
         }
         let value = editor.value();
         let (start, end) = selection(&editor);
         let id = note_id.get_value();
+        if floating_format.get_untracked() {
+            // Return keyboard focus before hiding the button that invoked formatting.
+            let _ = editor.focus();
+        }
+        hide_format();
         spawn_local(async move {
             match invoke::<TextEdit>(
                 "apply_format",
@@ -309,6 +356,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                         && !app.show_trash.get_untracked()
                         && !untrack(|| app.editor_locked())
                         && preview.try_get_untracked() == Some(false)
+                        && composing.try_get_untracked() == Some(false)
                         && editor.value() == value
                         && selection(&editor) == (start, end) =>
                 {
@@ -352,38 +400,71 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
         }
     };
 
-    let toolbar = [
-        ("Bold", "Ctrl+B", FormatCommand::Bold),
-        ("Italic", "Ctrl+I", FormatCommand::Italic),
-        ("Strike", "Ctrl+Shift+X", FormatCommand::Strikethrough),
-        ("Inline Code", "Ctrl+Shift+E", FormatCommand::InlineCode),
-        ("Bullets", "", FormatCommand::BulletList),
-        ("Numbers", "", FormatCommand::NumberedList),
-        ("Tasks", "", FormatCommand::TaskList),
-        ("Quote", "", FormatCommand::Quote),
-        ("Link", "Ctrl+K", FormatCommand::Link),
-        ("Table", "", FormatCommand::Table { rows: 2, cols: 2 }),
-        (
-            "Code Block",
-            "Ctrl+Shift+C",
-            FormatCommand::CodeBlock {
-                language: String::new(),
-            },
-        ),
-        ("Mermaid", "", FormatCommand::Mermaid),
-    ];
-    let toolbar_buttons = toolbar
+    let selection_tools = || {
+        [
+            ("Bold", "Ctrl+B", FormatCommand::Bold),
+            ("Italic", "Ctrl+I", FormatCommand::Italic),
+            (
+                "Strikethrough",
+                "Ctrl+Shift+X",
+                FormatCommand::Strikethrough,
+            ),
+            ("Heading 1", "Ctrl+1", FormatCommand::Heading { level: 1 }),
+            ("Heading 2", "Ctrl+2", FormatCommand::Heading { level: 2 }),
+            ("Heading 3", "Ctrl+3", FormatCommand::Heading { level: 3 }),
+            ("Inline Code", "Ctrl+Shift+E", FormatCommand::InlineCode),
+            ("Bulleted List", "", FormatCommand::BulletList),
+            ("Todo List", "", FormatCommand::TaskList),
+            ("Link", "Ctrl+K", FormatCommand::Link),
+        ]
+    };
+    let format_button = move |(label, shortcut, command): (
+        &'static str,
+        &'static str,
+        FormatCommand,
+    )| {
+        let command_state = command.clone();
+        view! {
+            <button type="button" disabled=move || app.editor_locked() || composing.get()
+                aria-pressed=move || format.with(|state| pressed(state, &command_state)).map(|value| value.to_string())
+                title=shortcut
+                on:click=move |_| apply(command.clone())>{label}</button>
+        }
+    };
+    let selection_buttons = selection_tools()
         .into_iter()
-        .map(|(label, shortcut, command)| {
-            let command_state = command.clone();
-            view! {
-                <button type="button" disabled=move || app.editor_locked()
-                    aria-pressed=move || format.with(|state| pressed(state, &command_state)).map(|value| value.to_string())
-                    title=shortcut
-                    on:click=move |_| apply(command.clone())>{label}</button>
-            }
-        })
+        .map(format_button)
         .collect_view();
+    let menu_format_buttons = move || {
+        selection_tools()
+            .into_iter()
+            .chain([
+                ("Numbered List", "", FormatCommand::NumberedList),
+                ("Quote", "", FormatCommand::Quote),
+                ("Body", "Ctrl+Alt+0", FormatCommand::Heading { level: 0 }),
+                ("Heading 4", "", FormatCommand::Heading { level: 4 }),
+                ("Heading 5", "", FormatCommand::Heading { level: 5 }),
+                ("Heading 6", "", FormatCommand::Heading { level: 6 }),
+            ])
+            .map(format_button)
+            .collect_view()
+    };
+    let insert_buttons = move || {
+        [
+            ("Table", "", FormatCommand::Table { rows: 2, cols: 2 }),
+            (
+                "Code Block",
+                "Ctrl+Shift+C",
+                FormatCommand::CodeBlock {
+                    language: String::new(),
+                },
+            ),
+            ("Mermaid", "", FormatCommand::Mermaid),
+        ]
+        .into_iter()
+        .map(format_button)
+        .collect_view()
+    };
 
     view! {
         <section class="note-panel" id="note-panel" role="tabpanel"
@@ -393,39 +474,44 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                 palette.background, palette.foreground, palette.selection, palette.cursor,
             )))>
             <header class="editor-tools">
-                <div class="format-tools" role="group" aria-label="Markdown formatting" hidden=move || preview.get()>
-                    {toolbar_buttons}
-                    <select aria-label="Heading style" disabled=move || app.editor_locked()
-                        prop:value=move || format.with(|value| value.heading.to_string())
-                        on:change=move |event| if let Ok(level) = event_target_value(&event).parse() {
-                            apply(FormatCommand::Heading { level });
-                        }>
-                        <option value="0">"Body"</option>
-                        <option value="1">"Heading 1"</option>
-                        <option value="2">"Heading 2"</option>
-                        <option value="3">"Heading 3"</option>
-                        <option value="4">"Heading 4"</option>
-                        <option value="5">"Heading 5"</option>
-                        <option value="6">"Heading 6"</option>
-                    </select>
-                    <label class="image-picker">
-                        "Image"
-                        <input type="file" accept=".png,.apng,.jpg,.jpeg,.gif,.webp,.svg,.avif,.bmp,.ico" aria-label="Insert image"
-                            disabled=move || app.busy.get()
-                            on:change=move |event| insert_image(app, note_id.get_value(), textarea, &event)/>
-                    </label>
-                </div>
-                <button type="button" class="outline-button" on:click=move |_| open_outline()>"Outline"</button>
-                <button type="button" class="preview-toggle" aria-keyshortcuts="Control+P"
+                <button type="button" on:click=move |_| open_outline()>"Outline"</button>
+                <button type="button" aria-keyshortcuts="Control+P"
                     disabled=move || app.busy.get()
                     aria-pressed=move || preview.get().to_string()
-                    on:click=move |_| { note_id.with_value(|id| app.toggle_preview(id)); }>
+                    on:click=move |_| {
+                        hide_format();
+                        print_on_load.set(false);
+                        note_id.with_value(|id| app.toggle_preview(id));
+                    }>
                     {move || if preview.get() { "Edit" } else if tab().is_some_and(|tab| tab.summary.is_kanban) { "Board" } else { "Preview" }}
                 </button>
-                <Show when=move || preview.get()>
-                    <button type="button" disabled=move || preview_url.with(Option::is_none)
-                        on:click=move |_| print_preview()>"Print / Save as PDF"</button>
-                </Show>
+                <MoreActions app=app id=note_id.get_value()>
+                    <div class="editor-action-section" role="group" aria-label="Insert"
+                        hidden=move || preview.get()>
+                        <span>"Insert"</span>
+                        <label class="image-picker">
+                            "Image"
+                            <input type="file" accept=".png,.apng,.jpg,.jpeg,.gif,.webp,.svg,.avif,.bmp,.ico" aria-label="Insert image"
+                                disabled=move || app.busy.get() || composing.get()
+                                on:change=move |event| insert_image(app, note_id.get_value(), textarea, &event)/>
+                        </label>
+                        {insert_buttons()}
+                    </div>
+                    <details class="editor-menu-format" hidden=move || preview.get()>
+                        <summary>"Format"</summary>
+                        <div class="editor-menu-grid">{menu_format_buttons()}</div>
+                    </details>
+                    <button type="button"
+                        hidden=move || tab().is_some_and(|tab| tab.summary.is_kanban && !preview.get())
+                        disabled=move || app.busy.get() || composing.get() || (preview.get() && preview_url.with(Option::is_none))
+                        on:click=move |_| {
+                            if preview.get_untracked() {
+                                print_preview();
+                            } else if note_id.with_value(|id| app.toggle_preview(id)) {
+                                print_on_load.set(true);
+                            }
+                        }>"Print / Save as PDF"</button>
+                </MoreActions>
             </header>
             <Show when=move || tab().is_some_and(|tab| tab.disk.is_some())>
                 <div class="notice conflict" role="alert">
@@ -463,7 +549,12 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                     <button type="button" on:click=move |_| show_outline.set(false)>"Close"</button>
                 </div>
             </dialog>
-            <div class="editor" hidden=move || preview.get()>
+            <div class="editor" hidden=move || preview.get()
+                on:focusout=move |event: FocusEvent| {
+                    if focus_left(&event) {
+                        hide_format();
+                    }
+                }>
                 <div class="editor-stack">
                     <pre aria-hidden="true" node_ref=overlay>
                         {move || {
@@ -480,10 +571,11 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                         "\u{200b}"
                     </pre>
                     <textarea node_ref=textarea aria-label="Markdown editor"
-                        aria-description="Inside code blocks, Tab indents. Press Escape, then Tab to move focus."
+                        aria-description="After selecting text, press Tab to reach formatting. Inside code blocks, Tab indents. Press Escape, then Tab to move focus."
                         spellcheck="false" wrap="soft" prop:value=move || text.get_untracked()
                         readonly=move || app.editor_locked()
                         on:compositionstart=move |_| {
+                            hide_format();
                             composing.set(true);
                             links.set(None);
                             app.start_composition(note_id.get_value());
@@ -496,24 +588,50 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                             app.end_composition(&note_id.get_value());
                             update_links(true);
                         }
-                        on:scroll=move |_| sync_scroll()
-                        on:select=move |_| { update_cursor(); update_links(false); }
+                        on:scroll=move |_| { hide_format(); sync_scroll(); }
+                        on:select=move |_| {
+                            if textarea.get_untracked().is_some_and(|editor| {
+                                let (start, end) = selection(&editor);
+                                start == end
+                            }) {
+                                hide_format();
+                            }
+                            update_cursor();
+                            update_links(false);
+                        }
+                        on:pointerdown=move |_| hide_format()
+                        on:mouseup=move |_| { update_links(false); settle_selection(); }
                         aria-controls="link-completions"
                         aria-activedescendant=move || links.with(|links| links.as_ref().map(|links| format!("link-{}", links.selected)))
                         on:blur=move |_| links.set(None)
                         on:click=move |_| { update_cursor(); update_links(false); }
-                        on:keyup=move |_| { update_cursor(); update_links(false); }
+                        on:keyup=move |event: KeyboardEvent| {
+                            update_cursor();
+                            update_links(false);
+                            if !event.is_composing() && selection_key(&event.key(), event.shift_key(), event.ctrl_key()) {
+                                settle_selection();
+                            } else if textarea.get_untracked().is_some_and(|editor| {
+                                let (start, end) = selection(&editor);
+                                start == end
+                            }) {
+                                hide_format();
+                            }
+                        }
                         on:input=move |event| {
+                            hide_format();
                             note_id.with_value(|id| app.edit(id.clone(), event_target_value(&event)));
                             update_cursor();
                             update_links(true);
                             sync_scroll();
                         }
                         on:keydown=move |event: KeyboardEvent| {
-                            if event.is_composing() || untrack(|| app.editor_locked()) {
+                            if event.is_composing() || composing.get_untracked() || untrack(|| app.editor_locked()) {
                                 return;
                             }
                             let key = event.key();
+                            if key == "Escape" {
+                                hide_format();
+                            }
                             let plain = !event.ctrl_key() && !event.alt_key() && !event.meta_key() && !event.shift_key();
                             if let Some(current) = links.get_untracked().filter(|_| plain) {
                                 match key.as_str() {
@@ -546,7 +664,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                 leave_editor.set(true);
                                 return;
                             }
-                            let skip_tab = leave_editor.get_untracked() && key == "Tab";
+                            let skip_tab = key == "Tab" && leave_editor.get_untracked();
                             leave_editor.set(false);
                             if skip_tab {
                                 return;
@@ -565,6 +683,22 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                 }
                             }
                         }/>
+                    <div class="floating-format" role="group" aria-label="Format selection"
+                        hidden=move || !floating_format.get() || app.editor_locked()
+                        on:pointerdown=move |event| event.prevent_default()
+                        on:keydown=move |event: KeyboardEvent| {
+                            if event.key() == "Escape" {
+                                event.prevent_default();
+                                event.stop_propagation();
+                                if let Some(editor) = textarea.get_untracked() {
+                                    let _ = editor.focus();
+                                }
+                                hide_format();
+                                leave_editor.set(true);
+                            }
+                        }>
+                        {selection_buttons}
+                    </div>
                     <ul id="link-completions" class="link-completions" role="listbox" aria-label="Link to note"
                         hidden=move || links.with(Option::is_none)>
                         {move || links.get().map(|links| links.titles.into_iter().enumerate().map(|(index, title)| {
@@ -582,7 +716,13 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             <Show when=move || preview.get()>
                 {move || preview_url.get().map(|url| view! {
                     <iframe class="preview" title="Markdown preview" src=url
-                        sandbox="allow-scripts allow-same-origin allow-modals" allow="clipboard-write"/>
+                        sandbox="allow-scripts allow-same-origin allow-modals" allow="clipboard-write"
+                        on:load=move |_| {
+                            if print_on_load.get_untracked() {
+                                print_on_load.set(false);
+                                print_preview();
+                            }
+                        }/>
                 })}
             </Show>
             <Show when=move || !backlinks.with(Vec::is_empty)>
@@ -603,25 +743,148 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                     </ul>
                 </details>
             </Show>
-            <footer class="status">
-                <span>{move || format!("{} words", stats.get())}</span>
-                <Show when=move || tab().is_some_and(|tab| tab.dirty() && !tab.saving && tab.disk.is_none())>
-                    <button type="button" disabled=move || app.busy.get()
-                        on:click=move |_| app.save_now(note_id.get_value())>"Save Now"</button>
-                </Show>
-                <span role="status">{move || {
-                    tab().map(|tab| {
-                        if tab.saving { "Saving…".into() }
+            <footer class="status" hidden=move || {
+                !tab().is_some_and(|tab| {
+                    !tab.saving && pending_save.get() == Some(tab.edit)
+                        && overdue_save.get() == Some(tab.edit) && !composing.get()
+                })
+            }>
+                <span role="status">"Unsaved changes"</span>
+                <button type="button" disabled=move || app.busy.get()
+                    on:click=move |_| app.save_now(note_id.get_value())>"Save Now"</button>
+            </footer>
+        </section>
+    }
+}
+
+#[component]
+pub(crate) fn MoreActions(app: App, id: String, children: Children) -> impl IntoView {
+    let note_id = StoredValue::new(id);
+    let tab = move || {
+        app.tabs.with(|tabs| {
+            tabs.iter()
+                .find(|tab| note_id.with_value(|id| tab.summary.id == *id))
+                .cloned()
+        })
+    };
+    let text = Memo::new(move |_| tab().map(|tab| tab.text).unwrap_or_default());
+    let words = RwSignal::new(None::<u32>);
+    let open = RwSignal::new(false);
+    let trigger = NodeRef::<html::Button>::new();
+    let close = move || {
+        open.set(false);
+        if let Some(button) = trigger.get_untracked() {
+            let _ = button.focus();
+        }
+    };
+
+    Effect::new(move |_| {
+        if !open.get() {
+            return;
+        }
+        let value = text.get();
+        words.set(None);
+        spawn_local(async move {
+            delay(90).await;
+            let current = || {
+                open.try_get_untracked() == Some(true)
+                    && text.try_get_untracked().as_deref() == Some(value.as_str())
+            };
+            if !current() {
+                return;
+            }
+            let result = invoke::<WordStats>("word_stats", json!({ "text": value })).await;
+            if current() {
+                match result {
+                    Ok(result) => words.set(Some(result.total)),
+                    Err(error) => app.report(error),
+                }
+            }
+        });
+    });
+
+    view! {
+        <div class="editor-more"
+            on:focusout=move |event: FocusEvent| {
+                if focus_left(&event) {
+                    open.set(false);
+                }
+            }
+            on:keydown=move |event: KeyboardEvent| {
+                if event.key() == "Escape" && open.get_untracked() {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    close();
+                }
+            }>
+            <button type="button" node_ref=trigger aria-controls="editor-actions"
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|open| *open = !*open)>"More actions"</button>
+            <div id="editor-actions" class="editor-action-panel" role="group" aria-label="More actions"
+                hidden=move || !open.get()
+                on:click=move |event: web_sys::MouseEvent| {
+                    let on_button = event.target()
+                        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+                        .is_some_and(|element| matches!(element.closest("button"), Ok(Some(_))));
+                    if on_button && open.get_untracked() {
+                        close();
+                    }
+                }>
+                {children()}
+                <button type="button" disabled=move || app.busy.get()
+                    on:click=move |_| {
+                        close();
+                        app.export_html(note_id.get_value());
+                    }>"Export HTML"</button>
+                <button type="button" disabled=move || app.busy.get()
+                    on:click=move |_| {
+                        if let Some(tab) = untrack(tab) {
+                            let id = tab.summary.id;
+                            close();
+                            app.mutate::<NoteSummary>(
+                                "set_note_pinned",
+                                json!({ "id": id, "pinned": !tab.summary.is_pinned }),
+                                vec![id.clone()],
+                            );
+                        }
+                    }>{move || if tab().is_some_and(|tab| tab.summary.is_pinned) { "Unpin Note" } else { "Pin Note" }}</button>
+                <button type="button" hidden=move || !tab().is_some_and(|tab| tab.dirty() && !tab.saving && tab.disk.is_none())
+                    disabled=move || app.busy.get()
+                    on:click=move |_| {
+                        close();
+                        app.save_now(note_id.get_value());
+                    }>"Save Now"</button>
+                <div class="editor-action-info">
+                    <div>{move || words.get().map(|count| format!("{count} words"))}</div>
+                    <div>{move || tab().map(|tab| {
+                        if tab.disk.is_some() { "Changed on disk".into() }
+                        else if tab.saving { "Saving…".into() }
                         else if tab.dirty() { "Unsaved changes".into() }
                         else if let Some(time) = tab.saved {
                             let time = Date::new(&JsValue::from_f64(time)).to_locale_time_string("en");
                             format!("Saved · {}", String::from(time))
                         } else { "Saved".into() }
-                    }).unwrap_or_default()
-                }}</span>
-            </footer>
-        </section>
+                    })}</div>
+                </div>
+            </div>
+        </div>
     }
+}
+
+fn selection_key(key: &str, shift: bool, ctrl: bool) -> bool {
+    (ctrl && key.eq_ignore_ascii_case("a"))
+        || (shift
+            && matches!(
+                key,
+                "ArrowLeft"
+                    | "ArrowRight"
+                    | "ArrowUp"
+                    | "ArrowDown"
+                    | "Home"
+                    | "End"
+                    | "PageUp"
+                    | "PageDown"
+            ))
 }
 
 fn selection(editor: &HtmlTextAreaElement) -> (u32, u32) {
@@ -719,6 +982,7 @@ fn pressed(state: &FormatStateInfo, command: &FormatCommand) -> Option<bool> {
         FormatCommand::NumberedList => state.list == Some(ListType::Numbered),
         FormatCommand::TaskList => state.list == Some(ListType::Task),
         FormatCommand::Quote => state.quote,
+        FormatCommand::Heading { level } => state.heading == *level,
         _ => return None,
     })
 }
@@ -788,4 +1052,19 @@ fn span_style<'a>(spans: impl Iterator<Item = &'a StyledSpan>) -> String {
         });
     }
     style
+}
+
+#[cfg(test)]
+mod tests {
+    use super::selection_key;
+
+    #[test]
+    fn typing_does_not_reopen_selection_formatting() {
+        assert!(!selection_key("A", true, false));
+        assert!(!selection_key("ArrowLeft", false, false));
+        assert!(!selection_key("Escape", false, false));
+        assert!(selection_key("ArrowLeft", true, true));
+        assert!(selection_key("End", true, false));
+        assert!(selection_key("a", false, true));
+    }
 }

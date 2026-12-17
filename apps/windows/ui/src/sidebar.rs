@@ -217,7 +217,7 @@ fn close_menu(context: RwSignal<Option<String>>, trigger: NodeRef<Button>) {
     }
 }
 
-fn focus_left(event: &web_sys::FocusEvent) -> bool {
+pub(crate) fn focus_left(event: &web_sys::FocusEvent) -> bool {
     let next = event
         .related_target()
         .and_then(|target| target.dyn_into::<web_sys::Node>().ok());

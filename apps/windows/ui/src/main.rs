@@ -17,11 +17,11 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::calendar::Calendar;
-use crate::editor::Editor;
-use crate::kanban::{new_board, Board, NewBoardDialog};
+use crate::editor::{Editor, MoreActions};
+use crate::kanban::{Board, NewBoardDialog};
 use crate::prompt::PromptDialog;
 use crate::quick_open_view::QuickOpen;
-use crate::sidebar::{Sidebar, Trash};
+use crate::sidebar::{new_note, Sidebar, Trash};
 use crate::state::{App, Appearance, Mode, CALENDAR_TAB, TODO_TAB};
 use crate::sync_view::SyncBar;
 use crate::todo::Todo;
@@ -53,10 +53,18 @@ fn Notepad() -> impl IntoView {
             <Sidebar app=app/>
             <main class="workspace">
                 <header class="work-header">
-                    <button type="button" aria-label="Sidebar" title="Toggle Sidebar (Ctrl+\\)" aria-keyshortcuts="Control+\\"
+                    <button type="button" class="sidebar-toggle" aria-label="Sidebar" title="Toggle Sidebar (Ctrl+\\)" aria-keyshortcuts="Control+\\"
                         aria-controls="sidebar" aria-expanded=move || (!app.sidebar_collapsed.get()).to_string()
                         on:click=move |_| app.toggle_sidebar()>"☰"</button>
                     <Tabs app=app/>
+                    <For each=move || active.get().filter(|id| {
+                        app.tabs.with(|tabs| tabs.iter().any(|tab| {
+                            &tab.summary.id == id && tab.mode == Mode::Board
+                        }))
+                    }).into_iter() key=String::clone
+                        children=move |id| view! {
+                            <div class="board-actions"><MoreActions app=app id=id>{()}</MoreActions></div>
+                        }/>
                 </header>
                 <Show when=move || app.warning.with(Option::is_some)>
                     <div class="notice" role="status">{move || app.warning.get()}</div>
@@ -77,7 +85,20 @@ fn Notepad() -> impl IntoView {
                 <For each=move || active.get().into_iter() key=String::clone
                     children=move |id| view! { <ActivePanel app=app id=id/> }/>
                 <Show when=move || !app.show_trash.get() && active.get().is_none()>
-                    <p class="empty">{move || if app.ready.get() { "Open or create a note." } else { "Opening vault…" }}</p>
+                    <Show when=move || app.ready.get()
+                        fallback=|| view! { <p class="empty" role="status">"Opening vault…"</p> }>
+                        <section class="editor-empty" aria-labelledby="editor-empty-title">
+                            <img src="hamster.svg" alt="" width="78" height="92"/>
+                            <h1 id="editor-empty-title">{move || if app.listing.with(|listing| listing.notes.is_empty()) {
+                                "Nothing stashed yet"
+                            } else {
+                                "No note open"
+                            }}</h1>
+                            <p>"Write something down. I’ll keep it safe."</p>
+                            <button type="button" disabled=move || app.busy.get()
+                                on:click=move |_| new_note(app, app.selected_notebook())>"New Note"</button>
+                        </section>
+                    </Show>
                 </Show>
                 <SyncBar app=app/>
                 <NewBoardDialog app=app/>
@@ -123,21 +144,9 @@ fn Tabs(app: App) -> impl IntoView {
         })
     });
     view! {
-        <div class="tab-bar">
-            <div class="tabs" role="tablist" aria-label="Open tabs">
-                <For each=move || ids.get() key=String::clone
-                    children=move |id| view! { <TabButton app=app id=id/> }/>
-            </div>
-            <Show when=move || !app.show_trash.get() && app.active.with(|active| {
-                active.as_deref().is_some_and(|id| id != TODO_TAB && id != CALENDAR_TAB)
-            })>
-                <button type="button" disabled=move || !app.ready.get() || app.busy.get()
-                    on:click=move |_| if let Some(id) = app.active.get_untracked() {
-                        app.export_html(id);
-                    }>"Export HTML"</button>
-            </Show>
-            <button type="button" disabled=move || !app.ready.get() || app.busy.get()
-                on:click=move |_| new_board(app, app.selected_notebook())>"New Kanban Board"</button>
+        <div class="tabs" role="tablist" aria-label="Open tabs" hidden=move || { ids.with(|ids| ids.len() < 2) }>
+            <For each=move || ids.get() key=String::clone
+                children=move |id| view! { <TabButton app=app id=id/> }/>
         </div>
     }
 }

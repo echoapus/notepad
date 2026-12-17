@@ -17,9 +17,16 @@ pub(crate) fn SyncBar(app: App) -> impl IntoView {
     let count = Memo::new(move |_| sync.conflicts.with(Vec::len));
 
     view! {
-        <footer class="status sync-status" aria-label="Sync status">
-            <span role="status">{move || sync.status()}</span>
-            <span>{move || sync.last_sync_text()}</span>
+        <footer class="status sync-status" aria-label="Sync status" hidden=move || {
+            !sync.pending.with(Option::is_some) && sync.pending_error().is_none() && count.get() == 0
+        }>
+            <span role="status">{move || {
+                if sync.pending.with(Option::is_some) {
+                    Some("Sync paused. Review pending deletions.".to_owned())
+                } else {
+                    sync.pending_error()
+                }
+            }}</span>
             <Show when=move || sync.pending.with(Option::is_some)>
                 <button type="button" disabled=move || app.busy.get()
                     on:click=move |_| sync.request(app)>"Review Deletions"</button>
