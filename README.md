@@ -9,7 +9,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 ## 功能特色
 
 - **編輯體驗**：原始 Markdown 語法上色、類似 Word 的格式工具列與快捷鍵、Code box（依程式語言上色、可點選切換語言、自動補齊圍欄與縮排）、自動儲存、狀態列字數統計；macOS 另提供多筆記分頁與行寬置中限制。
-- **全文搜尋**：三平台既有搜尋欄可搜尋標題與正文，結果顯示筆記本及摘要；macOS／Windows 按 ⌘⇧F／Ctrl+Shift+F 聚焦搜尋。此變更尚未建置或執行測試。
+- **全文搜尋**：三平台既有搜尋欄可搜尋標題與正文，結果顯示摘要；macOS／Windows 按 ⌘⇧F／Ctrl+Shift+F 聚焦搜尋。此變更尚未建置或執行測試。
 - **快速切換筆記**：macOS 按 ⌘O、Windows 按 Ctrl+O，依標題搜尋並開啟筆記分頁；無查詢時先顯示最近修改的筆記。
 - **釘選筆記**：三平台的筆記選單可用 `Pin`／`Unpin` 釘選，釘選的筆記在筆記本與 `All Notes` 中排在最前（front matter `pinned: true`）。此變更尚未建置或執行測試。
 - **筆記大綱**：`Outline` 列出筆記的標題，點選後跳到該處，編輯與預覽皆可用（iOS 在 **More Actions** 選單）。此變更尚未建置或執行測試。
@@ -17,10 +17,10 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 - **筆記連結補全**：編輯時輸入 `[[` 會列出筆記標題，選取後補成完整連結；`Linked from` 在編輯模式也能查看。此變更尚未建置或執行測試。
 - **HTML 與 PDF 匯出**：macOS 以 ⇧⌘E 匯出 HTML，Windows 將 HTML 存到下載資料夾。兩個桌面平台可用列印對話框存成 PDF，iOS／iPadOS 可從分享面板匯出 HTML 或 PDF。
 - **純文字 Vault 與索引**：筆記以 ULID 命名並以 front matter 儲存標題與建立時間，統一採用 UTF-8＋LF；本機 SQLite 索引（schema v6）可刪除重建，並為筆記列表提供單行正文摘要。摘要功能尚未建置或執行測試。
-- **筆記本分類**：App 內單層筆記本分類（存於 `.notebooks/`，不對應實體資料夾），支援拖曳搬移與合併；首次開啟舊版資料夾結構的 Vault 時，每台裝置會自動執行一次資料夾移轉。
+- **筆記本分類**：App 內單層筆記本分類（存於 `.notebooks/`，不對應實體資料夾），支援搬移筆記與合併筆記本；首次開啟舊版資料夾結構的 Vault 時，每台裝置會自動執行一次資料夾移轉。
 - **可同步的垃圾桶**：刪除的筆記與附帶圖片移至 Vault 內的 `.trash/` 並參與同步。macOS 與 Windows 可還原、逐筆永久刪除或清空垃圾桶。啟動時自動清除超過 30 天的項目。
 - **看板筆記**：以 front matter 的 `kanban: true` 標記一般 Markdown 筆記，`##` 標題為欄位、待辦項目為卡片，預設欄名為 `To Do`、`In Progress`、`Done`。
-- **macOS 左欄捷徑**：`All Notes`、`Kanban` 提供平面列表，`Todo` 彙整 `todo: true` 的待辦清單（如 `- [ ] text 📅 YYYY-MM-DD`），`Calendar` 顯示筆記活動、到期待辦與每日筆記（`daily: YYYY-MM-DD`）。
+- **macOS 左欄**：頂端選單切換 `All Notes`、各筆記本及 `Unfiled`，平面清單顯示標題、日期與摘要。`More` 收納 `Kanban`、`Todo`、`Calendar` 及 `Trash`。此變更尚未建置或執行測試。
 - **iOS Todo 與互動 Widget**：App 內可新增、編輯或完成待辦。主畫面 Widget 讀取 App Group 快照並將勾選加入佇列，App 開啟或回到前景時先套用再開始同步。
 - **iOS 行事曆**：月曆區分每日筆記、筆記活動及未完成到期待辦；選定日期可開啟或建立每日筆記，查看、勾選與復原到期待辦。此更新尚未建置或執行測試。
 - **英文介面**：macOS、iOS、Windows、Rust 錯誤訊息與 CLI 輸出均使用英文。預設待辦清單為 `Todo`、未分類為 `Unfiled`。新衝突副本為 `<title> (conflict YYYY-MM-DD)`，舊版 `(衝突 YYYY-MM-DD)` 仍可辨識。舊版空白資料夾移轉保留「未命名」以維持筆記本 ID。

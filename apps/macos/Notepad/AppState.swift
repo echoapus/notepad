@@ -30,7 +30,7 @@ enum TabMode: String, Codable, Equatable, Sendable {
     var isShortcut: Bool { shortcutTitle != nil }
 }
 
-/// 拖曳傳遞的純文字負載格式，避免筆記、筆記本、分頁與看板卡片拖曳互相干擾
+/// 拖曳傳遞的純文字負載格式，避免筆記、分頁與看板卡片拖曳互相干擾
 enum DragPayload {
     struct CardLocation: Equatable, Sendable {
         let noteID: String
@@ -39,22 +39,11 @@ enum DragPayload {
     }
 
     private static let notePrefix = "notepad-note:"
-    private static let notebookPrefix = "notepad-notebook:"
     private static let tabPrefix = "notepad-tab:"
     private static let cardPrefix = "notepad-card:"
 
     static func note(_ id: String) -> String {
         "\(notePrefix)\(id)"
-    }
-
-    static func notebook(_ id: String) -> String {
-        "\(notebookPrefix)\(id)"
-    }
-
-    static func parseNotebookID(from payload: String) -> String? {
-        guard payload.hasPrefix(notebookPrefix) else { return nil }
-        let id = String(payload.dropFirst(notebookPrefix.count))
-        return id.isEmpty ? nil : id
     }
 
     static func tab(_ id: String) -> String {
@@ -139,8 +128,19 @@ final class AppState: ObservableObject {
     // MARK: - Published State
 
     @Published var core: NotepadCore?
-    @Published var vaultPath: String?
-    @Published private(set) var notebooks: [NotebookInfo] = []
+    @Published var vaultPath: String? {
+        didSet {
+            if vaultPath != oldValue { sidebarList = .allNotes }
+        }
+    }
+    @Published private(set) var notebooks: [NotebookInfo] = [] {
+        didSet {
+            if case .notebook(let id) = sidebarList, notebookTitle(for: id) == nil {
+                sidebarList = .allNotes
+            }
+        }
+    }
+    @Published var sidebarList: SidebarList = .allNotes
     @Published private(set) var notes: [NoteSummary] = []
     @Published private(set) var vaultRevision = 0
     @Published private(set) var isWritingTodo = false

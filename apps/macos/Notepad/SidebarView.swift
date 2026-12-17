@@ -51,6 +51,13 @@ private enum NotebookConfirmation {
     }
 }
 
+enum SidebarList: Equatable {
+    case allNotes
+    case notebook(String)
+    case unfiled
+    case kanban
+}
+
 struct SidebarView: View {
     private struct SearchKey: Equatable {
         let query: String
@@ -58,38 +65,44 @@ struct SidebarView: View {
         let vaultPath: String?
     }
 
-    private enum FlatList: Equatable {
-        case allNotes
-        case kanban
-    }
-
     @EnvironmentObject private var appState: AppState
+    @AppStorage("notepad.sidebar.moreExpanded") private var isMoreExpanded = false
 
-    @State private var filterText: String = ""
+    @State private var filterText = ""
     @State private var searchHits: [SearchHit] = []
     @State private var searchedQuery = ""
     @State private var activePrompt: SidebarPrompt?
     @State private var notebookConfirmation: NotebookConfirmation?
-    @State private var isRootDropTargeted: Bool = false
-    @State private var collapsedNotebooks: Set<String> = []
-    @State private var flatList: FlatList?
-    @FocusState private var isTreeFocused: Bool
+    @FocusState private var isListFocused: Bool
     @FocusState private var isSearchFocused: Bool
 
     private var trimmedFilter: String {
         filterText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            Divider()
-            shortcuts
-            Divider()
-            treeContent
-            Divider()
-            footerBar
+    private var selectedNotebook: NotebookInfo? {
+        guard case .notebook(let id) = appState.sidebarList else { return nil }
+        return appState.notebooks.first { $0.id == id }
+    }
+
+    private var listTitle: String {
+        switch appState.sidebarList {
+        case .allNotes: return "All Notes"
+        case .notebook: return selectedNotebook?.title ?? "All Notes"
+        case .unfiled: return "Unfiled"
+        case .kanban: return "Kanban"
         }
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            headerBar
+            searchField
+            noteList
+            moreDisclosure
+        }
+        .padding(10)
+        .background(Color("SidebarBackground").ignoresSafeArea())
         .sheet(item: $activePrompt) { prompt in
             if case .moveNote(let note) = prompt {
                 NotebookPickerSheet(note: note, notebooks: appState.notebooks) { notebook in
@@ -128,8 +141,6 @@ struct SidebarView: View {
         .onChange(of: appState.vaultPath) {
             searchHits = []
             searchedQuery = ""
-            collapsedNotebooks.removeAll()
-            flatList = nil
             activePrompt = nil
             notebookConfirmation = nil
         }
@@ -158,355 +169,294 @@ struct SidebarView: View {
     // MARK: - Header
 
     private var headerBar: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 4) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                TextField("Search notes…", text: $filterText)
-                    .textFieldStyle(.plain)
-                    .font(.callout)
-                    .accessibilityLabel("Search notes")
-                    .focused($isSearchFocused)
-
-                if !filterText.isEmpty {
-                    Button {
-                        filterText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Clear Filter")
-                    .accessibilityLabel("Clear Filter")
-                }
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color(nsColor: .textBackgroundColor).opacity(0.7))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-            )
-
+        HStack(spacing: 8) {
             Menu {
-                Button {
-                    appState.setTreeOrder(.title)
-                } label: {
-                    if appState.treeOrder == .title {
-                        Label("Sort by Title", systemImage: "checkmark")
-                    } else {
-                        Text("Sort by Title")
-                    }
+                listMenuItem("All Notes", list: .allNotes)
+                ForEach(appState.notebooks, id: \.id) { notebook in
+                    listMenuItem(notebook.title, list: .notebook(notebook.id))
+                }
+                listMenuItem("Unfiled", list: .unfiled)
+
+                Divider()
+                Button("New Notebook…") {
+                    activePrompt = .newNotebook
+                }
+                if let notebook = selectedNotebook {
+                    notebookActions(notebook)
                 }
 
-                Button {
-                    appState.setTreeOrder(.created)
-                } label: {
-                    if appState.treeOrder == .created {
-                        Label("Sort by Date Created", systemImage: "checkmark")
-                    } else {
-                        Text("Sort by Date Created")
-                    }
+                Divider()
+                Menu("Sort By") {
+                    sortMenuItem("Title", order: .title)
+                    sortMenuItem("Date Created", order: .created)
+                    sortMenuItem("Date Modified", order: .modified)
                 }
-
-                Button {
-                    appState.setTreeOrder(.modified)
-                } label: {
-                    if appState.treeOrder == .modified {
-                        Label("Sort by Date Modified", systemImage: "checkmark")
-                    } else {
-                        Text("Sort by Date Modified")
-                    }
+                Button("New Kanban Board") {
+                    appState.createBoard(in: selectedNotebook?.id ?? "")
+                }
+                Button("Show in Finder") {
+                    appState.revealVaultInFinder()
                 }
             } label: {
-                Image(systemName: "arrow.up.arrow.down")
-                    .font(.callout)
+                HStack(spacing: 6) {
+                    Text(listTitle)
+                        .font(.system(size: 17, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color("SidebarMuted"))
+                }
+                .foregroundStyle(Color("SidebarInk"))
             }
             .menuStyle(.borderlessButton)
-            .fixedSize()
-            .disabled(flatList != nil)
-            .help("Sort Options")
-            .accessibilityLabel("Sort Options")
+            .menuIndicator(.hidden)
+            .accessibilityLabel("Note List")
+            .accessibilityValue(Text(listTitle))
+
+            Spacer(minLength: 0)
 
             Button {
-                activePrompt = .newNotebook
-            } label: {
-                Image(systemName: "book.closed")
-                    .font(.callout)
-            }
-            .buttonStyle(.borderless)
-            .help("New Notebook")
-            .accessibilityLabel("New Notebook")
-
-            Button {
-                appState.createNote()
+                appState.createNote(in: selectedNotebook?.id ?? "")
             } label: {
                 Image(systemName: "square.and.pencil")
-                    .font(.callout)
+                    .font(.system(size: 16))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .help("New Note (⌘N)")
+            .help("New Note")
             .accessibilityLabel("New Note")
-
-            Button {
-                appState.createBoard()
-            } label: {
-                Image(systemName: "rectangle.split.3x1")
-                    .font(.callout)
-            }
-            .buttonStyle(.borderless)
-            .help("New Kanban Board (⌘⇧N)")
-            .accessibilityLabel("New Kanban Board")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.leading, 5)
     }
 
-    // MARK: - Tree Content
-
-    private var shortcuts: some View {
-        VStack(spacing: 2) {
-            shortcutRow("All Notes", icon: "doc.on.doc", isSelected: flatList == .allNotes) {
-                flatList = flatList == .allNotes ? nil : .allNotes
-            }
-            shortcutRow("Kanban", icon: "rectangle.split.3x1", isSelected: flatList == .kanban) {
-                flatList = flatList == .kanban ? nil : .kanban
-            }
-            ForEach([TabMode.todo, .calendar], id: \.self) { mode in
-                shortcutRow(
-                    mode.shortcutTitle ?? "", icon: mode.shortcutIcon ?? "",
-                    isSelected: appState.selectedTab?.mode == mode
-                ) {
-                    appState.openShortcut(mode)
-                }
-            }
+    private func listMenuItem(_ title: String, list: SidebarList) -> some View {
+        Button {
+            selectList(list)
+        } label: {
+            checkedMenuLabel(title, isSelected: appState.sidebarList == list)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Shortcuts")
-    }
-
-    private func shortcutRow(_ title: String, icon: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .accessibilityHidden(true)
-                Text(title)
-                Spacer(minLength: 0)
-            }
-            .font(.callout)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .contentShape(Rectangle())
-            .background(
-                isSelected ? Color.accentColor.opacity(0.18) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 6)
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityAddTraits(appState.sidebarList == list ? .isSelected : [])
     }
 
     @ViewBuilder
-    private var treeContent: some View {
-        if trimmedFilter.isEmpty {
-            notebookTree
+    private func notebookActions(_ notebook: NotebookInfo) -> some View {
+        Button("Rename Notebook…") {
+            activePrompt = .renameNotebook(notebook)
+        }
+        Menu("Merge Into…") {
+            ForEach(appState.notebooks.filter { $0.id != notebook.id }, id: \.id) { destination in
+                Button(destination.title) {
+                    notebookConfirmation = .merge(from: notebook, into: destination)
+                }
+            }
+        }
+        .disabled(appState.notebooks.count < 2)
+
+        Button("Delete Notebook…", role: .destructive) {
+            let noteIDs = Set(appState.notes.lazy.filter { $0.notebook == notebook.id }.map(\.id))
+            notebookConfirmation = .delete(notebook, noteIDs)
+        }
+    }
+
+    private func sortMenuItem(_ title: String, order: TreeOrder) -> some View {
+        Button {
+            appState.setTreeOrder(order)
+        } label: {
+            checkedMenuLabel(title, isSelected: appState.treeOrder == order)
+        }
+        .accessibilityAddTraits(appState.treeOrder == order ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func checkedMenuLabel(_ title: String, isSelected: Bool) -> some View {
+        if isSelected {
+            Label(title, systemImage: "checkmark")
         } else {
-            searchContent
+            Text(title)
         }
     }
 
-    private var notebookTree: some View {
-        let notebookIDs = Set(appState.notebooks.map(\.id))
-        let groups = Dictionary(grouping: appState.notes) { notebookIDs.contains($0.notebook) ? $0.notebook : "" }
-        let notebooks = appState.notebooks
-        let flatNotes = flatList.map { mode in
-            appState.notes.filter { mode == .allNotes || $0.isKanban }
-                .sorted {
-                    if $0.isPinned != $1.isPinned { return $0.isPinned }
-                    if $0.modifiedUnix != $1.modifiedUnix { return $0.modifiedUnix > $1.modifiedUnix }
-                    if $0.title != $1.title { return $0.title < $1.title }
-                    return $0.id < $1.id
-                }
-        }
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Color("SidebarMuted"))
+                .accessibilityHidden(true)
 
-        return GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            if let flatNotes {
-                                if flatNotes.isEmpty {
-                                    emptyTreePlaceholder
-                                }
-                                ForEach(flatNotes, id: \.id) { note in
-                                    NoteRowView(note: note, onPrompt: { activePrompt = $0 }, onOpenNote: selectNote)
-                                        .id(note.id)
-                                }
-                                Divider().padding(.vertical, 4)
-                            } else if notebooks.isEmpty && groups.isEmpty {
-                                if appState.isLoadingTree && appState.notes.isEmpty && appState.notebooks.isEmpty {
-                                    ProgressView()
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.top, 28)
-                                } else {
-                                    emptyTreePlaceholder
-                                }
-                            }
-                            ForEach(notebooks, id: \.id) { notebook in
-                                notebookSection(notebook, notes: groups[notebook.id] ?? [])
-                            }
-                            if groups[""] != nil || flatList != nil {
-                                notebookSection(nil, notes: groups[""] ?? [])
-                            }
-                        }
-                        .padding(.top, 6)
-                        emptyDropArea
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: geometry.size.height)
+            TextField("Search", text: $filterText)
+                .textFieldStyle(.plain)
+                .foregroundStyle(Color("SidebarInk"))
+                .accessibilityLabel("Search")
+                .focused($isSearchFocused)
+
+            if !filterText.isEmpty {
+                Button {
+                    filterText = ""
+                    isSearchFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Color("SidebarMuted"))
                 }
-                .focusable()
-                .focused($isTreeFocused)
-                .onMoveCommand { direction in
-                    let sectionIDs = notebooks.map(\.id) + [""]
-                    let visibleNotes = flatNotes ?? sectionIDs
-                        .filter { !collapsedNotebooks.contains($0) }
-                        .flatMap { groups[$0] ?? [] }
-                    if let note = adjacentVisibleNote(direction, notes: visibleNotes) {
-                        selectNote(note)
-                        proxy.scrollTo(note.id)
-                    }
-                }
+                .buttonStyle(.borderless)
+                .help("Clear Search")
+                .accessibilityLabel("Clear Search")
             }
         }
-        .contentShape(Rectangle())
-        .contextMenu {
-            Button("New Note") {
-                appState.createNote(in: "")
-            }
-            Button("New Kanban Board") {
-                appState.createBoard(in: "")
-            }
-            Button("New Notebook") {
-                activePrompt = .newNotebook
-            }
-            Divider()
-            Button("Show in Finder") {
-                appState.revealVaultInFinder()
-            }
+        .font(.callout)
+        .padding(.horizontal, 9)
+        .frame(height: 34)
+        .background(Color("SidebarSearchBackground"), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    // MARK: - Note List
+
+    private var listedNotes: [NoteSummary] {
+        // 核心已將釘選筆記排在前面，並依 treeOrder 排好。
+        switch appState.sidebarList {
+        case .allNotes: return appState.notes
+        case .notebook(let id): return appState.notes.filter { $0.notebook == id }
+        case .unfiled: return appState.notes.filter { $0.notebook.isEmpty }
+        case .kanban: return appState.notes.filter(\.isKanban)
         }
     }
 
-    private var searchContent: some View {
-        // 用列表裡的最新摘要，改名立即更新，刪除立即消失
-        let notesByID = Dictionary(uniqueKeysWithValues: appState.notes.map { ($0.id, $0) })
-        let hits = searchHits.compactMap { hit in
-            notesByID[hit.note.id].map { SearchHit(note: $0, snippet: hit.snippet) }
-        }
+    private var noteList: some View {
+        let isSearching = !trimmedFilter.isEmpty
+        let hits = isSearching && searchedQuery == trimmedFilter ? currentSearchHits : []
+        let snippets = Dictionary(uniqueKeysWithValues: hits.map { ($0.note.id, $0.snippet) })
+        let notes = isSearching ? hits.map(\.note) : listedNotes
+        let showsNotebookNames = appState.sidebarList == .allNotes || isSearching
+        let notebookNames = Dictionary(uniqueKeysWithValues: appState.notebooks.map { ($0.id, $0.title) })
+
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(hits, id: \.note.id) { hit in
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if notes.isEmpty {
+                        emptyList(isSearching: isSearching)
+                    }
+                    ForEach(notes, id: \.id) { note in
                         NoteRowView(
-                            note: hit.note,
-                            searchDetail: (appState.notebookTitle(for: hit.note.notebook) ?? "Unfiled", hit.snippet),
+                            note: note,
+                            snippet: snippets[note.id],
+                            notebookName: showsNotebookNames ? (notebookNames[note.notebook] ?? "Unfiled") : nil,
                             onPrompt: { activePrompt = $0 },
                             onOpenNote: selectNote
                         )
-                        .id(hit.note.id)
-                    }
-                    if hits.isEmpty && searchedQuery == trimmedFilter {
-                        Text("No notes match “\(trimmedFilter)”")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .padding(8)
+                        .id(note.id)
                     }
                 }
-                .padding(8)
             }
             .focusable()
-            .focused($isTreeFocused)
+            .focused($isListFocused)
             .onMoveCommand { direction in
-                if let note = adjacentVisibleNote(direction, notes: hits.map(\.note)) {
+                if let note = adjacentVisibleNote(direction, notes: notes) {
                     selectNote(note)
                     proxy.scrollTo(note.id)
                 }
             }
         }
+        .frame(maxHeight: .infinity)
     }
 
-    private var emptyDropArea: some View {
-        Rectangle()
-            .fill(isRootDropTargeted ? Color.accentColor.opacity(0.08) : Color.clear)
-            .frame(minHeight: 8)
-            .contentShape(Rectangle())
-            .dropDestination(for: String.self) { items, _ in
-                let noteIDs = items.compactMap { DragPayload.parseNoteID(from: $0) }
-                for noteID in noteIDs {
-                    appState.moveNote(id: noteID, toNotebook: "")
-                }
-                return !noteIDs.isEmpty
-            } isTargeted: { targeted in
-                isRootDropTargeted = targeted
-            }
-    }
-
-    private var emptyTreePlaceholder: some View {
-        VStack(spacing: 8) {
-            Text(flatList == .kanban ? "No kanban boards" : "No notes")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            if flatList != .kanban {
-                Button("New Note") {
-                    appState.createNote()
-                }
-                .buttonStyle(.link)
-                .font(.callout)
-            }
-
-            Button("New Kanban Board") {
-                appState.createBoard()
-            }
-            .buttonStyle(.link)
-            .font(.callout)
+    private var currentSearchHits: [SearchHit] {
+        // 用最新摘要更新改名後的結果，並移除已刪除的筆記。
+        let notesByID = Dictionary(uniqueKeysWithValues: appState.notes.map { ($0.id, $0) })
+        return searchHits.compactMap { hit in
+            notesByID[hit.note.id].map { SearchHit(note: $0, snippet: hit.snippet) }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
     }
 
-    // MARK: - Footer
-
-    private var footerBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                appState.isShowingTrash = true
-            } label: {
-                Label("Trash", systemImage: "trash")
+    @ViewBuilder
+    private func emptyList(isSearching: Bool) -> some View {
+        if isSearching {
+            if searchedQuery == trimmedFilter {
+                Text("No notes match “\(trimmedFilter)”")
                     .font(.callout)
+                    .foregroundStyle(Color("SidebarMuted"))
+                    .padding(8)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("View deleted notes")
-
-            Spacer()
+        } else if appState.isLoadingTree && appState.notes.isEmpty && appState.notebooks.isEmpty {
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .padding(.top, 28)
+        } else {
+            Text(appState.sidebarList == .kanban ? "No kanban boards" : "No notes")
+                .font(.callout)
+                .foregroundStyle(Color("SidebarMuted"))
+                .frame(maxWidth: .infinity)
+                .padding(.top, 28)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+    }
+
+    // MARK: - More
+
+    private var moreDisclosure: some View {
+        VStack(spacing: 2) {
+            shortcutRow("More", icon: isMoreExpanded ? "chevron.down" : "chevron.right") {
+                isMoreExpanded.toggle()
+            }
+            .accessibilityValue(Text(isMoreExpanded ? "Expanded" : "Collapsed"))
+
+            if isMoreExpanded {
+                shortcutRow(
+                    "Kanban", icon: "rectangle.split.3x1",
+                    isSelected: appState.sidebarList == .kanban
+                ) {
+                    selectList(.kanban)
+                }
+                ForEach([TabMode.todo, .calendar], id: \.self) { mode in
+                    shortcutRow(
+                        mode.shortcutTitle ?? "", icon: mode.shortcutIcon ?? "",
+                        isSelected: appState.selectedTab?.mode == mode
+                    ) {
+                        appState.openShortcut(mode)
+                    }
+                }
+                shortcutRow("Trash", icon: "trash") {
+                    appState.isShowingTrash = true
+                }
+            }
+        }
+    }
+
+    private func shortcutRow(
+        _ title: String, icon: String, isSelected: Bool = false, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: icon)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color("SidebarMuted"))
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .foregroundStyle(Color("SidebarInk"))
+                Spacer(minLength: 0)
+            }
+            .font(.callout)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                isSelected ? Color("SidebarSelection") : .clear,
+                in: RoundedRectangle(cornerRadius: 9)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     // MARK: - Helpers
 
+    private func selectList(_ list: SidebarList) {
+        appState.sidebarList = list
+        filterText = ""
+    }
+
     private func selectNote(_ note: NoteSummary) {
-        isTreeFocused = true
+        isListFocused = true
         appState.openNote(note)
     }
 
@@ -517,21 +467,6 @@ struct SidebarView: View {
         }
         let target = index + (direction == .up ? -1 : 1)
         return notes.indices.contains(target) ? notes[target] : nil
-    }
-
-    private func notebookSection(_ notebook: NotebookInfo?, notes: [NoteSummary]) -> some View {
-        NotebookSectionView(
-            notebook: notebook,
-            notes: notes,
-            onReturnToGrouped: flatList == nil ? nil : {
-                collapsedNotebooks.remove(notebook?.id ?? "")
-                flatList = nil
-            },
-            collapsedNotebooks: $collapsedNotebooks,
-            onPrompt: { activePrompt = $0 },
-            onConfirm: { notebookConfirmation = $0 },
-            onOpenNote: selectNote
-        )
     }
 
     private func handlePromptSubmit(prompt: SidebarPrompt, value: String) {
@@ -548,150 +483,14 @@ struct SidebarView: View {
     }
 }
 
-// MARK: - Notebook Section
-
-private struct NotebookSectionView: View {
-    @EnvironmentObject private var appState: AppState
-
-    let notebook: NotebookInfo?
-    let notes: [NoteSummary]
-    let onReturnToGrouped: (() -> Void)?
-    @Binding var collapsedNotebooks: Set<String>
-    let onPrompt: (SidebarPrompt) -> Void
-    let onConfirm: (NotebookConfirmation) -> Void
-    let onOpenNote: (NoteSummary) -> Void
-
-    @State private var isDropTargeted: Bool = false
-
-    private var notebookID: String { notebook?.id ?? "" }
-
-    private var expandedBinding: Binding<Bool> {
-        Binding(
-            get: { onReturnToGrouped == nil && !collapsedNotebooks.contains(notebookID) },
-            set: { isExpanded in
-                if let onReturnToGrouped {
-                    onReturnToGrouped()
-                    return
-                }
-                if isExpanded {
-                    collapsedNotebooks.remove(notebookID)
-                } else {
-                    collapsedNotebooks.insert(notebookID)
-                }
-            }
-        )
-    }
-
-    var body: some View {
-        DisclosureGroup(isExpanded: expandedBinding) {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(notes, id: \.id) { note in
-                    NoteRowView(note: note, onPrompt: onPrompt, onOpenNote: onOpenNote)
-                        .id(note.id)
-                }
-            }
-            .padding(.leading, 6)
-        } label: {
-            Group {
-                if let notebook {
-                    header.draggable(DragPayload.notebook(notebook.id)) {
-                        Label(notebook.title, systemImage: "book.closed")
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                } else {
-                    header
-                }
-            }
-            .contextMenu {
-                Button("New Note") {
-                    appState.createNote(in: notebookID)
-                }
-                Button("New Kanban Board") {
-                    appState.createBoard(in: notebookID)
-                }
-                if let notebook {
-                    Divider()
-                    Button("Rename Notebook") {
-                        onPrompt(.renameNotebook(notebook))
-                    }
-                    Button("Delete Notebook…", role: .destructive) {
-                        let noteIDs = Set(appState.notes.lazy.filter { $0.notebook == notebook.id }.map(\.id))
-                        onConfirm(.delete(notebook, noteIDs))
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .dropDestination(for: String.self) { items, _ in
-            if let notebook, items.count == 1,
-               let sourceID = DragPayload.parseNotebookID(from: items[0]),
-               sourceID != notebook.id,
-               let source = appState.notebooks.first(where: { $0.id == sourceID }) {
-                onConfirm(.merge(from: source, into: notebook))
-                return true
-            }
-
-            let noteIDs = items.compactMap { DragPayload.parseNoteID(from: $0) }
-            for noteID in noteIDs {
-                appState.moveNote(id: noteID, toNotebook: notebookID)
-            }
-            return !noteIDs.isEmpty
-        } isTargeted: { targeted in
-            isDropTargeted = targeted
-        }
-    }
-
-    @ViewBuilder
-    private var header: some View {
-        let label = HStack(spacing: 6) {
-            Image(systemName: expandedBinding.wrappedValue ? "book.fill" : "book.closed")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
-            Text(notebook?.title ?? "Unfiled")
-                .font(.callout)
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isDropTargeted ? Color.accentColor.opacity(0.22) : Color.clear)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(
-                    isDropTargeted ? Color.accentColor : Color.clear,
-                    lineWidth: 1
-                )
-        )
-
-        if let onReturnToGrouped {
-            label
-                .onTapGesture { onReturnToGrouped() }
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { onReturnToGrouped() }
-        } else {
-            label
-        }
-    }
-}
-
 // MARK: - Note Row
 
 private struct NoteRowView: View {
     @EnvironmentObject private var appState: AppState
 
     let note: NoteSummary
-    var searchDetail: (notebook: String, snippet: String)? = nil
+    let snippet: String?
+    let notebookName: String?
     let onPrompt: (SidebarPrompt) -> Void
     let onOpenNote: (NoteSummary) -> Void
 
@@ -711,61 +510,60 @@ private struct NoteRowView: View {
         ) != nil
     }
 
-    private var iconName: String {
-        if isConflictCopy {
-            return "exclamationmark.triangle.fill"
-        }
-        return note.isKanban ? "rectangle.split.3x1" : "doc.text"
+    private var detail: String {
+        let excerpt = snippet.flatMap { $0.isEmpty ? nil : $0 } ?? note.excerpt
+        let preview = excerpt.isEmpty && note.isKanban ? "Kanban" : excerpt
+        return [modifiedDate, preview].filter { !$0.isEmpty }.joined(separator: "  ")
+    }
+
+    private var modifiedDate: String {
+        guard note.modifiedUnix > 0 else { return "" }
+        let date = Date(timeIntervalSince1970: TimeInterval(note.modifiedUnix))
+        let calendar = VaultDates.calendar
+        if calendar.isDateInToday(date) { return "Today" }
+        if calendar.isDateInYesterday(date) { return "Yesterday" }
+        let format = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        return calendar.isDate(date, equalTo: .now, toGranularity: .year)
+            ? date.formatted(format)
+            : date.formatted(format.year())
     }
 
     var body: some View {
-        // 不用 Button：macOS 的 Button 會吃掉滑鼠拖曳，.draggable 永遠拖不起來
-        HStack(spacing: 6) {
-            Image(systemName: iconName)
-                .font(.callout)
-                .accessibilityHidden(true)
-                .foregroundStyle(
-                    isConflictCopy
-                        ? Color.orange
-                        : (isSelected ? Color.accentColor : Color.secondary)
-                )
+        let detail = self.detail
+        let value = [notebookName ?? "", detail].filter { !$0.isEmpty }.joined(separator: ", ")
 
-            VStack(alignment: .leading, spacing: 2) {
+        // macOS 的 Button 會攔截拖曳手勢，筆記列用點擊與鍵盤事件開啟。
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
                 Text(displayTitle)
-                    .font(.callout)
-                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.9))
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundStyle(Color("SidebarInk"))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                if let searchDetail {
-                    Text(searchDetail.notebook)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    if !searchDetail.snippet.isEmpty {
-                        Text(searchDetail.snippet)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
+                if note.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(Color.accentColor)
+                }
+                if isConflictCopy {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.accentColor)
                 }
             }
-
-            Spacer(minLength: 0)
-            if note.isPinned {
-                Image(systemName: "pin.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Pinned")
-            }
+            Text(detail.isEmpty ? " " : detail)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Color("SidebarMuted"))
+                .lineLimit(1)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+            isSelected ? Color("SidebarSelection") : .clear,
+            in: RoundedRectangle(cornerRadius: 9)
         )
+        .contentShape(Rectangle())
         .onTapGesture {
             onOpenNote(note)
         }
@@ -775,7 +573,12 @@ private struct NoteRowView: View {
             onOpenNote(note)
             return .handled
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(
+            [displayTitle, note.isPinned ? "Pinned" : "", isConflictCopy ? "Sync conflict copy" : ""]
+                .filter { !$0.isEmpty }.joined(separator: ", ")
+        ))
+        .accessibilityValue(Text(value))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction {
             onOpenNote(note)
