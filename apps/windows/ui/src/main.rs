@@ -64,7 +64,7 @@ fn Notepad() -> impl IntoView {
                         }))
                     }).into_iter() key=String::clone
                         children=move |id| view! {
-                            <div class="board-actions"><MoreActions app=app id=id>{()}</MoreActions></div>
+                            <div class="board-actions"><MoreActions app=app id=id/></div>
                         }/>
                 </header>
                 <Show when=move || app.warning.with(Option::is_some)>

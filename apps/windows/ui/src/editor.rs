@@ -977,7 +977,7 @@ pub(crate) fn MoreActions(
     app: App,
     id: String,
     #[prop(optional)] cursor: Option<RwSignal<(u32, u32)>>,
-    children: Children,
+    #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     let note_id = StoredValue::new(id);
     let tab = move || {
@@ -1065,7 +1065,7 @@ pub(crate) fn MoreActions(
                         close();
                     }
                 }>
-                {children()}
+                {children.map(|children| children())}
                 <button type="button" disabled=move || app.busy.get()
                     on:click=move |_| {
                         close();

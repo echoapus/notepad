@@ -65,10 +65,11 @@ struct NoteScreen: View {
         controller.summary?.isKanban ?? model.summary(id: noteID)?.isKanban ?? false
     }
 
-    var body: some View {
+    // 分段宣告，避免單一運算式超出編譯器的型別檢查時限。
+    private var noteContent: some View {
         let palette = editorColors(themeId: resolvedThemeID)
         let background = Color(uiColor: UIColor(hex: palette.background) ?? .systemBackground)
-        ZStack {
+        return ZStack {
             if let loadError = controller.loadError, !controller.isLoaded {
                 ContentUnavailableView {
                     Label("Couldn’t open the note", systemImage: "exclamationmark.triangle")
@@ -116,6 +117,10 @@ struct NoteScreen: View {
             }.value
             if !Task.isCancelled { backlinks = links }
         }
+    }
+
+    private var noteWithToolbar: some View {
+        noteContent
         .navigationTitle(noteTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -161,39 +166,47 @@ struct NoteScreen: View {
                     ProgressView()
                         .accessibilityLabel("Preparing export")
                 } else {
-                    NoteMoreMenu(
-                        sync: model.sync,
-                        wordCount: controller.stats.total,
-                        shareText: controller.text,
-                        noteTitle: noteTitle,
-                        isLoaded: controller.isLoaded,
-                        isPinned: noteSummary?.isPinned,
-                        backlinks: mode == .board ? [] : backlinks,
-                        showOutline: mode == .board ? nil : {
-                            outline = noteOutline(markdown: controller.text)
-                            isShowingOutline = true
-                        },
-                        showsNoteProperties: controller.showsNoteProperties,
-                        toggleNoteProperties: mode == .text && (controller.showsNoteProperties || controller.bodyStart > 0)
-                            ? controller.toggleNoteProperties : nil,
-                        canEdit: !controller.isEditingLocked,
-                        canRename: !titleIsLocked && !isSubmittingTitle,
-                        rename: {
-                            if mode == .text {
-                                wantsTitleFocus = true
-                            } else {
-                                renameOriginalTitle = noteTitle
-                                newName = controller.pendingTitleDraft?.title ?? noteTitle
-                                isRenaming = true
-                            }
-                        },
-                        setPinned: { model.setNotePinned(noteID, pinned: $0) },
-                        export: { exportFormat = $0 },
-                        openNote: { model.openNoteLink("notepad-note:\($0)", from: controller) }
-                    )
+                    moreMenu
                 }
             }
         }
+    }
+
+    private var moreMenu: some View {
+        NoteMoreMenu(
+            sync: model.sync,
+            wordCount: controller.stats.total,
+            shareText: controller.text,
+            noteTitle: noteTitle,
+            isLoaded: controller.isLoaded,
+            isPinned: noteSummary?.isPinned,
+            backlinks: mode == .board ? [] : backlinks,
+            showOutline: mode == .board ? nil : {
+                outline = noteOutline(markdown: controller.text)
+                isShowingOutline = true
+            },
+            showsNoteProperties: controller.showsNoteProperties,
+            toggleNoteProperties: mode == .text && (controller.showsNoteProperties || controller.bodyStart > 0)
+                ? controller.toggleNoteProperties : nil,
+            canEdit: !controller.isEditingLocked,
+            canRename: !titleIsLocked && !isSubmittingTitle,
+            rename: {
+                if mode == .text {
+                    wantsTitleFocus = true
+                } else {
+                    renameOriginalTitle = noteTitle
+                    newName = controller.pendingTitleDraft?.title ?? noteTitle
+                    isRenaming = true
+                }
+            },
+            setPinned: { model.setNotePinned(noteID, pinned: $0) },
+            export: { exportFormat = $0 },
+            openNote: { model.openNoteLink("notepad-note:\($0)", from: controller) }
+        )
+    }
+
+    private var noteWithDialogs: some View {
+        noteWithToolbar
         .sheet(item: $exportedNote) { note in
             NoteShareSheet(url: note.url) { exportedNote = nil }
         }
@@ -228,6 +241,10 @@ struct NoteScreen: View {
         } message: {
             Text("Load the updated note or keep your current edits.")
         }
+    }
+
+    var body: some View {
+        noteWithDialogs
         .onChange(of: coreIdentity, initial: true) { _, _ in
             configureControllerIfReady()
         }
