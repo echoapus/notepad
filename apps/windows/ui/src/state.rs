@@ -32,6 +32,15 @@ const DEFAULT_FONT_SIZE: u32 = 16;
 pub(crate) const TODO_TAB: &str = "shortcut:todo";
 pub(crate) const CALENDAR_TAB: &str = "shortcut:calendar";
 
+#[derive(Clone, Default, Eq, PartialEq)]
+pub(crate) enum SidebarList {
+    #[default]
+    AllNotes,
+    Notebook(String),
+    Unfiled,
+    Kanban,
+}
+
 fn shortcut_title(id: &str) -> Option<&'static str> {
     match id {
         TODO_TAB => Some("Todo"),
@@ -196,6 +205,7 @@ pub(crate) struct App {
     pub prompt: RwSignal<Option<Prompt>>,
     pub font_size: RwSignal<u32>,
     pub sidebar_collapsed: RwSignal<bool>,
+    pub sidebar_list: RwSignal<SidebarList>,
     closed_tabs: RwSignal<Vec<String>>,
     pub new_board_notebook: RwSignal<Option<String>>,
     pub todo_undo: RwSignal<Vec<TodoUndo>>,
@@ -246,6 +256,7 @@ impl App {
                     .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
             ),
             sidebar_collapsed: RwSignal::new(load(SIDEBAR_KEY).unwrap_or(false)),
+            sidebar_list: RwSignal::new(SidebarList::default()),
             closed_tabs: RwSignal::new(Vec::new()),
             new_board_notebook: RwSignal::new(None),
             todo_undo: RwSignal::new(Vec::new()),
@@ -631,12 +642,17 @@ impl App {
     }
 
     pub fn selected_notebook(self) -> String {
-        self.active
-            .get_untracked()
-            .as_deref()
-            .and_then(|id| self.tab(id))
-            .map(|tab| tab.summary.notebook)
-            .unwrap_or_default()
+        self.sidebar_list
+            .with_untracked(|selection| match selection {
+                SidebarList::Notebook(id)
+                    if self.listing.with_untracked(|listing| {
+                        listing.notebooks.iter().any(|book| &book.id == id)
+                    }) =>
+                {
+                    id.clone()
+                }
+                _ => String::new(),
+            })
     }
 
     pub fn open_shortcut(self, id: &'static str) {
@@ -1060,9 +1076,16 @@ impl App {
 
     async fn reload(self) -> Result<(), Error> {
         let order = self.order.get_untracked();
-        let mut result = match invoke("list_vault", json!({ "order": order })).await {
+        let mut result = match invoke::<VaultListing>("list_vault", json!({ "order": order })).await
+        {
             Ok(listing) => {
                 if self.order.get_untracked() == order {
+                    if self.sidebar_list.with_untracked(|selection| {
+                        matches!(selection, SidebarList::Notebook(id)
+                            if !listing.notebooks.iter().any(|book| &book.id == id))
+                    }) {
+                        self.sidebar_list.set(SidebarList::AllNotes);
+                    }
                     self.listing.set(listing);
                     self.listing_revision.update(|revision| *revision += 1);
                 }

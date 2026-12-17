@@ -21,10 +21,9 @@ use crate::editor::Editor;
 use crate::kanban::{new_board, Board, NewBoardDialog};
 use crate::prompt::PromptDialog;
 use crate::quick_open_view::QuickOpen;
-use crate::settings::SettingsButton;
 use crate::sidebar::{Sidebar, Trash};
 use crate::state::{App, Appearance, Mode, CALENDAR_TAB, TODO_TAB};
-use crate::sync_view::{SyncBar, SyncSettingsButton};
+use crate::sync_view::SyncBar;
 use crate::todo::Todo;
 
 fn main() {
@@ -58,13 +57,6 @@ fn Notepad() -> impl IntoView {
                         aria-controls="sidebar" aria-expanded=move || (!app.sidebar_collapsed.get()).to_string()
                         on:click=move |_| app.toggle_sidebar()>"☰"</button>
                     <Tabs app=app/>
-                    <div class="preferences">
-                        <SettingsButton app=app/>
-                        <SyncSettingsButton app=app/>
-                        <button type="button" aria-keyshortcuts="Control+Shift+S"
-                            disabled=move || !app.ready.get() || app.busy.get() || !app.sync.enabled()
-                            on:click=move |_| app.sync.request(app)>"Sync Now"</button>
-                    </div>
                 </header>
                 <Show when=move || app.warning.with(Option::is_some)>
                     <div class="notice" role="status">{move || app.warning.get()}</div>

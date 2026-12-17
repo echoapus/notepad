@@ -1,12 +1,22 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use js_sys::Date;
+use leptos::html::Button;
 use leptos::prelude::*;
 use notepad_windows_api::{NoteSummary, NotebookInfo, SearchHit, TreeOrder};
 use serde_json::json;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::bridge::{delay, focus_editor, invoke, purge_trashed_note};
+use crate::bridge::{delay, focus_editor, invoke, load, purge_trashed_note, store};
 use crate::kanban::new_board;
-use crate::state::{App, CALENDAR_TAB, TODO_TAB};
+use crate::settings::SettingsButton;
+use crate::state::{App, SidebarList, CALENDAR_TAB, TODO_TAB};
+use crate::sync_view::SyncSettingsButton;
+
+const LIST_MENU: &str = "note-list";
+const MORE_KEY: &str = "notepad.sidebar.moreExpanded";
+const NOTE_DRAG_TYPE: &str = "application/x-notepad-note";
 
 pub(crate) fn new_note(app: App, notebook: String) {
     app.run(move || async move {
@@ -29,19 +39,13 @@ fn move_note(app: App, id: String, notebook: String) {
     );
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum FlatList {
-    AllNotes,
-    Kanban,
-}
-
 #[component]
 pub(crate) fn Sidebar(app: App) -> impl IntoView {
-    let filter = RwSignal::new(String::new());
+    let filter: RwSignal<String> = RwSignal::new(String::new());
     let searching = Memo::new(move |_| filter.with(|query| !query.trim().is_empty()));
-    let search_hits = RwSignal::new(Vec::<SearchHit>::new());
-    let searched = RwSignal::new(false);
-    let search_revision = RwSignal::new(0_u64);
+    let search_hits: RwSignal<Vec<SearchHit>> = RwSignal::new(Vec::new());
+    let searched: RwSignal<bool> = RwSignal::new(false);
+    let search_revision: RwSignal<u64> = RwSignal::new(0);
     Effect::new(move |_| {
         let query = filter.get();
         app.listing.track();
@@ -68,278 +72,374 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
             }
         });
     });
-    let context = RwSignal::new(None::<String>);
-    let notebook_ids = Memo::new(move |_| {
-        app.listing.with(|listing| {
-            std::iter::once(String::new())
-                .chain(listing.notebooks.iter().map(|book| book.id.clone()))
-                .collect::<Vec<_>>()
+    let context: RwSignal<Option<String>> = RwSignal::new(None);
+    let more: RwSignal<bool> = RwSignal::new(load(MORE_KEY).unwrap_or(false));
+    let snippets = Memo::new(move |_| {
+        search_hits.with(|hits| {
+            hits.iter()
+                .map(|hit| (hit.note.id.clone(), hit.snippet.clone()))
+                .collect::<BTreeMap<_, _>>()
         })
     });
-    let flat = RwSignal::new(None::<FlatList>);
-    let flat_ids = Memo::new(move |_| {
-        let mode = flat.get();
+    let visible_ids = Memo::new(move |_| {
+        let selection = app.sidebar_list.get();
         app.listing.with(|listing| {
-            let mut notes = listing
+            if searching.get() {
+                let ids = listing
+                    .notes
+                    .iter()
+                    .map(|note| note.id.as_str())
+                    .collect::<BTreeSet<_>>();
+                return search_hits.with(|hits| {
+                    hits.iter()
+                        .filter(|hit| ids.contains(hit.note.id.as_str()))
+                        .map(|hit| hit.note.id.clone())
+                        .collect::<Vec<_>>()
+                });
+            }
+
+            // The vault listing already applies the chosen order with pinned notes first.
+            listing
                 .notes
                 .iter()
-                .filter(|note| mode != Some(FlatList::Kanban) || note.is_kanban)
-                .collect::<Vec<_>>();
-            notes.sort_by(|left, right| {
-                right
-                    .is_pinned
-                    .cmp(&left.is_pinned)
-                    .then_with(|| right.modified_unix.cmp(&left.modified_unix))
-                    .then_with(|| left.title.cmp(&right.title))
-                    .then_with(|| left.id.cmp(&right.id))
-            });
-            notes
-                .into_iter()
+                .filter(|note| match &selection {
+                    SidebarList::AllNotes => true,
+                    SidebarList::Notebook(id) => &note.notebook == id,
+                    SidebarList::Unfiled => note.notebook.is_empty(),
+                    SidebarList::Kanban => note.is_kanban,
+                })
                 .map(|note| note.id.clone())
-                .collect::<Vec<_>>()
+                .collect()
         })
     });
 
     view! {
-        <aside id="sidebar" class="sidebar" aria-label="Notebooks"
-            on:keydown=move |event: web_sys::KeyboardEvent| {
-                if event.key() == "Escape" {
-                    context.set(None);
-                }
-            }>
-            <nav class="sidebar-shortcuts" aria-label="Shortcuts">
-                {[(FlatList::AllNotes, "All Notes"), (FlatList::Kanban, "Kanban")].into_iter()
-                    .map(|(mode, title)| view! {
-                        <button type="button" aria-pressed=move || (flat.get() == Some(mode)).to_string()
-                            on:click=move |_| {
-                                context.set(None);
-                                flat.update(|value| *value = (*value != Some(mode)).then_some(mode));
-                                app.show_trash.set(false);
-                            }>{title}</button>
-                    }).collect_view()}
-                {[(TODO_TAB, "Todo"), (CALENDAR_TAB, "Calendar")].into_iter()
-                    .map(|(id, title)| view! {
-                        <button type="button"
-                            aria-pressed=move || (!app.show_trash.get() && app.active.with(|active| active.as_deref() == Some(id))).to_string()
-                            disabled=move || !app.ready.get() || app.busy.get()
-                            on:click=move |_| {
-                                context.set(None);
-                                app.open_shortcut(id);
-                            }>{title}</button>
-                    }).collect_view()}
-            </nav>
+        <aside id="sidebar" class="sidebar" aria-label="Notes">
             <header class="sidebar-header">
-                <button type="button" title="Ctrl+N" aria-keyshortcuts="Control+N"
-                    disabled=move || app.busy.get() || !app.ready.get()
-                    on:click=move |_| new_note(app, app.selected_notebook())>"New Note"</button>
-                <button type="button" disabled=move || app.busy.get() || !app.ready.get()
-                    on:click=move |_| app.ask("New notebook name", "", "Create Notebook", move |title| {
-                        app.mutate::<NotebookInfo>("create_notebook", json!({ "title": title }), vec![]);
-                    })>"New Notebook"</button>
-                <button class="sidebar-new-board" type="button" title="Ctrl+Shift+N" aria-keyshortcuts="Control+Shift+N"
-                    disabled=move || app.busy.get() || !app.ready.get()
-                    on:click=move |_| new_board(app, app.selected_notebook())>"New Kanban Board"</button>
-                <input id="sidebar-search" type="search" aria-label="Search notes" placeholder="Search notes…"
-                    disabled=move || !app.ready.get()
-                    on:input=move |event| filter.set(event_target_value(&event))/>
-                <select aria-label="Sort notes" disabled=move || flat.with(Option::is_some) prop:value=move || match app.order.get() {
-                    TreeOrder::Title => "title", TreeOrder::Created => "created", TreeOrder::Modified => "modified"
-                }
-                    on:change=move |event| app.set_order(match event_target_value(&event).as_str() {
-                        "created" => TreeOrder::Created, "modified" => TreeOrder::Modified, _ => TreeOrder::Title,
-                    })>
-                    <option value="title">"Title"</option>
-                    <option value="created">"Created"</option>
-                    <option value="modified">"Modified"</option>
-                </select>
+                <ListSwitcher app=app filter=filter context=context/>
+                <button class="new-note" type="button" aria-label="New Note"
+                    title="New Note (Ctrl+N)" aria-keyshortcuts="Control+N"
+                    disabled=move || !app.ready.get() || app.busy.get()
+                    on:click=move |_| {
+                        context.set(None);
+                        new_note(app, app.selected_notebook());
+                    }>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none"
+                        stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+                        stroke-linejoin="round" aria-hidden="true">
+                        <path d="M13 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7"/>
+                        <path d="m10 14 1-4 8-8 3 3-8 8-4 1Z"/>
+                    </svg>
+                </button>
             </header>
-            <nav class="notebook-list" aria-label="Vault notes">
-                <Show when=move || searching.get()>
-                    <div class="search-results">
-                        <For each=move || search_hits.get() key=|hit| (hit.note.id.clone(), hit.note.notebook.clone(), hit.snippet.clone())
-                            children=move |hit| {
-                                let book_id = hit.note.notebook;
-                                let notebook = move || app.listing.with(|listing| listing.notebooks.iter()
-                                    .find(|book| book.id == book_id)
-                                    .map_or_else(|| "Unfiled".to_owned(), |book| book.title.clone()));
-                                view! {
-                                    <NoteRow app=app id=hit.note.id context=context/>
-                                    <p class="search-detail"><small>{notebook}</small><span>{hit.snippet}</span></p>
-                                }
-                            }/>
-                        <Show when=move || searched.get() && search_hits.with(Vec::is_empty)>
-                            <p class="empty">"No matching notes."</p>
-                        </Show>
-                    </div>
-                </Show>
-                <div hidden=move || flat.with(Option::is_some) || searching.get()>
-                    <For each=move || notebook_ids.get() key=String::clone
-                        children=move |id| view! { <Notebook app=app id=id context=context/> }/>
-                </div>
-                <Show when=move || flat.with(Option::is_some) && !searching.get()>
-                    <div class="flat-notes">
-                        <For each=move || flat_ids.get() key=String::clone
-                            children=move |id| view! { <NoteRow app=app id=id context=context/> }/>
-                        <Show when=move || flat_ids.with(Vec::is_empty)>
-                            <p class="empty">{move || if flat.get() == Some(FlatList::Kanban) {
-                                "No kanban boards."
-                            } else {
-                                "No notes."
-                            }}</p>
-                        </Show>
-                    </div>
+            <input id="sidebar-search" type="search" aria-label="Search notes" placeholder="Search"
+                disabled=move || !app.ready.get()
+                prop:value=move || filter.get()
+                on:input=move |event| filter.set(event_target_value(&event))/>
+            <nav class="note-list" aria-label="Vault notes">
+                <For each=move || visible_ids.get() key=String::clone
+                    children=move |id| view! {
+                        <NoteRow app=app id=id context=context snippets=snippets searching=searching/>
+                    }/>
+                <Show when=move || app.ready.get() && visible_ids.with(Vec::is_empty)
+                    && (!searching.get() || searched.get())>
+                    <p class="empty">{move || {
+                        if searching.get() {
+                            "No matching notes."
+                        } else if app.sidebar_list.get() == SidebarList::Kanban {
+                            "No kanban boards."
+                        } else {
+                            "No notes."
+                        }
+                    }}</p>
                 </Show>
             </nav>
-            <button class="trash-button" type="button"
-                class:selected=move || app.show_trash.get()
-                on:click=move |_| {
-                    context.set(None);
-                    flat.set(None);
-                    app.todo_undo.update(Vec::clear);
-                    app.show_trash.set(true);
-                    app.refresh();
-                }>"Trash"</button>
+            <div class="sidebar-more">
+                <button type="button" aria-expanded=move || more.get().to_string()
+                    aria-controls="sidebar-shortcuts"
+                    on:click=move |_| {
+                        context.set(None);
+                        let expanded = !more.get_untracked();
+                        more.set(expanded);
+                        if let Err(error) = store(MORE_KEY, &expanded) {
+                            app.report(error);
+                        }
+                    }>
+                    <span aria-hidden="true">{move || if more.get() { "⌄" } else { "›" }}</span>
+                    "More"
+                </button>
+                <nav id="sidebar-shortcuts" class="sidebar-shortcuts" aria-label="Shortcuts"
+                    hidden=move || !more.get()>
+                    <button type="button"
+                        aria-pressed=move || (app.sidebar_list.get() == SidebarList::Kanban && !app.show_trash.get()).to_string()
+                        on:click=move |_| {
+                            context.set(None);
+                            select_list(app, filter, SidebarList::Kanban);
+                        }>"Kanban"</button>
+                    {[(TODO_TAB, "Todo"), (CALENDAR_TAB, "Calendar")].into_iter()
+                        .map(|(id, title)| view! {
+                            <button type="button"
+                                aria-pressed=move || (!app.show_trash.get() && app.active.with(|active| active.as_deref() == Some(id))).to_string()
+                                disabled=move || !app.ready.get() || app.busy.get()
+                                on:click=move |_| {
+                                    context.set(None);
+                                    app.open_shortcut(id);
+                                }>{title}</button>
+                        }).collect_view()}
+                    <button type="button" aria-pressed=move || app.show_trash.get().to_string()
+                        on:click=move |_| {
+                            context.set(None);
+                            app.todo_undo.update(Vec::clear);
+                            app.show_trash.set(true);
+                            app.refresh();
+                        }>"Trash"</button>
+                    <SettingsButton app=app/>
+                    <SyncSettingsButton app=app/>
+                    <button type="button" title="Sync Now (Ctrl+Shift+S)" aria-keyshortcuts="Control+Shift+S"
+                        disabled=move || !app.ready.get() || app.busy.get() || !app.sync.enabled()
+                        on:click=move |_| app.sync.request(app)>"Sync Now"</button>
+                </nav>
+            </div>
         </aside>
     }
 }
 
+fn select_list(app: App, filter: RwSignal<String>, selection: SidebarList) {
+    app.sidebar_list.set(selection);
+    filter.set(String::new());
+    app.show_trash.set(false);
+}
+
+fn close_menu(context: RwSignal<Option<String>>, trigger: NodeRef<Button>) {
+    context.set(None);
+    if let Some(button) = trigger.get_untracked() {
+        let _ = button.focus();
+    }
+}
+
+fn focus_left(event: &web_sys::FocusEvent) -> bool {
+    let next = event
+        .related_target()
+        .and_then(|target| target.dyn_into::<web_sys::Node>().ok());
+    event
+        .current_target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .is_some_and(|element| !element.contains(next.as_ref()))
+}
+
 #[component]
-fn Notebook(app: App, id: String, context: RwSignal<Option<String>>) -> impl IntoView {
-    let title_id = id.clone();
-    let notes_id = id.clone();
-    let drop_id = id.clone();
-    let new_id = id.clone();
-    let board_id = id.clone();
-    let rename_id = id.clone();
-    let delete_id = id.clone();
-    let merge_id = id.clone();
-    let menu_id = format!("book-{id}");
-    let unfiled = id.is_empty();
-    let expanded = RwSignal::new(true);
+fn ListSwitcher(
+    app: App,
+    filter: RwSignal<String>,
+    context: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let trigger = NodeRef::<Button>::new();
+    let open = move || context.with(|value| value.as_deref() == Some(LIST_MENU));
+    let close = move || close_menu(context, trigger);
     let title = Memo::new(move |_| {
-        app.listing.with(|listing| {
-            listing
-                .notebooks
-                .iter()
-                .find(|book| book.id == title_id)
-                .map_or_else(|| "Unfiled".into(), |book| book.title.clone())
+        app.sidebar_list.with(|selection| match selection {
+            SidebarList::AllNotes => "All Notes".into(),
+            SidebarList::Notebook(id) => app.listing.with(|listing| {
+                listing
+                    .notebooks
+                    .iter()
+                    .find(|book| &book.id == id)
+                    .map_or_else(|| "All Notes".into(), |book| book.title.clone())
+            }),
+            SidebarList::Unfiled => "Unfiled".into(),
+            SidebarList::Kanban => "Kanban".into(),
         })
     });
-    let ids = Memo::new(move |_| {
-        app.listing.with(|listing| {
-            listing
-                .notes
-                .iter()
-                .filter(|note| note.notebook == notes_id)
-                .map(|note| note.id.clone())
-                .collect::<Vec<_>>()
-        })
-    });
-    let menu = menu_id.clone();
-    let menu_open = move || context.with(|value| value.as_ref() == Some(&menu));
-    let context_id = menu_id.clone();
+
     view! {
-        <section class="notebook">
-            <div class="sidebar-row notebook-header"
-                on:contextmenu=move |event: web_sys::MouseEvent| {
-                    event.prevent_default();
-                    context.set(Some(context_id.clone()));
+        <div class="list-switcher"
+            on:focusout=move |event| {
+                if open() && focus_left(&event) {
+                    context.set(None);
                 }
-                on:dragover=move |event: web_sys::DragEvent| {
-                    if let Some(data) = event.data_transfer() {
-                        if data.types().includes(&"application/x-notepad-note".into(), 0) {
-                            event.prevent_default();
-                            data.set_drop_effect("move");
-                        }
+            }
+            on:keydown=move |event: web_sys::KeyboardEvent| {
+                if event.key() == "Escape" && open() {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    close();
+                }
+            }>
+            <button class="list-trigger" type="button" node_ref=trigger
+                aria-label=move || format!("Note List: {}", title.get())
+                aria-controls="sidebar-list-menu" aria-expanded=move || open().to_string()
+                on:click=move |_| {
+                    if open() {
+                        close();
+                    } else {
+                        context.set(Some(LIST_MENU.into()));
                     }
                 }
-                on:drop=move |event: web_sys::DragEvent| {
-                    event.prevent_default();
-                    if let Some(data) = event.data_transfer() {
-                        if let Ok(note) = data.get_data("application/x-notepad-note") {
-                            if !note.is_empty() {
-                                move_note(app, note, drop_id.clone());
-                            }
-                        }
+                on:dragover=move |event| {
+                    if allow_note_drop(app, &event) && !open() {
+                        context.set(Some(LIST_MENU.into()));
                     }
                 }>
-                <button class="row-title" type="button"
-                    aria-expanded=move || expanded.get().to_string()
-                    on:click=move |_| expanded.update(|open| *open = !*open)>
-                    <span aria-hidden="true">{move || if expanded.get() { "▾" } else { "▸" }}</span>
-                    {move || title.get()}
-                </button>
-                <button class="menu-button" type="button" aria-label=move || format!("Actions for {}", title.get())
-                    aria-expanded={let open = menu_open.clone(); move || open().to_string()}
-                    on:click=move |_| context.update(|current| {
-                        *current = (current.as_ref() != Some(&menu_id)).then(|| menu_id.clone());
-                    })>"⋯"</button>
-            </div>
-            <div class="context" hidden=move || !menu_open()>
-                    <button disabled=move || app.busy.get()
-                        on:click={let id = new_id.clone(); move |_| {
-                            context.set(None);
-                            new_note(app, id.clone());
-                        }}>"New Note Here"</button>
+                <span>{move || title.get()}</span><span aria-hidden="true">"⌄"</span>
+            </button>
+            <div id="sidebar-list-menu" class="context list-menu" role="group" aria-label="Note list options"
+                hidden=move || !open()>
+                <ListChoice app=app filter=filter trigger=trigger context=context
+                    selection=SidebarList::AllNotes title="All Notes".to_owned()/>
+                <For each=move || app.listing.with(|listing| {
+                        listing.notebooks.iter().map(|book| (book.id.clone(), book.title.clone())).collect::<Vec<_>>()
+                    })
+                    key=|(id, title)| (id.clone(), title.clone())
+                    children=move |(id, title)| view! {
+                        <ListChoice app=app filter=filter trigger=trigger context=context
+                            selection=SidebarList::Notebook(id) title=title/>
+                    }/>
+                <ListChoice app=app filter=filter trigger=trigger context=context
+                    selection=SidebarList::Unfiled title="Unfiled".to_owned()/>
+                <hr/>
+                <button type="button" disabled=move || !app.ready.get() || app.busy.get()
+                    on:click=move |_| {
+                        close();
+                        app.ask("New notebook name", "", "Create Notebook", move |title| {
+                            app.mutate::<NotebookInfo>("create_notebook", json!({ "title": title }), vec![]);
+                        });
+                    }>"New Notebook…"</button>
+                <Show when=move || app.sidebar_list.with(|selection| matches!(selection, SidebarList::Notebook(_)))>
                     <button type="button" disabled=move || app.busy.get()
                         on:click=move |_| {
-                            context.set(None);
-                            new_board(app, board_id.clone());
-                        }>"New Kanban Board"</button>
-                    <div class="context-actions" hidden=unfiled>
-                        <button disabled=move || app.busy.get()
-                            on:click={let id = rename_id.clone(); move |_| {
-                                let id = id.clone();
-                                app.ask("Notebook name", &title.get_untracked(), "Rename", move |title| {
-                                    context.set(None);
-                                    app.mutate::<NotebookInfo>("rename_notebook", json!({ "id": id, "title": title }), vec![]);
+                            let id = app.selected_notebook();
+                            close();
+                            app.ask("Notebook name", &title.get_untracked(), "Rename", move |title| {
+                                app.mutate::<NotebookInfo>("rename_notebook", json!({ "id": id, "title": title }), vec![]);
+                            });
+                        }>"Rename Notebook…"</button>
+                    <select aria-label="Merge notebook into"
+                        disabled=move || app.busy.get() || app.listing.with(|listing| listing.notebooks.len() < 2)
+                        on:change=move |event: web_sys::Event| {
+                            let into = event_target_value(&event);
+                            if let Some(select) = event.target()
+                                .and_then(|target| target.dyn_into::<web_sys::HtmlSelectElement>().ok())
+                            {
+                                select.set_value("");
+                            }
+                            if !into.is_empty() {
+                                let from = app.selected_notebook();
+                                let target = app.listing.with_untracked(|listing| listing.notebooks.iter()
+                                    .find(|book| book.id == into).map(|book| book.title.clone()).unwrap_or_default());
+                                let message = format!("All notes in “{}” move to “{target}”.", title.get_untracked());
+                                close();
+                                app.confirm("Merge notebooks?", message, "Merge", move || {
+                                    app.mutate::<NotebookInfo>(
+                                        "merge_notebook",
+                                        json!({ "from": from, "into": into }),
+                                        notebook_notes(app, &from),
+                                    );
                                 });
-                            }}>"Rename Notebook"</button>
-                        <select aria-label="Merge notebook into"
-                            disabled=move || app.busy.get()
-                            on:change=move |event: web_sys::Event| {
-                                let into = event_target_value(&event);
-                                if !into.is_empty() {
-                                    let from = merge_id.clone();
-                                    let target = app.listing.with_untracked(|listing| listing.notebooks.iter()
-                                        .find(|book| book.id == into).map(|book| book.title.clone()).unwrap_or_default());
-                                    let message = format!("All notes in “{}” move to “{target}”.", title.get_untracked());
-                                    app.confirm("Merge notebooks?", message, "Merge", move || {
-                                        context.set(None);
-                                        app.mutate::<NotebookInfo>(
-                                            "merge_notebook",
-                                            json!({ "from": from, "into": into }),
-                                            notebook_notes(app, &from),
-                                        );
-                                    });
-                                }
-                                if let Some(select) = event.target()
-                                    .and_then(|target| target.dyn_into::<web_sys::HtmlSelectElement>().ok())
-                                {
-                                    select.set_value("");
-                                }
-                            }>
-                            <option value="">"Merge into…"</option>
-                            {move || notebook_options(app, &id)}
-                        </select>
-                        <button disabled=move || app.busy.get()
-                            on:click={let id = delete_id.clone(); move |_| {
-                                let notes = notebook_notes(app, &id);
-                                let id = id.clone();
-                                let message = format!("Delete “{}” and move {} notes to Trash?", title.get_untracked(), notes.len());
-                                app.confirm("Delete notebook?", message, "Delete Notebook", move || {
-                                    context.set(None);
-                                    app.mutate::<()>("delete_notebook", json!({ "id": id, "notes": notes }), notes.clone());
-                                });
-                            }}>"Delete Notebook"</button>
-                    </div>
+                            }
+                        }>
+                        <option value="" disabled selected>"Merge Into…"</option>
+                        {move || {
+                            app.sidebar_list.track();
+                            notebook_options(app, &app.selected_notebook())
+                        }}
+                    </select>
+                    <button type="button" disabled=move || app.busy.get()
+                        on:click=move |_| {
+                            let id = app.selected_notebook();
+                            let notes = notebook_notes(app, &id);
+                            let message = format!("Delete “{}” and move {} notes to Trash?", title.get_untracked(), notes.len());
+                            close();
+                            app.confirm("Delete notebook?", message, "Delete Notebook", move || {
+                                app.mutate::<()>("delete_notebook", json!({ "id": id, "notes": notes }), notes.clone());
+                            });
+                        }>"Delete Notebook…"</button>
+                </Show>
+                <hr/>
+                <div class="list-sort" role="group" aria-label="Sort notes">
+                    {[
+                        (TreeOrder::Title, "Title"),
+                        (TreeOrder::Created, "Created"),
+                        (TreeOrder::Modified, "Modified"),
+                    ].into_iter().map(|(order, label)| view! {
+                        <button type="button" aria-pressed=move || (app.order.get() == order).to_string()
+                            on:click=move |_| {
+                                close();
+                                app.set_order(order);
+                            }>{label}</button>
+                    }).collect_view()}
+                </div>
+                <hr/>
+                <button type="button" title="New Kanban Board (Ctrl+Shift+N)" aria-keyshortcuts="Control+Shift+N"
+                    disabled=move || !app.ready.get() || app.busy.get()
+                    on:click=move |_| {
+                        close();
+                        new_board(app, app.selected_notebook());
+                    }>"New Kanban Board"</button>
             </div>
-            <Show when=move || expanded.get()>
-                <For each=move || ids.get() key=String::clone
-                    children=move |id| view! { <NoteRow app=app id=id context=context/> }/>
-            </Show>
-        </section>
+        </div>
     }
+}
+
+#[component]
+fn ListChoice(
+    app: App,
+    filter: RwSignal<String>,
+    trigger: NodeRef<Button>,
+    context: RwSignal<Option<String>>,
+    selection: SidebarList,
+    title: String,
+) -> impl IntoView {
+    let destination = match &selection {
+        SidebarList::Notebook(id) => Some(id.clone()),
+        SidebarList::Unfiled => Some(String::new()),
+        _ => None,
+    };
+    let drop_target = destination.is_some();
+    let choice = StoredValue::new(selection);
+    let current = move || {
+        app.sidebar_list
+            .with(|value| choice.with_value(|choice| value == choice))
+    };
+
+    view! {
+        <button type="button" class="list-choice" aria-pressed=move || current().to_string()
+            on:click=move |_| {
+                close_menu(context, trigger);
+                select_list(app, filter, choice.get_value());
+            }
+            on:dragover=move |event| {
+                if drop_target {
+                    allow_note_drop(app, &event);
+                }
+            }
+            on:drop=move |event: web_sys::DragEvent| {
+                let Some(destination) = destination.as_ref().filter(|_| allow_note_drop(app, &event)) else { return };
+                let Some(note) = event.data_transfer()
+                    .and_then(|data| data.get_data(NOTE_DRAG_TYPE).ok())
+                    .filter(|note| !note.is_empty())
+                else { return };
+                context.set(None);
+                move_note(app, note, destination.clone());
+            }>
+            <span aria-hidden="true">{move || if current() { "✓" } else { "" }}</span>
+            <span>{title}</span>
+        </button>
+    }
+}
+
+fn allow_note_drop(app: App, event: &web_sys::DragEvent) -> bool {
+    if app.busy.get_untracked() {
+        return false;
+    }
+    let Some(data) = event
+        .data_transfer()
+        .filter(|data| data.types().includes(&NOTE_DRAG_TYPE.into(), 0))
+    else {
+        return false;
+    };
+    event.prevent_default();
+    data.set_drop_effect("move");
+    true
 }
 
 fn notebook_notes(app: App, notebook: &str) -> Vec<String> {
@@ -364,97 +464,202 @@ fn notebook_options(app: App, exclude: &str) -> impl IntoView {
     })
 }
 
+type LocalDay = (u32, u32, u32);
+
+fn date_label(modified: LocalDay, today: LocalDay, yesterday: LocalDay) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+
+    if modified == today {
+        "Today".into()
+    } else if modified == yesterday {
+        "Yesterday".into()
+    } else {
+        let (year, month, day) = modified;
+        let month = MONTHS[month as usize];
+        if year == today.0 {
+            format!("{month} {day}")
+        } else {
+            format!("{month} {day}, {year}")
+        }
+    }
+}
+
+fn modified_date_label(unix: i64) -> String {
+    if unix <= 0 {
+        return String::new();
+    }
+    let modified = Date::new(&(unix as f64 * 1000.0).into());
+    if !modified.get_time().is_finite() {
+        return String::new();
+    }
+    let local_day = |date: &Date| (date.get_full_year(), date.get_month(), date.get_date());
+    let now = Date::new_0();
+    let today = local_day(&now);
+    // Change the local calendar date so daylight-saving transitions do not shift the day.
+    now.set_date(today.2 - 1);
+    date_label(local_day(&modified), today, local_day(&now))
+}
+
 #[component]
-fn NoteRow(app: App, id: String, context: RwSignal<Option<String>>) -> impl IntoView {
-    let title_id = id.clone();
-    let notebook_id = id.clone();
-    let pinned_id = id.clone();
-    let pin_id = id.clone();
-    let active_id = id.clone();
-    let open_id = id.clone();
-    let drag_id = id.clone();
-    let menu_id = id.clone();
-    let context_id = id.clone();
-    let rename_id = id.clone();
-    let move_id = id.clone();
-    let delete_id = id.clone();
-    let menu_open = move || context.with(|value| value.as_ref() == Some(&id));
-    let title = Memo::new(move |_| {
+fn NoteRow(
+    app: App,
+    id: String,
+    context: RwSignal<Option<String>>,
+    snippets: Memo<BTreeMap<String, String>>,
+    searching: Memo<bool>,
+) -> impl IntoView {
+    let id = StoredValue::new(id);
+    let trigger = NodeRef::<Button>::new();
+    let menu_open = move || context.with(|value| id.with_value(|id| value.as_ref() == Some(id)));
+    let close = move || close_menu(context, trigger);
+    let note = Memo::new(move |_| {
         app.listing.with(|listing| {
-            listing
-                .notes
-                .iter()
-                .find(|note| note.id == title_id)
-                .map(|note| note.title.clone())
+            id.with_value(|id| listing.notes.iter().find(|note| &note.id == id).cloned())
                 .unwrap_or_default()
         })
     });
-    let notebook = Memo::new(move |_| {
-        app.listing.with(|listing| {
-            listing
-                .notes
-                .iter()
-                .find(|note| note.id == notebook_id)
-                .map(|note| note.notebook.clone())
-                .unwrap_or_default()
+    let title = move || {
+        note.with(|note| {
+            if note.title.is_empty() {
+                "Untitled Note".to_owned()
+            } else {
+                note.title.clone()
+            }
+        })
+    };
+    let selected = move || {
+        !app.show_trash.get()
+            && app
+                .active
+                .with(|value| id.with_value(|id| value.as_ref() == Some(id)))
+    };
+    let detail = Memo::new(move |_| {
+        note.with(|note| {
+            let snippet = if searching.get() {
+                snippets.with(|snippets| {
+                    snippets
+                        .get(&note.id)
+                        .filter(|text| !text.is_empty())
+                        .cloned()
+                })
+            } else {
+                None
+            };
+            let excerpt = if note.excerpt.is_empty() && note.is_kanban {
+                "Kanban"
+            } else {
+                &note.excerpt
+            };
+            let excerpt = snippet.as_deref().unwrap_or(excerpt);
+            let date = modified_date_label(note.modified_unix);
+            if excerpt.is_empty() {
+                date
+            } else if date.is_empty() {
+                excerpt.to_owned()
+            } else {
+                format!("{date}  {excerpt}")
+            }
         })
     });
-    let pinned = Memo::new(move |_| {
-        app.listing.with(|listing| {
-            listing
-                .notes
-                .iter()
-                .any(|note| note.id == pinned_id && note.is_pinned)
+    let notebook_name = move || {
+        note.with(|note| {
+            app.listing.with(|listing| {
+                listing
+                    .notebooks
+                    .iter()
+                    .find(|book| book.id == note.notebook)
+                    .map_or_else(|| "Unfiled".to_owned(), |book| book.title.clone())
+            })
         })
-    });
+    };
+
     view! {
-        <div class="sidebar-row note-row"
-            class:selected=move || !app.show_trash.get() && app.active.with(|active| active.as_ref() == Some(&active_id))
-            draggable="true"
-            on:dragstart=move |event: web_sys::DragEvent| {
-                if let Some(data) = event.data_transfer() {
-                    let _ = data.set_data("application/x-notepad-note", &drag_id);
-                    data.set_effect_allowed("move");
+        <div on:focusout=move |event| {
+                if menu_open() && focus_left(&event) {
+                    context.set(None);
                 }
             }
-            on:contextmenu=move |event: web_sys::MouseEvent| {
-                event.prevent_default();
-                context.set(Some(context_id.clone()));
+            on:keydown=move |event: web_sys::KeyboardEvent| {
+                if event.key() == "Escape" && menu_open() {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    close();
+                }
             }>
-            <button class="row-title" type="button" title=move || title.get()
-                on:click=move |_| {
-                    context.set(None);
-                    app.open(open_id.clone());
-                }>
-                <Show when=move || pinned.get()><span role="img" aria-label="Pinned">"📌 "</span></Show>
-                {move || title.get()}
-            </button>
-            <button class="menu-button" type="button" aria-label=move || format!("Actions for {}", title.get())
-                aria-expanded={let open = menu_open.clone(); move || open().to_string()}
-                on:click=move |_| context.update(|current| {
-                    *current = (current.as_ref() != Some(&menu_id)).then(|| menu_id.clone());
-                })>"⋯"</button>
-        </div>
-        <div class="context" hidden=move || !menu_open()>
-                <button disabled=move || app.busy.get()
-                    on:click={let id = rename_id.clone(); move |_| {
-                        let id = id.clone();
-                        app.ask("Note title", &title.get_untracked(), "Rename", move |title| {
-                            context.set(None);
-                            app.mutate::<NoteSummary>("rename_note", json!({ "id": id, "title": title }), vec![id.clone()]);
+            <div class="sidebar-row note-row" class:selected=selected draggable="true"
+                on:dragstart=move |event: web_sys::DragEvent| {
+                    if let Some(data) = event.data_transfer() {
+                        id.with_value(|id| {
+                            let _ = data.set_data(NOTE_DRAG_TYPE, id);
                         });
-                    }}>"Rename Note"</button>
-                <button disabled=move || app.busy.get()
+                        data.set_effect_allowed("move");
+                    }
+                }
+                on:dragend=move |_| {
+                    if context.with_untracked(|value| value.as_deref() == Some(LIST_MENU)) {
+                        context.set(None);
+                    }
+                }
+                on:contextmenu=move |event: web_sys::MouseEvent| {
+                    event.prevent_default();
+                    if let Some(button) = trigger.get_untracked() {
+                        let _ = button.focus();
+                    }
+                    context.set(Some(id.get_value()));
+                }>
+                <button class="row-title" type="button" title=title
+                    aria-current=move || selected().to_string()
+                    aria-description=move || searching.get().then(notebook_name)
                     on:click=move |_| {
                         context.set(None);
+                        app.open(id.get_value());
+                    }>
+                    <span class="note-heading">
+                        <span>{title}</span>
+                        <Show when=move || note.with(|note| note.is_pinned)>
+                            <svg class="note-pin" width="12" height="12" viewBox="0 0 16 16"
+                                fill="currentColor" role="img" aria-label="Pinned">
+                                <path d="M10.5 1 15 5.5l-2.3.5-2 2-.2 3.5-2-2-4 4H3v-1.5l4-4-2-2 3.5-.2 2-2z"/>
+                            </svg>
+                        </Show>
+                    </span>
+                    <span class="note-detail">{move || detail.get()}</span>
+                </button>
+                <button class="menu-button" type="button" node_ref=trigger
+                    aria-label=move || format!("Actions for {}", title())
+                    aria-expanded=move || menu_open().to_string()
+                    on:click=move |_| {
+                        if menu_open() {
+                            close();
+                        } else {
+                            context.set(Some(id.get_value()));
+                        }
+                    }>"⋯"</button>
+            </div>
+            <div class="context note-context" hidden=move || !menu_open()>
+                <button type="button" disabled=move || app.busy.get()
+                    on:click=move |_| {
+                        let id = id.get_value();
+                        close();
+                        let current_title = note.with_untracked(|note| note.title.clone());
+                        app.ask("Note title", &current_title, "Rename", move |title| {
+                            app.mutate::<NoteSummary>("rename_note", json!({ "id": id, "title": title }), vec![id.clone()]);
+                        });
+                    }>"Rename Note"</button>
+                <button type="button" disabled=move || app.busy.get()
+                    on:click=move |_| {
+                        let id = id.get_value();
+                        close();
                         app.mutate::<NoteSummary>(
                             "set_note_pinned",
-                            json!({ "id": pin_id, "pinned": !pinned.get_untracked() }),
-                            vec![pin_id.clone()],
+                            json!({ "id": id, "pinned": !note.with_untracked(|note| note.is_pinned) }),
+                            vec![id.clone()],
                         );
-                    }>{move || if pinned.get() { "Unpin Note" } else { "Pin Note" }}</button>
+                    }>{move || if note.with(|note| note.is_pinned) { "Unpin Note" } else { "Pin Note" }}</button>
                 <select aria-label="Move note to notebook" disabled=move || app.busy.get()
-                    on:change={let id = move_id.clone(); move |event: web_sys::Event| {
+                    on:change=move |event: web_sys::Event| {
                         let destination = event_target_value(&event);
                         if let Some(select) = event.target()
                             .and_then(|target| target.dyn_into::<web_sys::HtmlSelectElement>().ok())
@@ -462,23 +667,27 @@ fn NoteRow(app: App, id: String, context: RwSignal<Option<String>>) -> impl Into
                             select.set_value("");
                         }
                         if !destination.is_empty() {
-                            context.set(None);
-                            move_note(app, id.clone(), if destination == "unfiled" { String::new() } else { destination });
+                            close();
+                            let destination = if destination == "unfiled" { String::new() } else { destination };
+                            move_note(app, id.get_value(), destination);
                         }
-                    }}>
+                    }>
                     <option value="" disabled selected>"Move to…"</option>
-                    <Show when=move || !notebook.get().is_empty()><option value="unfiled">"Unfiled"</option></Show>
-                    {move || notebook_options(app, &notebook.get())}
+                    <Show when=move || note.with(|note| !note.notebook.is_empty())>
+                        <option value="unfiled">"Unfiled"</option>
+                    </Show>
+                    {move || notebook_options(app, &note.with(|note| note.notebook.clone()))}
                 </select>
-                <button disabled=move || app.busy.get()
-                    on:click={let id = delete_id.clone(); move |_| {
-                        let id = id.clone();
-                        let message = format!("Move “{}” to Trash?", title.get_untracked());
+                <button type="button" disabled=move || app.busy.get()
+                    on:click=move |_| {
+                        let id = id.get_value();
+                        let message = format!("Move “{}” to Trash?", title());
+                        close();
                         app.confirm("Move to Trash?", message, "Move to Trash", move || {
-                            context.set(None);
                             app.mutate::<()>("delete_note", json!({ "id": id }), vec![id.clone()]);
                         });
-                    }}>"Move to Trash"</button>
+                    }>"Move to Trash"</button>
+            </div>
         </div>
     }
 }
@@ -541,5 +750,20 @@ pub(crate) fn Trash(app: App) -> impl IntoView {
                     }/>
             </ul>
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::date_label;
+
+    #[test]
+    fn labels_local_dates_across_year_boundary() {
+        let today = (2026, 0, 1);
+        let yesterday = (2025, 11, 31);
+        assert_eq!(date_label(today, today, yesterday), "Today");
+        assert_eq!(date_label(yesterday, today, yesterday), "Yesterday");
+        assert_eq!(date_label((2025, 11, 30), today, yesterday), "Dec 30, 2025");
+        assert_eq!(date_label((2026, 0, 3), today, yesterday), "Jan 3");
     }
 }
