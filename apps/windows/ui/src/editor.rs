@@ -17,8 +17,9 @@ use crate::bridge::{
     show_preview_heading,
 };
 use crate::editor_keys::{byte_offset, key_edit, link_edit, link_query, link_titles};
+use crate::editor_text::{utf16_len, EditorText};
 use crate::sidebar::focus_left;
-use crate::state::{App, DiskChange, Mode};
+use crate::state::{App, DiskChange, Mode, TitleDraft};
 use crate::sync_view::modal;
 
 #[derive(Clone, PartialEq)]
@@ -42,12 +43,20 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     let preview = Memo::new(move |_| tab().is_some_and(|tab| tab.mode == Mode::Preview));
     let deleted =
         Memo::new(move |_| tab().is_some_and(|tab| matches!(tab.disk, Some(DiskChange::Deleted))));
+    let properties = Memo::new(move |_| tab().is_some_and(|tab| tab.show_properties));
+    let title = Memo::new(move |_| tab().map(|tab| tab.summary.title).unwrap_or_default());
+    let title_input = NodeRef::<html::Input>::new();
+    let focused_title = RwSignal::new(None::<String>);
+    let first_heading = RwSignal::new(None::<String>);
     let textarea = NodeRef::<Textarea>::new();
+    let updating_dom = RwSignal::new(false);
+    let displayed_text = StoredValue::new(String::new());
+    let pending_selection = StoredValue::new(None::<(bool, u32, u32)>);
     let overlay = NodeRef::<html::Pre>::new();
     let spans = RwSignal::new(None::<(String, String, Vec<StyledSpan>)>);
     let preview_url = RwSignal::new(None::<String>);
     let backlinks = RwSignal::new(Vec::<NoteSummary>::new());
-    let cursor = RwSignal::new(0);
+    let cursor = RwSignal::new((0_u32, 0_u32));
     let format = RwSignal::new(FormatStateInfo::default());
     let leave_editor = RwSignal::new(false);
     let composing = RwSignal::new(false);
@@ -106,30 +115,109 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     let dismissed_link = RwSignal::new(None::<u32>);
 
     Effect::new(move |_| {
-        let value = text.get();
+        let full = text.get();
         if composing.get() {
             return;
         }
         let Some(editor) = textarea.get() else {
             return;
         };
-        if editor.value() == value {
+        let shown = editor.has_attribute("data-note-properties");
+        let mapping = EditorText::new(&full, shown);
+        let value = mapping.visible();
+        let previous = displayed_text.get_value();
+        displayed_text.set_value(full.clone());
+        let old_value = editor.value();
+        let pending = pending_selection
+            .get_value()
+            .filter(|(target, _, _)| *target == shown);
+        if pending.is_some() {
+            pending_selection.set_value(None);
+        }
+        if old_value == value && pending.is_none() {
             return;
         }
         hide_format();
+        links.set(None);
+        dismissed_link.set(None);
         let (start, end) = selection(&editor);
         let top = editor.scroll_top();
         let left = editor.scroll_left();
-        if editor.value().is_empty() {
-            editor.set_value(&value);
+        let (start, end) = if let Some((_, start, end)) = pending {
+            (mapping.to_visible(start), mapping.to_visible(end))
+        } else if shown {
+            // Keep a body selection relative to the body if a merge changes the header.
+            let old_body = EditorText::new(&previous, false);
+            let new_body = EditorText::new(&full, false);
+            let old_raw = EditorText::new(&previous, true);
+            let old_start = old_body.to_full(0);
+            let restore = |offset| {
+                let full_offset = old_raw.to_full(offset);
+                let restored = if full_offset >= old_start {
+                    new_body.to_full(old_body.to_visible(full_offset))
+                } else {
+                    full_offset.min(new_body.to_full(0))
+                };
+                mapping.to_visible(restored)
+            };
+            (restore(start), restore(end))
         } else {
-            let old_length = editor.value().encode_utf16().count() as u32;
-            replace_merged_text(&editor, old_length, &value);
+            (start, end)
+        };
+        if old_value != value {
+            updating_dom.set(true);
+            if old_value.is_empty() {
+                editor.set_value(&value);
+            } else {
+                replace_merged_text(&editor, utf16_len(&old_value), &value);
+            }
+            updating_dom.set(false);
         }
-        let length = value.encode_utf16().count() as u32;
-        let _ = editor.set_selection_range(start.min(length), end.min(length));
+        let length = utf16_len(&value);
+        let range = (start.min(length), end.min(length));
+        let _ = editor.set_selection_range(range.0, range.1);
+        cursor.set(range);
         editor.set_scroll_top(top);
         editor.set_scroll_left(left);
+        if let Some(layer) = overlay.get_untracked() {
+            layer.set_scroll_top(top);
+            layer.set_scroll_left(left);
+        }
+    });
+
+    Effect::new(move |_| {
+        let Some(input) = title_input.get() else {
+            return;
+        };
+        let draft = tab().and_then(|tab| tab.title_draft);
+        let value = draft.map_or_else(|| title.get(), |draft| draft.value);
+        if focused_title.with(Option::is_none) && input.value() != value {
+            input.set_value(&value);
+        }
+    });
+
+    Effect::new(move |_| {
+        let value = text.get();
+        if preview.get() {
+            return;
+        }
+        spawn_local(async move {
+            delay(65).await;
+            let current = || {
+                text.try_get_untracked().as_deref() == Some(value.as_str())
+                    && preview.try_get_untracked() == Some(false)
+            };
+            if !current() {
+                return;
+            }
+            let result = invoke::<Vec<OutlineItem>>("note_outline", json!({ "text": value })).await;
+            if current() {
+                match result {
+                    Ok(items) => first_heading.set(items.into_iter().next().map(|item| item.title)),
+                    Err(error) => app.report(error),
+                }
+            }
+        });
     });
 
     Effect::new(move |_| {
@@ -174,6 +262,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
         }
         let value = text.get();
         let theme_id = app.theme_id.get();
+        let display_title = title.get();
         let revision = app.listing_revision.get();
         let is_deleted = deleted.get();
         let id = (!is_deleted).then(|| note_id.get_value());
@@ -183,13 +272,16 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                     && deleted.try_get_untracked() == Some(is_deleted)
                     && text.try_get_untracked().as_deref() == Some(value.as_str())
                     && app.theme_id.get_untracked() == theme_id
+                    && title.try_get_untracked().as_ref() == Some(&display_title)
                     && app.listing_revision.get_untracked() == revision
             };
             delay(90).await;
             if !current() {
                 return;
             }
-            let result = bridge::render_preview(id, value.clone(), theme_id.clone()).await;
+            let result =
+                bridge::render_preview(id, value.clone(), theme_id.clone(), display_title.clone())
+                    .await;
             if current() {
                 match result {
                     Ok(url)
@@ -234,7 +326,9 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
 
     Effect::new(move |_| {
         let value = text.get();
-        let position = cursor.get();
+        let range = cursor.get();
+        let shown = properties.get();
+        let position = EditorText::new(&value, shown).to_full(range.0);
         if preview.get() {
             return;
         }
@@ -242,7 +336,8 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             delay(65).await;
             let current = || {
                 text.try_get_untracked().as_deref() == Some(value.as_str())
-                    && cursor.try_get_untracked() == Some(position)
+                    && cursor.try_get_untracked() == Some(range)
+                    && properties.try_get_untracked() == Some(shown)
                     && preview.try_get_untracked() == Some(false)
             };
             if !current() {
@@ -266,7 +361,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     };
     let update_cursor = move || {
         if let Some(editor) = textarea.get_untracked() {
-            cursor.set(editor.selection_start().ok().flatten().unwrap_or(0));
+            cursor.set(selection(&editor));
         }
     };
     // `opening`：剛改了文字；只移動游標時更新或關閉已開啟的清單，不會新開
@@ -334,9 +429,25 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
         if composing.get_untracked() || untrack(|| app.editor_locked()) || preview.get_untracked() {
             return;
         }
-        let value = editor.value();
+        let visible = editor.value();
         let (start, end) = selection(&editor);
         let id = note_id.get_value();
+        let full = text.get_untracked();
+        let shown = editor.has_attribute("data-note-properties");
+        let mapping = EditorText::new(&full, shown);
+        if mapping.visible() != visible {
+            return;
+        }
+        // A closed header at EOF needs a separate line before any body formatting.
+        let document = if mapping.needs_separator() {
+            format!("{full}\n")
+        } else {
+            mapping.join(&visible)
+        };
+        let mapping = EditorText::new(&document, shown);
+        let from = mapping.to_full(start);
+        let to = mapping.to_full(end);
+        let body_start = mapping.to_full(0);
         if floating_format.get_untracked() {
             // Return keyboard focus before hiding the button that invoked formatting.
             let _ = editor.focus();
@@ -346,7 +457,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             match invoke::<TextEdit>(
                 "apply_format",
                 json!({
-                    "text": value, "sel_start": start, "sel_end": end, "command": command,
+                    "text": document, "sel_start": from, "sel_end": to, "command": command,
                 }),
             )
             .await
@@ -357,9 +468,23 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                         && !untrack(|| app.editor_locked())
                         && preview.try_get_untracked() == Some(false)
                         && composing.try_get_untracked() == Some(false)
-                        && editor.value() == value
-                        && selection(&editor) == (start, end) =>
+                        && textarea.get_untracked().is_some_and(|current| {
+                            current.unchecked_ref::<web_sys::Element>()
+                                == editor.unchecked_ref::<web_sys::Element>()
+                        })
+                        && text.try_get_untracked().as_ref() == Some(&full)
+                        && editor.value() == visible
+                        && selection(&editor) == (start, end)
+                        && edit.start >= body_start =>
                 {
+                    let mapping = EditorText::new(&document, shown);
+                    let edit = TextEdit {
+                        start: mapping.to_visible(edit.start),
+                        end: mapping.to_visible(edit.end),
+                        sel_start: mapping.to_visible(edit.sel_start),
+                        sel_end: mapping.to_visible(edit.sel_end),
+                        new_text: edit.new_text,
+                    };
                     apply_edit(app, &id, &editor, edit);
                     update_cursor();
                 }
@@ -370,16 +495,19 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     };
 
     let outline = RwSignal::new(Vec::<OutlineItem>::new());
+    let outline_text = StoredValue::new(String::new());
     let show_outline = RwSignal::new(false);
     let outline_dialog = modal(show_outline);
     let open_outline = move || {
         let value = text.get_untracked();
         spawn_local(async move {
             match invoke("note_outline", json!({ "text": value })).await {
-                Ok(items) => {
+                Ok(items) if text.try_get_untracked().as_ref() == Some(&value) => {
+                    outline_text.set_value(value);
                     let _ = outline.try_set(items);
                     let _ = show_outline.try_set(true);
                 }
+                Ok(_) => {}
                 Err(error) => app.report(error),
             }
         });
@@ -390,12 +518,17 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             dialog.close();
         }
         show_outline.set(false);
+        let value = text.get_untracked();
+        if !outline_text.with_value(|outlined| *outlined == value) {
+            return;
+        }
         if preview.get_untracked() {
             show_preview_heading(index as u32);
         } else if let (Some(editor), Some(layer)) =
             (textarea.get_untracked(), overlay.get_untracked())
         {
-            reveal_offset(&editor, &layer, offset);
+            let mapping = EditorText::new(&value, editor.has_attribute("data-note-properties"));
+            reveal_offset(&editor, &layer, mapping.to_visible(offset));
             update_cursor();
         }
     };
@@ -485,7 +618,29 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                     }>
                     {move || if preview.get() { "Edit" } else if tab().is_some_and(|tab| tab.summary.is_kanban) { "Board" } else { "Preview" }}
                 </button>
-                <MoreActions app=app id=note_id.get_value()>
+                <MoreActions app=app id=note_id.get_value() cursor=cursor>
+                    <button type="button"
+                        hidden=move || preview.get()
+                        disabled=move || app.editor_locked() || composing.get()
+                        on:click=move |_| {
+                            hide_format();
+                            links.set(None);
+                            dismissed_link.set(None);
+                            if let Some(editor) = textarea.get_untracked() {
+                                let value = text.get_untracked();
+                                let shown = properties.get_untracked();
+                                let mapping = EditorText::new(&value, shown);
+                                let (start, end) = selection(&editor);
+                                pending_selection.set_value(Some((
+                                    !shown, mapping.to_full(start), mapping.to_full(end),
+                                )));
+                            }
+                            note_id.with_value(|id| {
+                                app.update_tab(id, |tab| tab.show_properties = !tab.show_properties);
+                            });
+                        }>
+                        {move || if properties.get() { "Hide Note Properties" } else { "Show Note Properties" }}
+                    </button>
                     <div class="editor-action-section" role="group" aria-label="Insert"
                         hidden=move || preview.get()>
                         <span>"Insert"</span>
@@ -555,162 +710,222 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                         hide_format();
                     }
                 }>
-                <div class="editor-stack">
-                    <pre aria-hidden="true" node_ref=overlay>
-                        {move || {
-                            let value = text.get();
-                            let theme_id = app.theme_id.get();
-                            let pieces = spans.with(|current| match current {
-                                Some((highlighted, theme, spans)) if *highlighted == value && *theme == theme_id => {
-                                    highlight_pieces(&value, spans)
-                                }
-                                _ => vec![(String::new(), value)],
-                            });
-                            pieces.into_iter().map(|(style, text)| view! { <span style=style>{text}</span> }).collect_view()
-                        }}
-                        "\u{200b}"
-                    </pre>
-                    <textarea node_ref=textarea aria-label="Markdown editor"
-                        aria-description="After selecting text, press Tab to reach formatting. Inside code blocks, Tab indents. Press Escape, then Tab to move focus."
-                        spellcheck="false" wrap="soft" prop:value=move || text.get_untracked()
-                        readonly=move || app.editor_locked()
-                        on:compositionstart=move |_| {
-                            hide_format();
-                            composing.set(true);
-                            links.set(None);
-                            app.start_composition(note_id.get_value());
-                        }
-                        on:compositionend=move |_| {
-                            if let Some(editor) = textarea.get_untracked() {
-                                note_id.with_value(|id| app.edit(id.clone(), editor.value()));
-                            }
-                            composing.set(false);
-                            app.end_composition(&note_id.get_value());
-                            update_links(true);
-                        }
-                        on:scroll=move |_| { hide_format(); sync_scroll(); }
-                        on:select=move |_| {
-                            if textarea.get_untracked().is_some_and(|editor| {
-                                let (start, end) = selection(&editor);
-                                start == end
-                            }) {
-                                hide_format();
-                            }
-                            update_cursor();
-                            update_links(false);
-                        }
-                        on:pointerdown=move |_| hide_format()
-                        on:mouseup=move |_| { update_links(false); settle_selection(); }
-                        aria-controls="link-completions"
-                        aria-activedescendant=move || links.with(|links| links.as_ref().map(|links| format!("link-{}", links.selected)))
-                        on:blur=move |_| links.set(None)
-                        on:click=move |_| { update_cursor(); update_links(false); }
-                        on:keyup=move |event: KeyboardEvent| {
-                            update_cursor();
-                            update_links(false);
-                            if !event.is_composing() && selection_key(&event.key(), event.shift_key(), event.ctrl_key()) {
-                                settle_selection();
-                            } else if textarea.get_untracked().is_some_and(|editor| {
-                                let (start, end) = selection(&editor);
-                                start == end
-                            }) {
-                                hide_format();
-                            }
+                <div class="editor-column">
+                    <input class="editor-title" type="text" node_ref=title_input
+                        data-note-id=note_id.get_value()
+                        prop:value=untrack(tab).map_or_else(String::new, |tab| {
+                            tab.title_draft.map_or(tab.summary.title, |draft| draft.value)
+                        })
+                        aria-label="Note title" autocomplete="off" spellcheck="false"
+                        readonly=move || app.busy.get()
+                        hidden=move || focused_title.with(Option::is_none)
+                            && tab().is_some_and(|tab| tab.title_draft.is_none())
+                            && first_heading.with(|heading| heading.as_ref() == Some(&title.get()))
+                        on:focus=move |_| {
+                            let original = tab().and_then(|tab| tab.title_draft)
+                                .map_or_else(|| title.get_untracked(), |draft| draft.original);
+                            focused_title.set(Some(original));
                         }
                         on:input=move |event| {
-                            hide_format();
-                            note_id.with_value(|id| app.edit(id.clone(), event_target_value(&event)));
-                            update_cursor();
-                            update_links(true);
-                            sync_scroll();
+                            if let Some(original) = focused_title.get_untracked() {
+                                let value = event_target_value(&event);
+                                note_id.with_value(|id| app.update_tab(id, |tab| {
+                                    tab.title_draft = Some(TitleDraft { original, value });
+                                }));
+                            }
+                        }
+                        on:blur=move |_| {
+                            focused_title.set(None);
+                            app.commit_title(note_id.get_value());
                         }
                         on:keydown=move |event: KeyboardEvent| {
-                            if event.is_composing() || composing.get_untracked() || untrack(|| app.editor_locked()) {
+                            if event.is_composing() || event.key_code() == 229 {
                                 return;
                             }
-                            let key = event.key();
-                            if key == "Escape" {
-                                hide_format();
-                            }
-                            let plain = !event.ctrl_key() && !event.alt_key() && !event.meta_key() && !event.shift_key();
-                            if let Some(current) = links.get_untracked().filter(|_| plain) {
-                                match key.as_str() {
-                                    "ArrowDown" | "ArrowUp" => {
-                                        event.prevent_default();
-                                        let last = current.titles.len() - 1;
-                                        let selected = if key == "ArrowDown" {
-                                            last.min(current.selected + 1)
-                                        } else {
-                                            current.selected.saturating_sub(1)
-                                        };
-                                        links.set(Some(LinkCompletion { selected, ..current }));
-                                        return;
-                                    }
-                                    "Enter" | "Tab" => {
-                                        event.prevent_default();
-                                        insert_link(&current.titles[current.selected]);
-                                        return;
-                                    }
-                                    "Escape" => {
-                                        event.prevent_default();
-                                        dismissed_link.set(Some(current.start));
-                                        links.set(None);
-                                        return;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            if key == "Escape" {
-                                leave_editor.set(true);
-                                return;
-                            }
-                            let skip_tab = key == "Tab" && leave_editor.get_untracked();
-                            leave_editor.set(false);
-                            if skip_tab {
-                                return;
-                            }
-                            if let Some(command) = shortcut(&event) {
-                                event.prevent_default();
-                                apply(command);
-                            } else if !event.ctrl_key() && !event.alt_key() {
-                                if let Some(editor) = textarea.get_untracked() {
-                                    let (start, end) = selection(&editor);
-                                    if let Some(edit) = key_edit(&editor.value(), start, end, &key, event.shift_key()) {
-                                        event.prevent_default();
-                                        note_id.with_value(|id| apply_edit(app, id, &editor, edit));
-                                        update_cursor();
+                            match event.key().as_str() {
+                                "Enter" => {}
+                                "Escape" => {
+                                    note_id.with_value(|id| app.update_tab(id, |tab| tab.title_draft = None));
+                                    if let Some(input) = title_input.get_untracked() {
+                                        input.set_value(&title.get_untracked());
                                     }
                                 }
+                                _ => return,
+                            }
+                            event.prevent_default();
+                            event.stop_propagation();
+                            if let Some(editor) = textarea.get_untracked() {
+                                let _ = editor.focus();
                             }
                         }/>
-                    <div class="floating-format" role="group" aria-label="Format selection"
-                        hidden=move || !floating_format.get() || app.editor_locked()
-                        on:pointerdown=move |event| event.prevent_default()
-                        on:keydown=move |event: KeyboardEvent| {
-                            if event.key() == "Escape" {
-                                event.prevent_default();
-                                event.stop_propagation();
-                                if let Some(editor) = textarea.get_untracked() {
-                                    let _ = editor.focus();
+                    <div class="editor-stack">
+                        <pre aria-hidden="true" node_ref=overlay>
+                            {move || {
+                                let value = text.get();
+                                let mapping = EditorText::new(&value, properties.get());
+                                let theme_id = app.theme_id.get();
+                                let pieces = spans.with(|current| match current {
+                                    Some((highlighted, theme, spans)) if *highlighted == value && *theme == theme_id => {
+                                        highlight_pieces(&mapping, spans)
+                                    }
+                                    _ => vec![(String::new(), mapping.visible().into_owned())],
+                                });
+                                pieces.into_iter().map(|(style, text)| view! { <span style=style>{text}</span> }).collect_view()
+                            }}
+                            "\u{200b}"
+                        </pre>
+                        // Remount when toggling properties so native undo cannot replay raw text in the body.
+                        <For each=move || [properties.get()] key=|shown| *shown
+                            children=move |shown| view! {
+                                <textarea node_ref=textarea data-note-properties=shown.then_some("")
+                                    aria-label="Markdown editor"
+                                    aria-description="After selecting text, press Tab to reach formatting. Inside code blocks, Tab indents. Press Escape, then Tab to move focus."
+                                    spellcheck="false" wrap="soft"
+                                    prop:value=EditorText::new(&text.get_untracked(), shown).visible().into_owned()
+                                    readonly=move || app.editor_locked()
+                                    on:compositionstart=move |_| {
+                                        hide_format();
+                                        composing.set(true);
+                                        links.set(None);
+                                        app.start_composition(note_id.get_value());
+                                    }
+                                    on:compositionend=move |_| {
+                                        if let Some(editor) = textarea.get_untracked() {
+                                            note_id.with_value(|id| app.edit_visible(id.clone(), &editor.value(), shown));
+                                        }
+                                        composing.set(false);
+                                        app.end_composition(&note_id.get_value());
+                                        update_links(true);
+                                    }
+                                    on:scroll=move |_| { hide_format(); sync_scroll(); }
+                                    on:select=move |_| {
+                                        if textarea.get_untracked().is_some_and(|editor| {
+                                            let (start, end) = selection(&editor);
+                                            start == end
+                                        }) {
+                                            hide_format();
+                                        }
+                                        update_cursor();
+                                        update_links(false);
+                                    }
+                                    on:pointerdown=move |_| hide_format()
+                                    on:mouseup=move |_| { update_links(false); settle_selection(); }
+                                    aria-controls="link-completions"
+                                    aria-activedescendant=move || links.with(|links| links.as_ref().map(|links| format!("link-{}", links.selected)))
+                                    on:blur=move |_| links.set(None)
+                                    on:click=move |_| { update_cursor(); update_links(false); }
+                                    on:keyup=move |event: KeyboardEvent| {
+                                        update_cursor();
+                                        update_links(false);
+                                        if !event.is_composing() && selection_key(&event.key(), event.shift_key(), event.ctrl_key()) {
+                                            settle_selection();
+                                        } else if textarea.get_untracked().is_some_and(|editor| {
+                                            let (start, end) = selection(&editor);
+                                            start == end
+                                        }) {
+                                            hide_format();
+                                        }
+                                    }
+                                    on:input=move |event| {
+                                        if updating_dom.get_untracked() {
+                                            return;
+                                        }
+                                        hide_format();
+                                        let value = event_target_value(&event);
+                                        note_id.with_value(|id| app.edit_visible(id.clone(), &value, shown));
+                                        update_cursor();
+                                        update_links(true);
+                                        sync_scroll();
+                                    }
+                                    on:keydown=move |event: KeyboardEvent| {
+                                        if event.is_composing() || composing.get_untracked() || untrack(|| app.editor_locked()) {
+                                            return;
+                                        }
+                                        let key = event.key();
+                                        if key == "Escape" {
+                                            hide_format();
+                                        }
+                                        let plain = !event.ctrl_key() && !event.alt_key() && !event.meta_key() && !event.shift_key();
+                                        if let Some(current) = links.get_untracked().filter(|_| plain) {
+                                            match key.as_str() {
+                                                "ArrowDown" | "ArrowUp" => {
+                                                    event.prevent_default();
+                                                    let last = current.titles.len() - 1;
+                                                    let selected = if key == "ArrowDown" {
+                                                        last.min(current.selected + 1)
+                                                    } else {
+                                                        current.selected.saturating_sub(1)
+                                                    };
+                                                    links.set(Some(LinkCompletion { selected, ..current }));
+                                                    return;
+                                                }
+                                                "Enter" | "Tab" => {
+                                                    event.prevent_default();
+                                                    insert_link(&current.titles[current.selected]);
+                                                    return;
+                                                }
+                                                "Escape" => {
+                                                    event.prevent_default();
+                                                    dismissed_link.set(Some(current.start));
+                                                    links.set(None);
+                                                    return;
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        if key == "Escape" {
+                                            leave_editor.set(true);
+                                            return;
+                                        }
+                                        let skip_tab = key == "Tab" && leave_editor.get_untracked();
+                                        leave_editor.set(false);
+                                        if skip_tab {
+                                            return;
+                                        }
+                                        if let Some(command) = shortcut(&event) {
+                                            event.prevent_default();
+                                            apply(command);
+                                        } else if !event.ctrl_key() && !event.alt_key() {
+                                            if let Some(editor) = textarea.get_untracked() {
+                                                let (start, end) = selection(&editor);
+                                                if let Some(edit) = key_edit(&editor.value(), start, end, &key, event.shift_key()) {
+                                                    event.prevent_default();
+                                                    note_id.with_value(|id| apply_edit(app, id, &editor, edit));
+                                                    update_cursor();
+                                                }
+                                            }
+                                        }
+                                    }/>
+                            }/>
+                        <div class="floating-format" role="group" aria-label="Format selection"
+                            hidden=move || !floating_format.get() || app.editor_locked()
+                            on:pointerdown=move |event| event.prevent_default()
+                            on:keydown=move |event: KeyboardEvent| {
+                                if event.key() == "Escape" {
+                                    event.prevent_default();
+                                    event.stop_propagation();
+                                    if let Some(editor) = textarea.get_untracked() {
+                                        let _ = editor.focus();
+                                    }
+                                    hide_format();
+                                    leave_editor.set(true);
                                 }
-                                hide_format();
-                                leave_editor.set(true);
-                            }
-                        }>
-                        {selection_buttons}
+                            }>
+                            {selection_buttons}
+                        </div>
+                        <ul id="link-completions" class="link-completions" role="listbox" aria-label="Link to note"
+                            hidden=move || links.with(Option::is_none)>
+                            {move || links.get().map(|links| links.titles.into_iter().enumerate().map(|(index, title)| {
+                                let label = title.clone();
+                                view! {
+                                    <li id=format!("link-{index}") role="option" class:selected={index == links.selected}
+                                        aria-selected={(index == links.selected).to_string()}
+                                        on:mousedown=move |event| event.prevent_default()
+                                        on:click=move |_| insert_link(&title)>{label}</li>
+                                }
+                            }).collect_view())}
+                        </ul>
                     </div>
-                    <ul id="link-completions" class="link-completions" role="listbox" aria-label="Link to note"
-                        hidden=move || links.with(Option::is_none)>
-                        {move || links.get().map(|links| links.titles.into_iter().enumerate().map(|(index, title)| {
-                            let label = title.clone();
-                            view! {
-                                <li id=format!("link-{index}") role="option" class:selected={index == links.selected}
-                                    aria-selected={(index == links.selected).to_string()}
-                                    on:mousedown=move |event| event.prevent_default()
-                                    on:click=move |_| insert_link(&title)>{label}</li>
-                            }
-                        }).collect_view())}
-                    </ul>
                 </div>
             </div>
             <Show when=move || preview.get()>
@@ -758,7 +973,12 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
 }
 
 #[component]
-pub(crate) fn MoreActions(app: App, id: String, children: Children) -> impl IntoView {
+pub(crate) fn MoreActions(
+    app: App,
+    id: String,
+    #[prop(optional)] cursor: Option<RwSignal<(u32, u32)>>,
+    children: Children,
+) -> impl IntoView {
     let note_id = StoredValue::new(id);
     let tab = move || {
         app.tabs.with(|tabs| {
@@ -768,7 +988,7 @@ pub(crate) fn MoreActions(app: App, id: String, children: Children) -> impl Into
         })
     };
     let text = Memo::new(move |_| tab().map(|tab| tab.text).unwrap_or_default());
-    let words = RwSignal::new(None::<u32>);
+    let words = RwSignal::new(None::<(u32, bool)>);
     let open = RwSignal::new(false);
     let trigger = NodeRef::<html::Button>::new();
     let close = move || {
@@ -783,20 +1003,35 @@ pub(crate) fn MoreActions(app: App, id: String, children: Children) -> impl Into
             return;
         }
         let value = text.get();
+        let range = cursor.map_or((0, 0), |cursor| cursor.get());
+        let shown = tab().is_some_and(|tab| tab.show_properties);
+        let selecting = range.0 != range.1 && tab().is_some_and(|tab| tab.mode == Mode::Edit);
+        let mapping = EditorText::new(&value, shown);
+        let selection = selecting.then(|| (mapping.to_full(range.0), mapping.to_full(range.1)));
         words.set(None);
         spawn_local(async move {
             delay(90).await;
             let current = || {
                 open.try_get_untracked() == Some(true)
                     && text.try_get_untracked().as_deref() == Some(value.as_str())
+                    && cursor.map_or(Some((0, 0)), |cursor| cursor.try_get_untracked())
+                        == Some(range)
+                    && untrack(tab).is_some_and(|tab| {
+                        tab.show_properties == shown
+                            && (range.0 != range.1 && tab.mode == Mode::Edit) == selecting
+                    })
             };
             if !current() {
                 return;
             }
-            let result = invoke::<WordStats>("word_stats", json!({ "text": value })).await;
+            let result = invoke::<WordStats>(
+                "word_stats",
+                json!({ "text": value, "selection": selection }),
+            )
+            .await;
             if current() {
                 match result {
-                    Ok(result) => words.set(Some(result.total)),
+                    Ok(result) => words.set(Some((result.total, selecting))),
                     Err(error) => app.report(error),
                 }
             }
@@ -855,7 +1090,9 @@ pub(crate) fn MoreActions(app: App, id: String, children: Children) -> impl Into
                         app.save_now(note_id.get_value());
                     }>"Save Now"</button>
                 <div class="editor-action-info">
-                    <div>{move || words.get().map(|count| format!("{count} words"))}</div>
+                    <div>{move || words.get().map(|(count, selecting)| {
+                        if selecting { format!("{count} words selected") } else { format!("{count} words") }
+                    })}</div>
                     <div>{move || tab().map(|tab| {
                         if tab.disk.is_some() { "Changed on disk".into() }
                         else if tab.saving { "Saving…".into() }
@@ -898,7 +1135,11 @@ fn apply_edit(app: App, id: &str, editor: &HtmlTextAreaElement, edit: TextEdit) 
         replace_text(editor, edit.start, edit.end, &edit.new_text);
     }
     let _ = editor.set_selection_range(edit.sel_start, edit.sel_end);
-    app.edit(id.to_owned(), editor.value());
+    app.edit_visible(
+        id.to_owned(),
+        &editor.value(),
+        editor.has_attribute("data-note-properties"),
+    );
 }
 
 fn insert_image(app: App, id: String, textarea: NodeRef<Textarea>, event: &web_sys::Event) {
@@ -916,6 +1157,7 @@ fn insert_image(app: App, id: String, textarea: NodeRef<Textarea>, event: &web_s
         return;
     };
     let value = editor.value();
+    let shown = editor.has_attribute("data-note-properties");
     let (start, end) = selection(&editor);
     app.run(move || async move {
         let name = file.name();
@@ -934,13 +1176,15 @@ fn insert_image(app: App, id: String, textarea: NodeRef<Textarea>, event: &web_s
             json!({ "note_id": id, "bytes": bytes, "ext": ext }),
         )
         .await?;
-        if app.tab(&id).is_some_and(|tab| tab.text == value) {
-            app.edit(
-                id,
-                format!("{}![Image]({asset}){}", &value[..start], &value[end..]),
-            );
-        } else if let Some(tab) = app.tab(&id) {
-            app.edit(id, format!("{}\n\n![Image]({asset})\n", tab.text));
+        if let Some(tab) = app.tab(&id) {
+            let mapping = EditorText::new(&tab.text, shown);
+            let current = mapping.visible();
+            let value = if current == value {
+                format!("{}![Image]({asset}){}", &value[..start], &value[end..])
+            } else {
+                format!("{current}\n\n![Image]({asset})\n")
+            };
+            app.edit_visible(id, &value, shown);
         }
         Ok(())
     });
@@ -987,13 +1231,14 @@ fn pressed(state: &FormatStateInfo, command: &FormatCommand) -> Option<bool> {
     })
 }
 
-fn highlight_pieces(text: &str, spans: &[StyledSpan]) -> Vec<(String, String)> {
-    let text: Vec<_> = text.encode_utf16().collect();
+fn highlight_pieces(mapping: &EditorText<'_>, spans: &[StyledSpan]) -> Vec<(String, String)> {
+    let text: Vec<_> = mapping.visible().encode_utf16().collect();
     let mut boundaries = BTreeMap::<usize, Vec<(usize, bool)>>::new();
     boundaries.entry(0).or_default();
     boundaries.entry(text.len()).or_default();
     for (index, span) in spans.iter().enumerate() {
-        let (start, end) = (span.start as usize, span.end as usize);
+        let start = mapping.to_visible(span.start) as usize;
+        let end = mapping.to_visible(span.end) as usize;
         if start < end && end <= text.len() {
             boundaries.entry(start).or_default().push((index, true));
             boundaries.entry(end).or_default().push((index, false));

@@ -24,11 +24,12 @@ pub(crate) struct Previews {
 }
 
 impl Previews {
-    pub(crate) fn render(&self, content: PreviewContent) -> Result<String, Error> {
+    pub(crate) fn render(&self, content: PreviewContent, title: &str) -> Result<String, Error> {
         let body = content
             .body_html
             .replace("src=\"vault://", "src=\"/vault/")
             .replace("href=\"vault://", "href=\"/vault/");
+        let body = preview_title(title) + &body;
         let html = TEMPLATE
             .replace(
                 "data-theme=\"light\"",
@@ -71,6 +72,20 @@ impl Previews {
             .find(|(key, _)| *key == id)
             .map(|(_, page)| page.clone())
     }
+}
+
+fn preview_title(title: &str) -> String {
+    if title.is_empty() {
+        return String::new();
+    }
+    let title = title
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    // Like the Apple preview, keep the outline indexed to Markdown headings.
+    format!(
+        "<div role=\"heading\" aria-level=\"1\" style=\"font-size:30px;font-weight:700;line-height:1.25;margin-bottom:1em\">{title}</div>"
+    )
 }
 
 pub(crate) fn serve(
@@ -200,7 +215,16 @@ fn opened_path(_file: &File, path: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::relative_path;
+    use super::{preview_title, relative_path};
+
+    #[test]
+    fn preview_title_is_escaped_and_keeps_markdown_heading_indices() {
+        let title = preview_title("<h1>Notes & ideas</h1>");
+        assert!(preview_title("").is_empty());
+        assert!(title.contains("aria-level=\"1\""));
+        assert!(title.contains("&lt;h1&gt;Notes &amp; ideas&lt;/h1&gt;"));
+        assert!(!title.contains("<h1>"));
+    }
 
     #[test]
     fn preview_paths_reject_traversal_and_windows_absolute_paths() {

@@ -193,17 +193,22 @@ pub(crate) async fn render_preview(
     id: Option<String>,
     markdown: String,
     theme_id: String,
+    title: String,
 ) -> Result<String> {
     let previews = state.previews.clone();
     let vault = state.vault.clone();
     background(move || {
+        let duplicates_heading = !title.is_empty()
+            && ffi::note_outline(markdown.clone())
+                .first()
+                .is_some_and(|heading| heading.title == title);
         let content = match id {
             Some(id) => {
                 render_note_or_draft(&vault?.core, id, markdown, theme_id).map_err(core_error)?
             }
             None => ffi::render_preview(markdown, theme_id),
         };
-        previews.render(content)
+        previews.render(content, if duplicates_heading { "" } else { &title })
     })
     .await
 }
@@ -361,8 +366,18 @@ pub(crate) async fn editor_colors(theme_id: String) -> Result<api::EditorPalette
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub(crate) async fn word_stats(text: String) -> Result<api::WordStats> {
-    background(move || Ok(ffi::word_stats(text).convert())).await
+pub(crate) async fn word_stats(
+    text: String,
+    selection: Option<(u32, u32)>,
+) -> Result<api::WordStats> {
+    background(move || {
+        let stats = match selection {
+            Some((start, end)) => ffi::word_stats_range(text, start, end),
+            None => ffi::word_stats(text),
+        };
+        Ok(stats.convert())
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]

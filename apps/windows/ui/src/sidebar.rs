@@ -8,7 +8,7 @@ use serde_json::json;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::bridge::{delay, focus_editor, invoke, load, purge_trashed_note, store};
+use crate::bridge::{delay, focus_note_title, invoke, load, purge_trashed_note, store};
 use crate::kanban::new_board;
 use crate::settings::SettingsButton;
 use crate::state::{App, SidebarList, CALENDAR_TAB, TODO_TAB};
@@ -25,8 +25,8 @@ pub(crate) fn new_note(app: App, notebook: String) {
             json!({ "title": "Untitled Note", "notebook": notebook }),
         )
         .await?;
-        app.open_note(note.id).await?;
-        focus_editor();
+        app.open_note(note.id.clone()).await?;
+        focus_note_title(&note.id);
         Ok(())
     });
 }

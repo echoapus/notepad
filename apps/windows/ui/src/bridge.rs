@@ -81,6 +81,16 @@ export function focusEditor() {
         document.querySelector('.editor textarea')?.focus();
     });
 }
+export function focusNoteTitle(id) {
+    requestAnimationFrame(() => {
+        if (document.querySelector('dialog[open]')) return;
+        const input = document.querySelector('.editor:not([hidden]) .editor-title:not([hidden])');
+        if (input?.dataset.noteId === id) {
+            input.focus();
+            input.select();
+        }
+    });
+}
 export function focusSearch() {
     requestAnimationFrame(() => document.getElementById('sidebar-search')?.focus());
 }
@@ -224,6 +234,8 @@ extern "C" {
     pub(crate) fn show_prompt(dialog: &HtmlDialogElement);
     #[wasm_bindgen(js_name = focusEditor)]
     pub(crate) fn focus_editor();
+    #[wasm_bindgen(js_name = focusNoteTitle)]
+    pub(crate) fn focus_note_title(id: &str);
     #[wasm_bindgen(js_name = focusSearch)]
     pub(crate) fn focus_search();
     #[wasm_bindgen(js_name = restoreQuickOpenFocus)]
@@ -266,10 +278,11 @@ pub(crate) async fn render_preview(
     id: Option<String>,
     markdown: String,
     theme_id: String,
+    title: String,
 ) -> Result<String, Error> {
     invoke(
         "render_preview",
-        json!({ "id": id, "markdown": markdown, "theme_id": theme_id }),
+        json!({ "id": id, "markdown": markdown, "theme_id": theme_id, "title": title }),
     )
     .await
 }

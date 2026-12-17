@@ -113,7 +113,7 @@ Markdown 符號保留在畫面上，只用顏色和字型樣式凸顯結構：
 | `[連結](url)`、`![圖片](path)` | 文字用連結色；網址用淡色 |
 | `- 清單`、`1. 編號`、`- [ ] 待辦` | 項目符號用強調色 |
 | `> 引用` | 斜體、灰色 |
-| front matter（檔案開頭的 `---` 區塊） | macOS、iOS／iPadOS 預設隱藏，顯示時採語法上色；Windows 沿用語法上色 |
+| front matter（檔案開頭的 `---` 區塊） | 三平台預設隱藏已閉合的區塊，顯示時採語法上色 |
 | 表格 | 等寬字型；`\|` 用淡色 |
 
 ### 3.2 格式指令
@@ -414,7 +414,7 @@ notebook: 01JF3K2M4N6P8Q0R2S4T6V8W0X
 - `daily: YYYY-MM-DD`：該日的每日筆記（頂層 front matter 鍵，值可加引號與行尾 `#` 註解，見 3.8）
 - `pinned: true`：釘選的筆記，列表中排在最前（頂層 front matter 鍵）
 - 不認得的欄位原樣保留（之後的 `tags` 等欄位不會被舊版 App 洗掉）
-- macOS、iOS／iPadOS 預設折疊已閉合的 front matter。預覽省略 front matter。條件儲存正文時，具有效標題及建立時間的未修改 front matter 會依既有 UTF-8＋LF 正規化規則保留原有位元組。
+- 三平台預設折疊已閉合的 front matter。預覽省略 front matter。條件儲存正文時，具有效標題及建立時間的未修改 front matter 會依既有 UTF-8＋LF 正規化規則保留原有位元組。
 - 用其他 App 建立、沒有 front matter 的 `.md` 檔：標題用第一個 `#` 標題或檔名，建立時間用檔案時間；第一次在本 App 編輯時補上 front matter
 
 ### 5.3 筆記本
@@ -827,6 +827,8 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-17 | macOS 標題提交失敗後可直接按 Return 重試，改名成功或重載筆記時會清除暫留的標題。將純文字拖入結束分隔線後沒有換行的空筆記時，編輯器會補上換行再插入正文。此變更尚未建置或執行測試。 |
 | 2026-12-17 | iOS／iPadOS 編輯器預設隱藏並保護已閉合的筆記屬性，提供可編輯的標題欄，新筆記選取標題，預覽省略重複標題。此變更尚未建置或執行測試。 |
 | 2026-12-17 | iOS／iPadOS 在改名流程完成後才將焦點移到正文，短暫重試標題聚焦，並在筆記重載、解決衝突或改名後清除暫留的標題。此變更尚未建置或執行測試。 |
+| 2026-12-17 | Windows 編輯器預設隱藏已閉合的筆記屬性，將正文的 UTF-16 位置對應至完整原文，並提供可編輯的標題欄。新筆記選取標題，預覽省略重複標題。此變更尚未建置或執行測試。 |
+| 2026-12-17 | Windows 切換至預覽或看板時提交標題，捨棄空白標題及採用磁碟版本時的標題草稿。看板的 `More actions` 顯示整份筆記的字數。此變更尚未建置或執行測試。 |
 
 ---
 
@@ -836,6 +838,7 @@ Windows App 第一至三階段已實作並通過 CI 建置與 NSIS 打包，尚�
 
 - `src-tauri/` 以 Rust library 方式直接呼叫 `notepad-ffi`，沿用 [FFI 契約](FFI.md)。Vault 固定開在 `%USERPROFILE%\Documents\Notepad`，檔案作業透過 Tauri 背景執行緒執行。
 - `ui/` 以 Trunk 建置 Leptos CSR（`wasm32-unknown-unknown`）。介面透過 Tauri invoke 與後端交換 `api/` 的 serde 資料，編輯範圍以 UTF-16 表示。分頁順序及模式儲存在 WebView2 的 localStorage。後端條件儲存比較最近讀取的磁碟內容，Vault 監看事件會重新整理清單並提示處理仍有本機編輯的衝突。
+- 編輯器的輸入區與上色圖層預設只顯示正文。`More Actions → Show Note Properties`／`Hide Note Properties` 切換完整原文，分頁、條件儲存及合併一律使用完整 Markdown。正文上方的標題欄沿用改名流程，Enter 提交並聚焦正文，失去焦點（包括切換至預覽或看板）也會提交，Esc 還原。空白標題草稿會還原為目前標題，關閉分頁或 App 繼續依原有流程儲存。選擇 `Use disk version` 會一併捨棄標題草稿。新筆記選取標題，正文的第一個標題相同時，編輯與預覽均省略額外標題。此變更尚未建置或執行測試。
 - 預覽在 iframe 載入 Tauri 的 `notepad` 自訂 scheme（Windows 上為 `http://notepad.localhost`）。共用 HTML、CSS 與 Mermaid，保留內嵌腳本的 CSP 雜湊。本機圖片經過相對路徑檢查及解析符號連結後的 Vault 範圍檢查。
 - 第一階段支援筆記本、分頁、Markdown 編輯與預覽、主題、垃圾桶還原與清空。後續已加入逐筆永久刪除、wiki 連結與反向連結、HTML 匯出及預覽列印。
 - 第二階段提供 WebDAV 與本機資料夾同步。設定儲存在與主題、分頁相同的 WebView2 localStorage，WebDAV 密碼由核心存入 Windows Credential Manager。設定可調整自動同步、週期與大量刪除門檻。

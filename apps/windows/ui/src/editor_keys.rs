@@ -1,5 +1,6 @@
 use notepad_windows_api::{NoteSummary, TextEdit};
 
+use crate::editor_text::utf16_len;
 use crate::quick_open::ranked_notes;
 
 pub(crate) fn byte_offset(text: &str, offset: u32) -> Option<usize> {
@@ -13,10 +14,6 @@ pub(crate) fn byte_offset(text: &str, offset: u32) -> Option<usize> {
     (remaining == 0).then_some(text.len())
 }
 
-fn units(text: &str) -> u32 {
-    text.encode_utf16().count() as u32
-}
-
 fn edit(start: u32, end: u32, replacement: String, sel_start: u32, sel_end: u32) -> TextEdit {
     TextEdit {
         start,
@@ -28,7 +25,7 @@ fn edit(start: u32, end: u32, replacement: String, sel_start: u32, sel_end: u32)
 }
 
 fn insert(start: u32, end: u32, text: String) -> TextEdit {
-    let cursor = start + units(&text);
+    let cursor = start + utf16_len(&text);
     edit(start, end, text, cursor, cursor)
 }
 
@@ -43,7 +40,7 @@ pub(crate) fn key_edit(
     let end_byte = byte_offset(text, end)?;
     let before = &text[..start_byte];
     let line = before.rsplit('\n').next()?;
-    let line_start = start - units(line);
+    let line_start = start - utf16_len(line);
     let fence = open_fence(&before[..before.len() - line.len()]);
     if key == "Tab" && fence.is_some() {
         if start == end && !shift {
@@ -86,7 +83,7 @@ pub(crate) fn key_edit(
             }
             total_delta += delta;
         }
-        let replacement_end = line_start + units(selected);
+        let replacement_end = line_start + utf16_len(selected);
         let sel_start = if start != end && start == line_start {
             start
         } else {
@@ -141,7 +138,7 @@ pub(crate) fn link_query(text: &str, caret: u32) -> Option<(u32, &str)> {
     if open_fence(&before[..line_start]).is_some() {
         return None;
     }
-    Some((caret - units(query), query))
+    Some((caret - utf16_len(query), query))
 }
 
 /// 可以寫成 `[[標題]]` 的候選標題，順序與 Quick Open 相同。

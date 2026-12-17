@@ -256,15 +256,29 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
     background: var(--editor-bg, var(--surface));
     color: var(--editor-fg, var(--text));
 }
-.editor-stack {
+.editor-column {
     --editor-font: var(--editor-font-size, 16px)/1.8 Consolas, "Cascadia Mono", monospace;
     --editor-gutter: clamp(20px, 5vw, 44px);
-    position: relative;
+    display: flex;
+    flex-direction: column;
     height: 100%;
     max-width: calc(80ch + 2 * var(--editor-gutter) + 1rem);
     margin-inline: auto;
     font: var(--editor-font);
 }
+.editor-title {
+    margin: 32px var(--editor-gutter) 0;
+    padding: 0;
+    min-width: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: inherit;
+    font: 700 30px/1.25 "Segoe UI", system-ui, sans-serif;
+}
+.editor-title::selection { background: var(--selection, var(--selected)); }
+.editor-stack { position: relative; flex: 1; min-height: 0; }
+.editor-title:not([hidden]) + .editor-stack :is(textarea, pre) { padding-top: 16px; }
 .editor textarea, .editor pre {
     position: absolute;
     inset: 0;

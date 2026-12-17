@@ -13,9 +13,10 @@ use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 use wasm_bindgen_futures::{future_to_promise, spawn_local, JsFuture};
 
 use crate::bridge::{
-    decode, delay, export_html_to_downloads, focus_editor, focus_search, invoke, listen_close,
-    listen_new_board, listen_shortcuts, listen_sync, listen_vault, load, store,
+    decode, delay, export_html_to_downloads, focus_editor, focus_search, invoke, io_error,
+    listen_close, listen_new_board, listen_shortcuts, listen_sync, listen_vault, load, store,
 };
+use crate::editor_text::EditorText;
 use crate::prompt::Prompt;
 use crate::sync::Sync;
 
@@ -46,6 +47,20 @@ fn shortcut_title(id: &str) -> Option<&'static str> {
         TODO_TAB => Some("Todo"),
         CALENDAR_TAB => Some("Calendar"),
         _ => None,
+    }
+}
+
+fn blur_title(note_id: Option<&str>) {
+    if let Some(title) = document()
+        .active_element()
+        .and_then(|element| element.dyn_into::<web_sys::HtmlInputElement>().ok())
+        .filter(|input| {
+            input
+                .get_attribute("data-note-id")
+                .is_some_and(|id| note_id.is_none_or(|note_id| id == note_id))
+        })
+    {
+        let _ = title.blur();
     }
 }
 
@@ -88,6 +103,12 @@ enum SaveResult {
     Failed,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct TitleDraft {
+    pub original: String,
+    pub value: String,
+}
+
 #[derive(Clone)]
 pub(crate) struct Tab {
     pub summary: NoteSummary,
@@ -98,6 +119,8 @@ pub(crate) struct Tab {
     pub mode: Mode,
     pub saving: bool,
     pub edit: u64,
+    pub show_properties: bool,
+    pub title_draft: Option<TitleDraft>,
 }
 
 impl Tab {
@@ -111,11 +134,22 @@ impl Tab {
             mode,
             saving: false,
             edit: 0,
+            show_properties: false,
+            title_draft: None,
         }
     }
 
     pub fn dirty(&self) -> bool {
         self.text != self.base
+    }
+
+    fn replace_from_disk(&mut self, document: NoteDocument) {
+        self.summary = document.summary;
+        self.base = document.text.clone();
+        self.text = document.text;
+        self.disk = None;
+        self.title_draft = None;
+        self.saved = None;
     }
 
     fn reconcile(&mut self, document: NoteDocument) {
@@ -316,8 +350,12 @@ impl App {
         {
             let _ = editor.blur();
             if let Some(id) = self.active.get_untracked() {
-                self.edit(id.clone(), editor.value());
-                self.end_composition(&id);
+                // blur() can synchronously finish the composition.
+                if self.composing.with_untracked(|notes| notes.contains(&id)) {
+                    let show_properties = editor.has_attribute("data-note-properties");
+                    self.edit_visible(id.clone(), &editor.value(), show_properties);
+                    self.end_composition(&id);
+                }
             }
         } else {
             self.composing.update(BTreeSet::clear);
@@ -615,6 +653,12 @@ impl App {
 
     pub fn select(self, id: String) {
         self.commit_composition();
+        if self
+            .active
+            .with_untracked(|active| active.as_ref() != Some(&id))
+        {
+            blur_title(None);
+        }
         if id != TODO_TAB {
             self.todo_undo.update(Vec::clear);
         }
@@ -721,6 +765,67 @@ impl App {
             }
             Ok(())
         });
+    }
+
+    pub fn edit_visible(self, id: String, visible: &str, show_properties: bool) {
+        if let Some(tab) = self.tab(&id) {
+            let mapping = EditorText::new(&tab.text, show_properties);
+            if mapping.visible() != visible {
+                self.edit(id, mapping.join(visible));
+            }
+        }
+    }
+
+    pub fn commit_title(self, id: String) {
+        let Some(draft) = self.tab(&id).and_then(|tab| tab.title_draft) else {
+            return;
+        };
+        if !self.busy.get_untracked() {
+            self.run(move || async move { self.save_title(&id).await.map(|_| ()) });
+            return;
+        }
+        // A blur during sync queues the same draft. Further typing or Escape supersedes it.
+        spawn_local(async move {
+            while self.busy.get_untracked() {
+                delay(50).await;
+            }
+            if self.tab(&id).and_then(|tab| tab.title_draft).as_ref() == Some(&draft) {
+                self.run(move || async move { self.save_title(&id).await.map(|_| ()) });
+            }
+        });
+    }
+
+    async fn save_title(self, id: &str) -> Result<bool, Error> {
+        let Some(draft) = self.tab(id).and_then(|tab| tab.title_draft) else {
+            return Ok(true);
+        };
+        let title = draft.value.trim();
+        if title.is_empty() || title == draft.original {
+            self.update_tab(id, |tab| tab.title_draft = None);
+            if title.is_empty() {
+                blur_title(Some(id));
+            }
+            return Ok(true);
+        }
+        if !self.flush(vec![id.to_owned()]).await {
+            return Ok(false);
+        }
+        // The title can change on disk while the input is focused or sync is finishing.
+        let mut document: NoteDocument = invoke("read_note", json!({ "id": id })).await?;
+        if document.summary.title != title {
+            if document.summary.title != draft.original {
+                return Err(io_error(
+                    "The note title changed elsewhere. Press Escape in the title field to restore it.",
+                ));
+            }
+            invoke::<NoteSummary>("rename_note", json!({ "id": id, "title": title })).await?;
+            document = invoke("read_note", json!({ "id": id })).await?;
+        }
+        self.update_tab(id, |tab| {
+            tab.reconcile(document);
+            tab.title_draft = None;
+        });
+        Ok(true)
     }
 
     pub fn edit(self, id: String, text: String) {
@@ -904,6 +1009,29 @@ impl App {
         if let Err(error) = self.reload().await {
             self.report(error);
         }
+        let titles = self.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .filter(|tab| tab.title_draft.is_some())
+                .map(|tab| tab.summary.id.clone())
+                .collect::<Vec<_>>()
+        });
+        for id in titles {
+            match self.save_title(&id).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.closing.set(false);
+                    self.refresh();
+                    return false;
+                }
+                Err(error) => {
+                    self.select(id);
+                    self.report(error);
+                    self.closing.set(false);
+                    self.refresh();
+                    return false;
+                }
+            }
+        }
         if !self.flush_tabs().await {
             self.closing.set(false);
             self.refresh();
@@ -937,7 +1065,7 @@ impl App {
     pub fn close(self, id: String) {
         self.commit_composition();
         self.run(move || async move {
-            if self.flush(vec![id.clone()]).await {
+            if self.save_title(&id).await? && self.flush(vec![id.clone()]).await {
                 let active = self
                     .active
                     .with_untracked(|active| active.as_ref() == Some(&id));
@@ -980,10 +1108,10 @@ impl App {
             Mode::Edit => Mode::Preview,
         };
         if mode == Mode::Board {
-            let id = id.to_owned();
+            let board_id = id.to_owned();
             self.run(move || async move {
-                if self.flush(vec![id.clone()]).await {
-                    self.update_tab(&id, |tab| {
+                if self.flush(vec![board_id.clone()]).await {
+                    self.update_tab(&board_id, |tab| {
                         if tab.summary.is_kanban {
                             tab.mode = Mode::Board;
                         }
@@ -992,7 +1120,12 @@ impl App {
                 }
                 Ok(())
             });
+            // Start the board operation first so the blur queues any pending rename.
+            blur_title(Some(id));
         } else {
+            if tab.mode == Mode::Edit {
+                blur_title(Some(id));
+            }
             self.update_tab(id, |tab| tab.mode = mode);
             self.persist();
         }
@@ -1027,8 +1160,9 @@ impl App {
                     )
                     .await?;
                     self.remove_tab(&id);
-                    self.tabs
-                        .update(|tabs| tabs.push(Tab::new(document, tab.mode)));
+                    let mut recovered = Tab::new(document, tab.mode);
+                    recovered.title_draft = tab.title_draft;
+                    self.tabs.update(|tabs| tabs.push(recovered));
                     self.select(new_id);
                 }
                 None => {}
@@ -1040,13 +1174,7 @@ impl App {
     pub fn use_disk(self, id: String) {
         self.run(move || async move {
             match invoke::<NoteDocument>("read_note", json!({ "id": id })).await {
-                Ok(document) => self.update_tab(&id, |tab| {
-                    tab.summary = document.summary;
-                    tab.base = document.text.clone();
-                    tab.text = document.text;
-                    tab.disk = None;
-                    tab.saved = None;
-                }),
+                Ok(document) => self.update_tab(&id, |tab| tab.replace_from_disk(document)),
                 Err(error) if error.kind == ErrorKind::NotFound => self.remove_tab(&id),
                 Err(error) => return Err(error),
             }
@@ -1167,7 +1295,7 @@ impl App {
                     }
                 }
                 Err(error) if error.kind == ErrorKind::NotFound => {
-                    if current.dirty() {
+                    if current.dirty() || current.title_draft.is_some() {
                         self.update_tab(id, |tab| tab.disk = Some(DiskChange::Deleted));
                     } else {
                         self.remove_tab(id);
@@ -1247,7 +1375,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{
-        shortcut_title, DiskChange, Mode, NoteDocument, NoteSummary, Session, Tab, TODO_TAB,
+        shortcut_title, DiskChange, Mode, NoteDocument, NoteSummary, Session, Tab, TitleDraft,
+        TODO_TAB,
     };
 
     fn note(text: &str) -> NoteDocument {
@@ -1298,6 +1427,26 @@ mod tests {
     }
 
     #[test]
+    fn use_disk_discards_body_and_title_drafts() {
+        let mut tab = Tab::new(note("original"), Mode::Edit);
+        tab.text = "draft".into();
+        tab.title_draft = Some(TitleDraft {
+            original: tab.summary.title.clone(),
+            value: "Draft title".into(),
+        });
+        let mut disk = note("external");
+        disk.summary.title = "Disk title".into();
+        tab.reconcile(disk.clone());
+
+        tab.replace_from_disk(disk);
+        assert_eq!(tab.summary.title, "Disk title");
+        assert_eq!(tab.text, "external");
+        assert!(!tab.dirty());
+        assert!(tab.disk.is_none());
+        assert!(tab.title_draft.is_none());
+    }
+
+    #[test]
     fn clean_merge_uses_remote_as_next_save_baseline() {
         let mut tab = Tab::new(note("A\nB\nC\n"), Mode::Edit);
         tab.text = "A local\nB\nC\n".into();
@@ -1305,6 +1454,21 @@ mod tests {
         assert_eq!(tab.base, "A\nB\nC remote\n");
         assert_eq!(tab.text, "A local\nB\nC remote\n");
         assert!(tab.dirty());
+    }
+
+    #[test]
+    fn body_input_and_undo_use_the_header_from_the_latest_merge() {
+        use crate::editor_text::EditorText;
+
+        let mut tab = Tab::new(note("---\ntitle: Old\n---\nBody"), Mode::Edit);
+        tab.text.push_str(" draft");
+        let before = EditorText::new(&tab.text, false).visible().into_owned();
+
+        let remote = note("---\ntitle: 新 🐹\n---\nBody");
+        tab.merge_remote(remote, "---\ntitle: 新 🐹\n---\nBody draft".into());
+        let mapping = EditorText::new(&tab.text, false);
+        assert_eq!(mapping.visible(), before);
+        assert_eq!(mapping.join("Body"), tab.base);
     }
 
     #[test]

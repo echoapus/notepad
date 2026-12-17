@@ -2,6 +2,7 @@ mod bridge;
 mod calendar;
 mod editor;
 mod editor_keys;
+mod editor_text;
 mod kanban;
 mod prompt;
 mod quick_open;
