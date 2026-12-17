@@ -14,6 +14,10 @@ struct TabbedEditorArea: View {
                 Divider()
             }
 
+            if let controller = appState.activeEditorController {
+                DiskConflictBanner(controller: controller)
+            }
+
             if let selectedTab = appState.selectedTab {
                 switch selectedTab.mode {
                 case .edit:
@@ -126,6 +130,37 @@ struct TabbedEditorArea: View {
             controller.clearBoardUndoActions()
         }
         trackedControllers.removeAll()
+    }
+}
+
+/// 未儲存的修改與磁碟內容衝突時，讓使用者選擇保留哪一份
+private struct DiskConflictBanner: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var syncController: SyncController
+    @ObservedObject var controller: EditorController
+
+    var body: some View {
+        if let conflict = controller.diskConflict {
+            let message = conflict == .deleted
+                ? "This note was deleted elsewhere. Keep Mine saves your edits as a new note."
+                : "This note was changed elsewhere. Your edits aren’t saved."
+            HStack(spacing: 8) {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                Spacer()
+                Button("Keep Mine") {
+                    Task { await appState.keepMine(controller) }
+                }
+                Button(conflict == .deleted ? "Discard Draft" : "Use Disk Version") {
+                    Task { await appState.discardMine(controller) }
+                }
+            }
+            .disabled(syncController.status == .syncing)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.yellow.opacity(0.2))
+            .onAppear { AccessibilityNotification.Announcement(message).post() }
+            Divider()
+        }
     }
 }
 

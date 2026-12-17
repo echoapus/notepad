@@ -45,6 +45,28 @@ struct SaveSmoke {
         precondition(editor.isDirty && view.string.contains("unsaved"))
         let external = try core.readNote(id: note.id)
         precondition(external.text.contains("external change"))
+        precondition(editor.diskConflict == .modified)
+        await app.keepMine(editor)
+        let kept = try core.readNote(id: note.id)
+        precondition(kept.text.contains("unsaved") && !editor.isDirty && editor.diskConflict == nil)
+
+        _ = try core.saveNote(id: note.id, text: "second external change\n")
+        view.string += "discarded\n"
+        editor.handleTextDidChange()
+        precondition(!editor.flushSaveSync() && editor.diskConflict == .modified)
+        await app.discardMine(editor)
+        precondition(view.string.contains("second external change") && !view.string.contains("discarded"))
+        precondition(!editor.isDirty && editor.diskConflict == nil)
+
+        try core.deleteNote(id: note.id)
+        view.string += "kept after delete\n"
+        editor.handleTextDidChange()
+        precondition(!editor.flushSaveSync() && editor.diskConflict == .deleted)
+        await app.keepMine(editor)
+        let recovered = try core.listVault(order: .modified).notes.contains {
+            try core.readNote(id: $0.id).text.contains("kept after delete")
+        }
+        precondition(recovered)
 
         let code = "😀\n```\n甲\n```\n" as NSString
         let boxes = highlight(text: code as String, themeId: "default-light").codeBoxes

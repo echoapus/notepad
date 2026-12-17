@@ -67,6 +67,13 @@ final class EditorController: ObservableObject {
     @Published private(set) var loadError: String?
     @Published private(set) var isDirty: Bool = false
     @Published private(set) var isSaving: Bool = false
+    @Published private(set) var diskConflict: DiskConflict?
+
+    /// 有未儲存的修改，但磁碟上的筆記已被改過或刪除；由使用者選擇保留哪一份
+    enum DiskConflict {
+        case modified
+        case deleted
+    }
 
     @Published private(set) var themeID: String
     @Published private(set) var palette: EditorPalette
@@ -562,7 +569,7 @@ final class EditorController: ObservableObject {
             guard editVersion == version, !isSaving, textView?.hasMarkedText() != true else { continue }
             switch result {
             case .failure(let error):
-                if isDirty { onError?(error) }
+                if isDirty { handleSaveError(error) }
                 return
             case .success(let (expected, document)):
                 if !isDirty {
@@ -576,10 +583,7 @@ final class EditorController: ObservableObject {
                 } else {
                     let merged = mergeNoteText(base: expected, local: text, remote: document.text)
                     if merged.conflicted {
-                        onError?(NSError(
-                            domain: "HamsterNut.Editor", code: 1,
-                            userInfo: [NSLocalizedDescriptionKey: "This note was modified elsewhere. Your edits remain in the editor."]
-                        ))
+                        diskConflict = .modified
                         return
                     }
                     if merged.text != text {
@@ -1024,10 +1028,11 @@ final class EditorController: ObservableObject {
                     self.lastSavedVersion = version
                     self.isDirty = self.editVersion != version
                     self.lastSaved = Date()
+                    self.diskConflict = nil
                     self.onSaved?(document.summary)
                     if self.isDirty { self.flushSave() }
                 case .failure(let error):
-                    self.onError?(error)
+                    self.handleSaveError(error)
                 }
             }
         }
@@ -1060,10 +1065,11 @@ final class EditorController: ObservableObject {
             lastSavedVersion = version
             isDirty = false
             lastSaved = Date()
+            diskConflict = nil
             onSaved?(document.summary)
             return true
         } catch {
-            if isLoaded { onError?(error) }
+            if isLoaded { handleSaveError(error) }
             return false
         }
     }
@@ -1095,11 +1101,77 @@ final class EditorController: ObservableObject {
             isSaving = false
             isDirty = false
             lastSaved = Date()
+            diskConflict = nil
             onSaved?(document.summary)
             return true
         } catch {
-            onError?(error)
+            handleSaveError(error)
             return false
+        }
+    }
+
+    private func handleSaveError(_ error: Error) {
+        switch error {
+        // FFI 以這則 I/O 訊息回報條件儲存衝突
+        case CoreError.Io(let message) where message.hasPrefix("This note was modified elsewhere."):
+            diskConflict = .modified
+        case CoreError.NotFound:
+            diskConflict = .deleted
+        default:
+            onError?(error)
+        }
+    }
+
+    private func finishSave(_ document: NoteDocument) {
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+        lastSavedVersion = editVersion
+        inFlightSaveVersion = nil
+        isSaving = false
+        isDirty = false
+        lastSaved = Date()
+        diskConflict = nil
+        onSaved?(document.summary)
+    }
+
+    /// 以編輯器內容覆蓋磁碟上的版本；失敗時保留原本的合併基準與提示
+    func overwriteDiskVersion() {
+        guard isLoaded, diskConflict == .modified else { return }
+        commitCompositionIfNeeded()
+        let state = saveState
+        let coreRef = core
+        let id = noteID
+        let snapshot = text
+        do {
+            let document = try state.queue.sync { () throws -> NoteDocument in
+                let expected = try coreRef.readNote(id: id).text
+                let document = try coreRef.saveNoteIfUnchanged(id: id, text: snapshot, expected: expected)
+                state.diskText = document.text
+                return document
+            }
+            finishSave(document)
+        } catch {
+            handleSaveError(error)
+        }
+    }
+
+    /// 放棄未儲存的修改，改用磁碟上的版本；編輯模式下仍可復原
+    func loadDiskVersion() {
+        guard isLoaded, diskConflict == .modified else { return }
+        commitCompositionIfNeeded()
+        let state = saveState
+        let coreRef = core
+        let id = noteID
+        do {
+            let document = try state.queue.sync { try coreRef.readNote(id: id) }
+            textView?.breakUndoCoalescing()
+            guard applyMergedText(document.text) else { return }
+            // 看板的復原動作記的是舊全文範圍，套到新內容會弄壞筆記
+            clearBoardUndoActions()
+            state.queue.sync { state.diskText = document.text }
+            finishSave(document)
+        } catch {
+            handleSaveError(error)
         }
     }
 
@@ -1121,6 +1193,7 @@ final class EditorController: ObservableObject {
         isLoaded = false
         loadError = nil
         isDirty = false
+        diskConflict = nil
         inFlightSaveVersion = nil
         clearBoardUndoActions()
     }

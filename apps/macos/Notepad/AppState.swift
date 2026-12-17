@@ -1088,7 +1088,10 @@ final class AppState: ObservableObject {
             activePreviewPrintHandler = nil
         }
         if let controller = editorControllers[id] {
-            guard controller.flushSaveSync() else { return }
+            guard controller.flushSaveSync() else {
+                revealConflict(controller)
+                return
+            }
             tabs[index].scrollPosition = controller.currentScrollPosition
             editorControllers.removeValue(forKey: id)
         }
@@ -1639,7 +1642,10 @@ final class AppState: ObservableObject {
 
             var didSaveAll = true
             for controller in controllers {
-                if !(await controller.flushSaveForNotebookChange()) { didSaveAll = false }
+                if !(await controller.flushSaveForNotebookChange()) {
+                    didSaveAll = false
+                    self.revealConflict(controller)
+                }
             }
             guard didSaveAll, canWrite() else { return }
 
@@ -1724,9 +1730,60 @@ final class AppState: ObservableObject {
     func saveBeforeTermination() -> Bool {
         guard notebookChangeIncludesNote == nil else { return false }
         for controller in editorControllers.values {
-            guard controller.flushSaveSync() else { return false }
+            guard controller.flushSaveSync() else {
+                revealConflict(controller)
+                return false
+            }
         }
         return true
+    }
+
+    // MARK: - Disk Conflicts
+
+    /// 衝突擋住操作時切到該分頁，讓使用者看到提示列
+    private func revealConflict(_ controller: EditorController) {
+        if controller.diskConflict != nil { selectTab(id: controller.noteID) }
+    }
+
+    /// 保留編輯器內容：覆蓋磁碟版本；筆記已被刪除時另存成新筆記
+    func keepMine(_ controller: EditorController) async {
+        guard await waitToResolveConflict(controller), let core else { return }
+        guard controller.diskConflict == .deleted else {
+            controller.overwriteDiskVersion()
+            return
+        }
+        do {
+            controller.commitCompositionIfNeeded()
+            let title = tabs.first { $0.id == controller.noteID }?.title ?? "Untitled Note"
+            let created = try core.createNote(title: title, notebook: "")
+            let document = try core.readNote(id: created.id)
+            let saved = try core.saveNoteIfUnchanged(id: created.id, text: controller.text, expected: document.text)
+            if findNote(id: created.id) == nil { notes.append(saved.summary) }
+            removeDeletedNoteFromTabs(id: controller.noteID)
+            openNote(saved.summary, initialMode: .edit)
+            reloadTree()
+            syncController?.noteEdited()
+        } catch {
+            presentError(error)
+        }
+    }
+
+    /// 放棄編輯器內容：改用磁碟版本；筆記已被刪除時關閉分頁
+    func discardMine(_ controller: EditorController) async {
+        guard await waitToResolveConflict(controller) else { return }
+        if controller.diskConflict == .deleted {
+            removeDeletedNoteFromTabs(id: controller.noteID)
+        } else {
+            controller.loadDiskVersion()
+        }
+    }
+
+    /// 等同步與筆記本變更結束；期間衝突可能已自動合併
+    private func waitToResolveConflict(_ controller: EditorController) async -> Bool {
+        while isSyncing || notebookChangeIncludesNote != nil {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        return editorControllers[controller.noteID] === controller && controller.diskConflict != nil
     }
 
     private func shutdown() {
