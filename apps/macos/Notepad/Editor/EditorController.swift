@@ -813,7 +813,9 @@ final class EditorController: ObservableObject {
             selEnd: UInt32(clamping: sel.location + sel.length),
             command: command
         )
+        let viewToRestore = textView?.hasFloatingFormatBar == true ? textView : nil
         apply(edit)
+        viewToRestore?.showFloatingFormatBar()
     }
 
     /// 透過核心匯入本機圖片至 Vault 的 assets 目錄，並在目前選取位置插入 Markdown 圖片語法
@@ -1433,6 +1435,7 @@ final class EditorController: ObservableObject {
         textView.defaultParagraphStyle = baseParagraphStyle
         textView.typingAttributes = baseAttributes
         textView.updateCodeBoxes(result.codeBoxes, isUpToDate: true)
+        if textView.hasFloatingFormatBar { textView.showFloatingFormatBar() }
     }
 
     /// 把一次文字改動併入「上次上色後被改動的範圍」
@@ -1614,6 +1617,7 @@ final class EditorController: ObservableObject {
 
     private func applyLoadedTextToTextView(resetUndo: Bool) {
         guard let textView else { return }
+        textView.dismissFloatingFormatBar()
         isApplyingLoadedText = true
         textView.string = text
         isApplyingLoadedText = false

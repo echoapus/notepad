@@ -258,6 +258,7 @@ private struct FormatIconButton: View {
     let helpText: String
     let isActive: Bool
     let isDisabled: Bool
+    var size = CGSize(width: 26, height: 24)
     let action: () -> Void
 
     @State private var isHovered: Bool = false
@@ -267,7 +268,7 @@ private struct FormatIconButton: View {
             Image(systemName: systemImage)
                 .font(.system(size: 12, weight: isActive ? .semibold : .regular))
                 .foregroundStyle(isActive ? Color.accentColor : Color("SidebarMuted"))
-                .frame(width: 26, height: 24)
+                .frame(width: size.width, height: size.height)
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(backgroundColor)
@@ -355,73 +356,81 @@ private struct OutlineButton: View {
     }
 }
 
-private struct HeadingMenuButton: View {
-    let headingLevel: UInt8
-    let isDisabled: Bool
-    let onSelect: (UInt8) -> Void
+@MainActor
+struct FloatingFormatBar: View {
+    static let buttonSize: CGFloat = 32
+    static let padding: CGFloat = 4
+    static let width = 8 * buttonSize + 2 * padding
+    static let height = buttonSize + 2 * padding
 
-    @State private var isHovered: Bool = false
-
-    private var isActive: Bool {
-        headingLevel > 0
-    }
-
-    private var labelText: String {
-        headingLevel > 0 ? "H\(headingLevel)" : "H"
-    }
+    @ObservedObject var controller: EditorController
+    let onFormat: (FormatCommand) -> Void
+    let onHeadings: () -> Void
 
     var body: some View {
-        Menu {
-            Toggle("Heading 1", isOn: headingBinding(1))
-            Toggle("Heading 2", isOn: headingBinding(2))
-            Toggle("Heading 3", isOn: headingBinding(3))
-            Divider()
-            Toggle("Body", isOn: headingBinding(0))
-        } label: {
-            HStack(spacing: 2) {
-                Text(labelText)
-                    .font(.system(size: 12, weight: .semibold))
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-            }
-            .foregroundStyle(isActive ? Color.accentColor : Color.primary)
-            .padding(.horizontal, 6)
-            .frame(height: 24)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(backgroundColor)
+        let state = controller.formatState
+        HStack(spacing: 0) {
+            button("bold", "Bold", "⌘B", state.bold, .bold)
+            button("italic", "Italic", "⌘I", state.italic, .italic)
+            button("strikethrough", "Strikethrough", "⌘⇧X", state.strikethrough, .strikethrough)
+            FormatIconButton(
+                systemImage: "textformat.size",
+                accessibilityLabel: "Headings",
+                helpText: "Headings (⌘1–⌘3), Body (⌘⌥0)",
+                isActive: state.heading > 0,
+                isDisabled: false,
+                size: CGSize(width: Self.buttonSize, height: Self.buttonSize),
+                action: onHeadings
             )
-            .contentShape(Rectangle())
+            button("chevron.left.forwardslash.chevron.right", "Inline Code", "⌘⇧I", state.inlineCode, .inlineCode)
+            button("list.bullet", "Bulleted List", "Format menu", state.list == .bullet, .bulletList)
+            button("checklist", "Todo List", "Format menu", state.list == .task, .taskList)
+            button("link", "Insert Link", "⌘K", false, .link)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(isDisabled)
-        .opacity(isDisabled ? 0.45 : 1)
-        .onHover { hovering in
-            isHovered = hovering
-        }
-        .help("Headings (⌘1–⌘3), Body (⌘⌥0)")
-        .accessibilityLabel("Headings")
-        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .padding(Self.padding)
+        .background(Color("SidebarBackground"), in: RoundedRectangle(cornerRadius: 11))
+        .shadow(color: .black.opacity(0.18), radius: 7, y: 2)
     }
 
-    private var backgroundColor: Color {
-        if isActive {
-            return Color.accentColor.opacity(0.18)
+    private func button(
+        _ image: String,
+        _ label: String,
+        _ shortcut: String,
+        _ active: Bool,
+        _ command: FormatCommand
+    ) -> some View {
+        FormatIconButton(
+            systemImage: image,
+            accessibilityLabel: label,
+            helpText: "\(label) (\(shortcut))",
+            isActive: active,
+            isDisabled: false,
+            size: CGSize(width: Self.buttonSize, height: Self.buttonSize)
+        ) {
+            onFormat(command)
         }
-        if isHovered && !isDisabled {
-            return Color.primary.opacity(0.08)
-        }
-        return Color.clear
     }
 
-    private func headingBinding(_ level: UInt8) -> Binding<Bool> {
-        Binding(
-            get: { headingLevel == level },
-            set: { _ in onSelect(level) }
-        )
+    static func frame(from start: NSRect, to end: NSRect, in viewport: NSRect) -> NSRect? {
+        let margin: CGFloat = 8
+        guard viewport.width >= width + 2 * margin,
+              viewport.height >= height + 2 * margin,
+              start.minY < viewport.maxY, end.maxY > viewport.minY
+        else { return nil }
+
+        let above = start.minY - height - margin
+        let x = min(max(start.minX, viewport.minX + margin), viewport.maxX - width - margin)
+        if above >= viewport.minY + margin {
+            return NSRect(x: x, y: above, width: width, height: height)
+        }
+        // 選取範圍占滿可視區時，靠底緣保留格式列。
+        let below = min(end.maxY + margin, viewport.maxY - height - margin)
+        return NSRect(x: x, y: max(below, viewport.minY + margin), width: width, height: height)
     }
+}
+
+final class FloatingFormatBarView: NSHostingView<FloatingFormatBar> {
+    override var acceptsFirstResponder: Bool { false }
 }
 
 private struct KanbanModeSwitcher: View {

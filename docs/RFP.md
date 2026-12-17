@@ -24,7 +24,7 @@ A note-taking app
 
 ### 討論中新增的需求
 
-- 格式指令與快捷鍵，macOS 由 `Format` 選單與 `More Actions → Insert` 提供
+- 格式指令與快捷鍵，macOS 由 `Format` 選單與 `More Actions → Insert` 提供。完成文字選取後，常用格式會出現在選取範圍旁的浮動格式列。此變更尚未建置或執行測試。
 - Code box：依程式語言上色、語言標籤、複製按鈕
 - 圖片／附件（依筆記分資料夾存放，手動清理未使用的圖片）
 - 會同步的垃圾桶，macOS／Windows 可還原或逐筆永久刪除筆記

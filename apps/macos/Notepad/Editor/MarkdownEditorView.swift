@@ -37,6 +37,20 @@ final class MarkdownNSTextView: NSTextView {
     /// 按 Esc 關閉的那個 `[[`，離開它之前不再自動開啟
     private var dismissedLinkStart: Int?
 
+    weak var formatBarController: EditorController?
+    private var formatBarView: FloatingFormatBarView?
+    private var formatBarSelection: NSRange?
+    private var formatBarTask: Task<Void, Never>?
+    private var textChangedDuringKeyDown = false
+
+    var hasFloatingFormatBar: Bool { formatBarView != nil }
+
+    override var isEditable: Bool {
+        didSet {
+            if !isEditable { dismissFloatingFormatBar() }
+        }
+    }
+
     func updateCodeBoxes(_ boxes: [CodeBoxRange], isUpToDate: Bool = true) {
         codeBoxes = boxes
         isCodeBoxesUpToDate = isUpToDate
@@ -172,6 +186,11 @@ final class MarkdownNSTextView: NSTextView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
+        dismissFloatingFormatBar()
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+        center.removeObserver(self, name: NSScrollView.willStartLiveScrollNotification, object: nil)
         if newWindow == nil {
             dismissLanguagePopover()
             closeLinkCompletion()
@@ -182,8 +201,19 @@ final class MarkdownNSTextView: NSTextView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil {
+        if let window {
             updateLineWidthInsetIfNeeded(availableWidth: currentAvailableWidthForInset)
+            let center = NotificationCenter.default
+            let dismiss = #selector(dismissFloatingFormatBarForNotification(_:))
+            center.addObserver(self, selector: dismiss, name: NSWindow.didResignKeyNotification, object: window)
+            if let scrollView = enclosingScrollView {
+                let clipView = scrollView.contentView
+                clipView.postsBoundsChangedNotifications = true
+                center.addObserver(self, selector: dismiss, name: NSView.boundsDidChangeNotification, object: clipView)
+                center.addObserver(
+                    self, selector: dismiss, name: NSScrollView.willStartLiveScrollNotification, object: scrollView
+                )
+            }
         }
     }
 
@@ -418,7 +448,10 @@ final class MarkdownNSTextView: NSTextView {
 
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned { closeLinkCompletion() }
+        if resigned {
+            closeLinkCompletion()
+            dismissFloatingFormatBar()
+        }
         return resigned
     }
 
@@ -473,6 +506,11 @@ final class MarkdownNSTextView: NSTextView {
     }
 
     override func doCommand(by selector: Selector) {
+        if selector == #selector(NSResponder.cancelOperation(_:)),
+           !hasMarkedText(), formatBarSelection != nil {
+            dismissFloatingFormatBar()
+            return
+        }
         guard let completion = linkCompletion, !hasMarkedText() else {
             super.doCommand(by: selector)
             return
@@ -492,6 +530,158 @@ final class MarkdownNSTextView: NSTextView {
         default:
             super.doCommand(by: selector)
         }
+    }
+
+    // MARK: - Floating Format Bar
+
+    private var canShowFloatingFormatBar: Bool {
+        isEditable && window?.isKeyWindow == true && window?.firstResponder === self
+            && !hasMarkedText() && selectedRange().length > 0
+    }
+
+    @objc private func dismissFloatingFormatBarForNotification(_ notification: Notification) {
+        dismissFloatingFormatBar()
+    }
+
+    func dismissFloatingFormatBar() {
+        formatBarTask?.cancel()
+        formatBarTask = nil
+        formatBarSelection = nil
+        formatBarView?.removeFromSuperview()
+        formatBarView = nil
+    }
+
+    func updateFloatingFormatBarForSelectionChange() {
+        if formatBarSelection != selectedRange() || !canShowFloatingFormatBar {
+            dismissFloatingFormatBar()
+        }
+    }
+
+    func showFloatingFormatBar() {
+        let selection = selectedRange()
+        guard canShowFloatingFormatBar, let controller = formatBarController,
+              let textStorage, NSMaxRange(selection) <= textStorage.length
+        else {
+            dismissFloatingFormatBar()
+            return
+        }
+
+        var visibleSelection = selection
+        // 限定在已排版的視埠範圍，選取整篇筆記時也只查可見端點。
+        if let content = textContentStorage,
+           let viewport = textLayoutManager?.textViewportLayoutController.viewportRange {
+            let docStart = content.documentRange.location
+            let start = content.offset(from: docStart, to: viewport.location)
+            let end = content.offset(from: docStart, to: viewport.endLocation)
+            if start >= 0, end > start {
+                visibleSelection = NSIntersectionRange(selection, NSRange(location: start, length: end - start))
+            }
+        }
+        guard visibleSelection.length > 0 else {
+            dismissFloatingFormatBar()
+            return
+        }
+
+        let lastCharacter = (textStorage.string as NSString)
+            .rangeOfComposedCharacterSequence(at: NSMaxRange(visibleSelection) - 1)
+        guard let start = caretRect(atUTF16Offset: visibleSelection.location),
+              let end = caretRect(atUTF16Offset: lastCharacter.location),
+              let frame = FloatingFormatBar.frame(from: start, to: end, in: visibleRect)
+        else {
+            dismissFloatingFormatBar()
+            return
+        }
+
+        formatBarSelection = selection
+        if let formatBarView {
+            formatBarView.frame = frame
+        } else {
+            let view = FloatingFormatBarView(rootView: FloatingFormatBar(
+                controller: controller,
+                onFormat: { [weak self] command in self?.performFloatingFormatCommand(command) },
+                onHeadings: { [weak self] in self?.showFloatingHeadingMenu() }
+            ))
+            view.setAccessibilityElement(true)
+            view.setAccessibilityRole(.toolbar)
+            view.setAccessibilityLabel("Formatting")
+            view.frame = frame
+            addSubview(view)
+            formatBarView = view
+        }
+    }
+
+    private func scheduleFloatingFormatBar() {
+        dismissFloatingFormatBar()
+        guard canShowFloatingFormatBar else { return }
+        formatBarSelection = selectedRange()
+        formatBarTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 150_000_000)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.formatBarTask = nil
+            self.showFloatingFormatBar()
+        }
+    }
+
+    private func performFloatingFormatCommand(_ command: FormatCommand) {
+        guard canShowFloatingFormatBar, formatBarSelection == selectedRange() else { return }
+        formatBarController?.applyFormatCommand(command)
+    }
+
+    private func showFloatingHeadingMenu() {
+        guard canShowFloatingFormatBar, formatBarSelection == selectedRange(),
+              let bar = formatBarView, let level = formatBarController?.formatState.heading
+        else { return }
+
+        let menu = NSMenu(title: "Headings")
+        menu.autoenablesItems = false
+        for heading in [1, 2, 3, 0] {
+            if heading == 0 { menu.addItem(.separator()) }
+            let item = NSMenuItem(
+                title: heading == 0 ? "Body" : "Heading \(heading)",
+                action: #selector(selectFloatingHeading(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.tag = heading
+            item.state = Int(level) == heading ? .on : .off
+            menu.addItem(item)
+        }
+        let x = bar.frame.minX + FloatingFormatBar.padding + 3 * FloatingFormatBar.buttonSize
+        _ = menu.popUp(positioning: nil, at: NSPoint(x: x, y: bar.frame.maxY), in: self)
+    }
+
+    @objc private func selectFloatingHeading(_ item: NSMenuItem) {
+        performFloatingFormatCommand(.heading(level: UInt8(item.tag)))
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        dismissFloatingFormatBar()
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
+    override func didChangeText() {
+        textChangedDuringKeyDown = true
+        dismissFloatingFormatBar()
+        super.didChangeText()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let selection = selectedRange()
+        textChangedDuringKeyDown = false
+        super.keyDown(with: event)
+        if !textChangedDuringKeyDown, selection != selectedRange() {
+            scheduleFloatingFormatBar()
+        }
+    }
+
+    override func selectAll(_ sender: Any?) {
+        let selection = selectedRange()
+        super.selectAll(sender)
+        if selection != selectedRange() { scheduleFloatingFormatBar() }
     }
 
     // MARK: - Key Handling (Code Box & Markdown Markers)
@@ -611,6 +801,7 @@ final class MarkdownNSTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        dismissFloatingFormatBar()
         if isEditable, !codeBoxes.isEmpty {
             let point = convert(event.locationInWindow, from: nil)
             if let hit = hitTestCodeBoxBadge(at: point, refreshLayouts: true) {
@@ -619,7 +810,9 @@ final class MarkdownNSTextView: NSTextView {
             }
         }
         dismissLanguagePopover()
+        // AppKit 在 mouseDown 內追蹤拖曳選取，放開滑鼠後才返回。
         super.mouseDown(with: event)
+        showFloatingFormatBar()
     }
 
     private func currentCodeBoxLayouts(forceRefresh: Bool) -> [CodeBoxVisualLayout] {
@@ -871,6 +1064,7 @@ struct MarkdownEditorView: NSViewRepresentable {
             self.textView = textView
             self.scrollView = scrollView
             self.onScrollPositionChange = onScrollPositionChange
+            textView.formatBarController = controller
 
             controller.attach(
                 textView: textView,
@@ -882,6 +1076,8 @@ struct MarkdownEditorView: NSViewRepresentable {
         @MainActor
         func detach() {
             textView?.closeLinkCompletion()
+            textView?.dismissFloatingFormatBar()
+            textView?.formatBarController = nil
             guard let controller else { return }
             let scrollY = controller.detach()
             onScrollPositionChange?(scrollY)
@@ -910,6 +1106,7 @@ struct MarkdownEditorView: NSViewRepresentable {
         func textViewDidChangeSelection(_ notification: Notification) {
             controller?.handleSelectionDidChange()
             textView?.updateLinkCompletion(opening: false)
+            textView?.updateFloatingFormatBarForSelectionChange()
         }
     }
 }

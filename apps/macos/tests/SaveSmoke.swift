@@ -76,6 +76,18 @@ struct SaveSmoke {
         precondition(!EditorKeyHandler.isSelectionInsideCodeBox(
             NSRange(location: 9, length: 0), in: code, codeBoxes: boxes, isHighlightUpToDate: true
         ))
+
+        let viewport = NSRect(x: 0, y: 100, width: 400, height: 240)
+        let firstLine = NSRect(x: 360, y: 120, width: 2, height: 20)
+        let lastLine = NSRect(x: 60, y: 180, width: 2, height: 20)
+        let below = FloatingFormatBar.frame(from: firstLine, to: lastLine, in: viewport)
+        precondition(below?.minY == 208 && below?.maxX == 392)
+        let above = FloatingFormatBar.frame(from: lastLine, to: lastLine, in: viewport)
+        precondition(above?.maxY == 172)
+        let fullViewport = FloatingFormatBar.frame(from: firstLine, to: viewport, in: viewport)
+        precondition(fullViewport?.maxY == 332)
+        precondition(FloatingFormatBar.frame(from: .zero, to: .zero, in: viewport) == nil)
+
         print("SaveSmoke passed")
     }
 }
