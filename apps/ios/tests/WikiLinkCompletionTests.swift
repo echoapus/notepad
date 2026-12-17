@@ -28,7 +28,7 @@ final class WikiLinkCompletionTests: XCTestCase {
         let notes = ["Plan", "Plan", "Plan | B", "Plan ]] C", "", "Other"].enumerated().map { index, title in
             NoteSummary(
                 id: "\(index)", title: title, notebook: "", path: "\(index).md", created: "",
-                modifiedUnix: 0, isKanban: false, isTodo: false, daily: "", isPinned: false
+                modifiedUnix: 0, isKanban: false, isTodo: false, daily: "", isPinned: false, excerpt: ""
             )
         }
         XCTAssertEqual(WikiLinkCompletion.titles(for: "pl", in: notes), ["Plan"])

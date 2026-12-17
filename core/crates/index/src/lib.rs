@@ -9,9 +9,9 @@ use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 const INDEX_PATH: &str = ".notepad/index.sqlite";
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 const ENTRY_COLUMNS: &str =
-    "id, path, title, created, modified, content_hash, sync_state, is_kanban, notebook, is_todo, daily, is_pinned";
+    "id, path, title, created, modified, content_hash, sync_state, is_kanban, notebook, is_todo, daily, is_pinned, excerpt";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -67,6 +67,7 @@ pub struct Entry {
     /// Valid `daily` front matter date (YYYY-MM-DD); empty when absent.
     pub daily: String,
     pub is_pinned: bool,
+    pub excerpt: String,
 }
 
 impl Entry {
@@ -79,6 +80,7 @@ impl Entry {
         let hash = note.text.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
         });
+        let is_kanban = notepad_kanban::is_board(&note.text);
         Self {
             id: note.id,
             path: note.path.clone(),
@@ -87,11 +89,16 @@ impl Entry {
             modified: modified_millis(note.modified),
             content_hash: format!("{hash:016x}"),
             sync_state,
-            is_kanban: notepad_kanban::is_board(&note.text),
+            is_kanban,
             notebook: note.notebook.clone(),
             is_todo: notepad_todo::is_todo_list(&note.text),
             daily: notepad_todo::daily_date(&note.text).unwrap_or_default(),
             is_pinned: note.is_pinned,
+            excerpt: if is_kanban {
+                String::new()
+            } else {
+                note.body_excerpt()
+            },
         }
     }
 
@@ -116,6 +123,7 @@ impl Entry {
             is_todo: row.get(9)?,
             daily: row.get(10)?,
             is_pinned: row.get(11)?,
+            excerpt: row.get(12)?,
         })
     }
 }
@@ -138,7 +146,7 @@ impl Index {
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match version {
             SCHEMA_VERSION => {}
-            3 | 4 => Self::migrate_in_place(&transaction, vault, version)?,
+            3..=5 => Self::migrate_in_place(&transaction, vault, version)?,
             0..=2 => {
                 // Older caches are reconstructed from the vault.
                 transaction.execute_batch(
@@ -155,7 +163,8 @@ impl Index {
                          notebook TEXT NOT NULL,
                          is_todo INTEGER NOT NULL,
                          daily TEXT NOT NULL,
-                         is_pinned INTEGER NOT NULL
+                         is_pinned INTEGER NOT NULL,
+                         excerpt TEXT NOT NULL
                      );",
                 )?;
                 transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -171,15 +180,20 @@ impl Index {
         vault: &Vault,
         version: i32,
     ) -> Result<()> {
-        // Migrate v3 and v4 in place so existing rows preserve their sync_state.
+        // Migrate in place so existing rows preserve their sync_state.
         if version == 3 {
             transaction.execute_batch(
                 "ALTER TABLE notes ADD COLUMN is_todo INTEGER NOT NULL DEFAULT 0;
                  ALTER TABLE notes ADD COLUMN daily TEXT NOT NULL DEFAULT '';",
             )?;
         }
+        if version < 5 {
+            transaction.execute_batch(
+                "ALTER TABLE notes ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         transaction
-            .execute_batch("ALTER TABLE notes ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0;")?;
+            .execute_batch("ALTER TABLE notes ADD COLUMN excerpt TEXT NOT NULL DEFAULT '';")?;
         let existing: Vec<(String, String)> = {
             let mut statement = transaction.prepare("SELECT id, path FROM notes")?;
             let rows = statement.query_map([], |row| {
@@ -200,12 +214,24 @@ impl Index {
                 };
                 match vault.read_path(path) {
                     Ok(note) => {
-                        let is_todo = notepad_todo::is_todo_list(&note.text);
-                        let daily = notepad_todo::daily_date(&note.text).unwrap_or_default();
-                        transaction.execute(
-                            "UPDATE notes SET is_todo=?1, daily=?2, is_pinned=?3 WHERE id=?4",
-                            params![is_todo, daily, note.is_pinned, id],
-                        )?;
+                        let excerpt = if notepad_kanban::is_board(&note.text) {
+                            String::new()
+                        } else {
+                            note.body_excerpt()
+                        };
+                        if version < 5 {
+                            let is_todo = notepad_todo::is_todo_list(&note.text);
+                            let daily = notepad_todo::daily_date(&note.text).unwrap_or_default();
+                            transaction.execute(
+                                "UPDATE notes SET is_todo=?1, daily=?2, is_pinned=?3, excerpt=?4 WHERE id=?5",
+                                params![is_todo, daily, note.is_pinned, excerpt, id],
+                            )?;
+                        } else {
+                            transaction.execute(
+                                "UPDATE notes SET excerpt=?1 WHERE id=?2",
+                                params![excerpt, id],
+                            )?;
+                        }
                     }
                     Err(notepad_vault::Error::Io(e))
                         if e.kind() == std::io::ErrorKind::NotFound =>
@@ -312,12 +338,13 @@ impl Index {
 
     fn write(connection: &Connection, entry: &Entry) -> rusqlite::Result<()> {
         connection.execute(
-            "INSERT INTO notes (id,path,title,created,modified,content_hash,sync_state,is_kanban,notebook,is_todo,daily,is_pinned)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+            "INSERT INTO notes (id,path,title,created,modified,content_hash,sync_state,is_kanban,notebook,is_todo,daily,is_pinned,excerpt)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
             ON CONFLICT(id) DO UPDATE SET path=excluded.path,title=excluded.title,created=excluded.created,
             modified=excluded.modified,content_hash=excluded.content_hash,
             sync_state=excluded.sync_state,is_kanban=excluded.is_kanban,notebook=excluded.notebook,
-            is_todo=excluded.is_todo,daily=excluded.daily,is_pinned=excluded.is_pinned",
+            is_todo=excluded.is_todo,daily=excluded.daily,is_pinned=excluded.is_pinned,
+            excerpt=excluded.excerpt",
             params![
                 entry.id.to_string(),
                 portable_path(&entry.path),
@@ -331,6 +358,7 @@ impl Index {
                 entry.is_todo,
                 entry.daily,
                 entry.is_pinned,
+                entry.excerpt,
             ],
         )?;
         Ok(())
@@ -583,14 +611,15 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let vault = Vault::open(directory.path())?;
         let plain = vault.create_note("A", None)?;
-        let pinned = vault.create_note("B", None)?;
+        let pinned = vault.create_note_with_text("B", None, "# B\n\n**Pinned text**\n")?;
         vault.set_note_pinned(pinned, true)?;
         let index = Index::open(&vault)?;
         for id in [plain, pinned] {
             index.upsert(&Entry::from_note(&vault.read_note(id)?, SyncState::Synced))?;
         }
         index.0.execute_batch(
-            "ALTER TABLE notes DROP COLUMN is_pinned;
+            "ALTER TABLE notes DROP COLUMN excerpt;
+             ALTER TABLE notes DROP COLUMN is_pinned;
              PRAGMA user_version = 4;",
         )?;
         drop(index);
@@ -598,11 +627,39 @@ mod tests {
         let index = Index::open(&vault)?;
         let entry = index.get(pinned)?.expect("migrated pinned note");
         assert!(entry.is_pinned);
+        assert_eq!(entry.excerpt, "Pinned text");
         assert_eq!(entry.sync_state, SyncState::Synced);
         assert!(!index.get(plain)?.expect("migrated note").is_pinned);
         for order in [TreeOrder::Title, TreeOrder::Created, TreeOrder::Modified] {
             assert_eq!(index.list(order)?[0].id, pinned);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_version_five_schema_preserving_indexed_metadata() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::open(directory.path())?;
+        let id = vault.create_note_with_text("Notes", None, "> Indexed body\n")?;
+        vault.set_note_pinned(id, true)?;
+        let note = vault.read_note(id)?;
+        let entry = Entry::from_note(&note, SyncState::Modified);
+        let index = Index::open(&vault)?;
+        index.upsert(&entry)?;
+        index.0.execute_batch(
+            "ALTER TABLE notes DROP COLUMN excerpt;
+             PRAGMA user_version = 5;",
+        )?;
+        drop(index);
+
+        let index = Index::open(&vault)?;
+        let version: i32 = index
+            .0
+            .pragma_query_value(None, "user_version", |row| row.get(0))?;
+        assert_eq!(version, SCHEMA_VERSION);
+        let migrated = index.get(id)?.expect("migrated note");
+        assert_eq!(migrated.excerpt, "Indexed body");
+        assert_eq!(migrated, entry);
         Ok(())
     }
 
@@ -614,7 +671,7 @@ mod tests {
         let daily_id = vault.create_note_with_text(
             "2026-12-13",
             None,
-            "---\ndaily: 2026-12-13 # 日記\n---\n",
+            "---\ndaily: 2026-12-13 # 日記\n---\n日記內容\n",
         )?;
         let bad_daily_id =
             vault.create_note_with_text("無效日期", None, "---\ndaily: 2026-02-30\n---\n")?;
@@ -688,6 +745,7 @@ mod tests {
         let daily = index.get(daily_id)?.expect("migrated daily");
         assert!(!daily.is_todo);
         assert_eq!(daily.daily, "2026-12-13");
+        assert_eq!(daily.excerpt, "日記內容");
         assert_eq!(daily.sync_state, SyncState::Synced);
 
         let bad_daily = index.get(bad_daily_id)?.expect("migrated bad daily");

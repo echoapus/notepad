@@ -26,7 +26,7 @@ final class NoteListDataTests: XCTestCase {
     private func summary(_ id: String, title: String, modified: Int64 = 0, pinned: Bool = false) -> NoteSummary {
         NoteSummary(
             id: id, title: title, notebook: "", path: "\(id).md", created: "",
-            modifiedUnix: modified, isKanban: false, isTodo: false, daily: "", isPinned: pinned
+            modifiedUnix: modified, isKanban: false, isTodo: false, daily: "", isPinned: pinned, excerpt: ""
         )
     }
 }

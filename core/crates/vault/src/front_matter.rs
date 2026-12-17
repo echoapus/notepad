@@ -1,5 +1,6 @@
 use std::time::SystemTime;
 
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
@@ -226,31 +227,92 @@ pub fn note_text(text: &str, fallback_title: &str, created: &str, title: &str) -
 }
 
 pub(crate) fn heading(body: &str) -> Option<&str> {
-    pulldown_cmark::Parser::new(body)
+    Parser::new(body)
         .into_offset_iter()
         .find_map(|(event, range)| {
             if matches!(
                 event,
-                pulldown_cmark::Event::Start(pulldown_cmark::Tag::Heading {
-                    level: pulldown_cmark::HeadingLevel::H1,
+                Event::Start(Tag::Heading {
+                    level: HeadingLevel::H1,
                     ..
                 })
             ) {
-                let line = body[range].lines().next()?.trim_start().strip_prefix('#')?;
-                if !line.starts_with([' ', '\t']) {
-                    return None;
-                }
-                let line = line.trim_end();
-                let unclosed = line.trim_end_matches('#');
-                let title = if unclosed.ends_with([' ', '\t']) {
-                    unclosed
-                } else {
-                    line
-                };
-                return Some(title.trim()).filter(|title| !title.is_empty());
+                return atx_h1_text(&body[range]);
             }
             None
         })
+}
+
+fn atx_h1_text(source: &str) -> Option<&str> {
+    let line = source.lines().next()?.trim_start().strip_prefix('#')?;
+    if !line.starts_with([' ', '\t']) {
+        return None;
+    }
+    let line = line.trim_end();
+    let unclosed = line.trim_end_matches('#');
+    let title = if unclosed.ends_with([' ', '\t']) {
+        unclosed
+    } else {
+        line
+    };
+    Some(title.trim()).filter(|title| !title.is_empty())
+}
+
+pub(crate) fn body_excerpt(text: &str, title: &str) -> String {
+    let body = FrontMatter::parse(text).body;
+    let options = Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
+    let mut text = String::new();
+    let mut heading_source = None;
+    let mut skipped_title = false;
+
+    for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { .. }) if text.trim().is_empty() => {
+                text.clear();
+                heading_source = Some(&body[range]);
+                continue;
+            }
+            Event::Text(part) | Event::Code(part) => {
+                text.push_str(&part);
+                continue;
+            }
+            Event::SoftBreak | Event::HardBreak if heading_source.is_some() => {
+                text.push('\n');
+                continue;
+            }
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::Start(
+                Tag::Heading { .. } | Tag::List(_) | Tag::BlockQuote(_) | Tag::CodeBlock(_),
+            )
+            | Event::End(
+                TagEnd::Paragraph | TagEnd::Item | TagEnd::CodeBlock | TagEnd::Heading(_),
+            ) => {}
+            _ => continue,
+        }
+
+        let source = heading_source.take();
+        if let Some(line) = text.lines().find(|line| !line.trim().is_empty()) {
+            // An external note can use the raw H1 (including inline formatting) as its title.
+            if !skipped_title
+                && source.is_some_and(|source| {
+                    atx_h1_text(source) == Some(title)
+                        || text.split_whitespace().eq(title.split_whitespace())
+                })
+            {
+                skipped_title = true;
+            } else {
+                let mut collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+                if let Some((end, _)) = collapsed.char_indices().nth(80) {
+                    collapsed.truncate(end);
+                    collapsed.truncate(collapsed.trim_end().len());
+                }
+                return collapsed;
+            }
+        }
+        text.clear();
+    }
+    String::new()
 }
 
 /// Replace only the `notebook` line of existing front matter (`""` removes it).

@@ -325,7 +325,7 @@ macOS 左欄頂端有四個捷徑，下方仍是筆記本分組。iOS 的 Todo �
 | 模組 | 負責 | 主要套件 | 測試 |
 |---|---|---|---|
 | `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter（手寫解析 `title`、`created`、`notebook`）；UTF-8＋LF 正規化與原子寫入；筆記本（`.notebooks/`）與資料夾移轉；垃圾桶（移入、救回、逐筆永久刪除、30 天清理）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` | 14 |
-| `index` | SQLite：筆記清單、標題、建立時間、修改時間、雜湊值、同步狀態、看板／待辦／每日筆記標記、所屬筆記本；可刪除重建 | `rusqlite` 0.44（`bundled`）、`time` | 8 |
+| `index` | SQLite：筆記清單、標題、單行正文摘要、建立時間、修改時間、雜湊值、同步狀態、看板／待辦／每日筆記標記、所屬筆記本；可刪除重建 | `rusqlite` 0.44（`bundled`）、`time` | 8 |
 | `todo` | 辨識待辦清單筆記（`todo: true`）與每日筆記（`daily: YYYY-MM-DD`）；解析與編輯待辦項目、到期日；保留原始 Markdown | `pulldown-cmark` | 14 |
 | `kanban` | 辨識看板筆記、解析與編輯欄及卡片、擷取卡片連結；保留原始 Markdown | `pulldown-cmark` | 11 |
 | `merge` | 三方合併文字；產生衝突副本標題 `<title> (conflict YYYY-MM-DD)`，由 FFI 辨識新舊命名 | `diffy` | 6 |
@@ -389,12 +389,14 @@ MyNotes/                                   ← Vault（使用者自選位置；�
 │   ├── 01JE7Y…….md                         ← 被刪除的筆記
 │   └── assets/01JE7Y……/                     ← 連同它的圖片
 └── .notepad/                              ← App 內部資料（不同步，可刪除重建）
-    ├── index.sqlite                       ← schema v5，索引與同步狀態
+    ├── index.sqlite                       ← schema v6，索引與同步狀態
     ├── notebooks-migrated                 ← 這台裝置已完成資料夾移轉（5.4）
     └── base/                              ← 上次同步的版本（三方合併用）
 ```
 
-SQLite 索引的 schema v4 增加 `is_todo` 與 `daily`，v5 增加 `is_pinned`。v3 與 v4 索引在交易中原地移轉，從現有筆記補值、移除已失效的筆記索引，保留有效項目的 `sync_state`。更早版本的索引從 Vault 重建。
+SQLite 索引的 schema v4 增加 `is_todo` 與 `daily`，v5 增加 `is_pinned`，v6 增加 `excerpt`。v3 至 v5 索引在交易中原地移轉，從現有筆記補值、移除已失效的筆記索引，保留有效項目的 `sync_state`。更早版本的索引從 Vault 重建。
+
+`excerpt` 取自 front matter 後的第一行非空白正文，略過與筆記標題相同的開頭標題及程式碼圍欄，圍欄內的文字可納入摘要。摘要移除簡單 Markdown 格式、合併空白，最多保留 80 個 Unicode 字元。看板及空白正文的摘要為空字串。儲存、匯入及同步更新索引時一併重算，列表可直接從同一筆 SQLite 查詢取得摘要。
 
 ### 5.2 筆記檔案格式
 
@@ -815,6 +817,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-15 | 三平台筆記選單新增 `Pin`／`Unpin`（front matter `pinned: true`），釘選的筆記在筆記本、`All Notes` 與空白查詢的 `Quick Open…` 中排在最前；索引 schema v5 原地移轉。此變更尚未建置或執行測試。 |
 | 2026-12-15 | 三平台新增 `Outline`：核心 `note_outline` 列出標題，編輯模式將游標移到標題，預覽模式捲到對應標題。此變更尚未建置或執行測試。 |
 | 2026-12-17 | 三平台調整 Default 暖色配色、強調色、編輯器預設字級與行距，以及共用預覽的字級和行高，並加入預設主題的文字對比測試。此變更尚未建置或執行測試。 |
+| 2026-12-17 | 核心新增 `NoteSummary.excerpt`，索引 schema v6 原地移轉 v3 至 v5 並保留同步狀態。此變更尚未建置或執行測試。 |
 
 ---
 

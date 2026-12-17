@@ -10,6 +10,8 @@ The text editor keeps accepting typing and formatting during sync. It saves the 
 
 Search the Notes list by title and body across notebooks; results show each notebook and a snippet, and clearing the search restores collapsed groups. Body search has not been built or tested yet. **All Notes** shows every note, newest modified first, with its notebook and relative modified date when available. Both lists keep note actions open while results update. These additions have not yet been built or tested.
 
+The shared core now provides a one-line body excerpt in each note summary for future list subtitles. This change has yet to be built or tested.
+
 ## Build on an Apple Silicon Mac
 
 Install Xcode 15.3 or later, the matching iOS SDK and simulator runtime, Rust via rustup, and XcodeGen (`brew install xcodegen`). The project uses Swift 5 language mode (`SWIFT_VERSION: "5.0"`). Run these commands from the repository root.

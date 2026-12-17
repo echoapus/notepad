@@ -1240,6 +1240,7 @@ mod tests {
                 is_todo: false,
                 daily: String::new(),
                 is_pinned: false,
+                excerpt: String::new(),
             },
             text: text.into(),
         }

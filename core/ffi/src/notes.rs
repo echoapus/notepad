@@ -36,6 +36,7 @@ pub struct NoteSummary {
     pub is_todo: bool,
     pub daily: String,
     pub is_pinned: bool,
+    pub excerpt: String,
 }
 
 #[derive(uniffi::Record)]
@@ -647,9 +648,10 @@ impl State {
         _lock: &std::fs::File,
     ) -> Result<NoteSummary, CoreError> {
         let note = self.vault.read_note(id)?;
-        self.index
-            .upsert(&Entry::from_note(&note, SyncState::Modified))?;
-        Ok(note_summary(&self.vault, &note))
+        let entry = Entry::from_note(&note, SyncState::Modified);
+        self.index.upsert(&entry)?;
+        let notebook = known_notebook(&self.vault, &entry.notebook);
+        Ok(summary_from_entry(&entry, notebook))
     }
 
     fn notebook_ids(&self) -> Result<BTreeSet<String>, CoreError> {
@@ -727,6 +729,7 @@ pub(crate) fn unix_seconds(time: SystemTime) -> i64 {
 }
 
 fn note_summary(vault: &Vault, note: &Note) -> NoteSummary {
+    let is_kanban = notepad_kanban::is_board(&note.text);
     NoteSummary {
         id: note.id.to_string(),
         title: note.title.clone(),
@@ -734,10 +737,15 @@ fn note_summary(vault: &Vault, note: &Note) -> NoteSummary {
         path: portable_path(&note.path),
         created: note.created.clone(),
         modified_unix: unix_seconds(note.modified),
-        is_kanban: notepad_kanban::is_board(&note.text),
+        is_kanban,
         is_todo: notepad_todo::is_todo_list(&note.text),
         daily: notepad_todo::daily_date(&note.text).unwrap_or_default(),
         is_pinned: note.is_pinned,
+        excerpt: if is_kanban {
+            String::new()
+        } else {
+            note.body_excerpt()
+        },
     }
 }
 
@@ -747,6 +755,10 @@ fn entry_summary(entry: &Entry, known: &BTreeSet<String>) -> NoteSummary {
     } else {
         String::new()
     };
+    summary_from_entry(entry, notebook)
+}
+
+fn summary_from_entry(entry: &Entry, notebook: String) -> NoteSummary {
     NoteSummary {
         id: entry.id.to_string(),
         title: entry.title.clone(),
@@ -758,6 +770,7 @@ fn entry_summary(entry: &Entry, known: &BTreeSet<String>) -> NoteSummary {
         is_todo: entry.is_todo,
         daily: entry.daily.clone(),
         is_pinned: entry.is_pinned,
+        excerpt: entry.excerpt.clone(),
     }
 }
 

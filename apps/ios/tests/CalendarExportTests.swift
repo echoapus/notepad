@@ -62,7 +62,7 @@ final class CalendarExportTests: XCTestCase {
     private func summary(_ id: String, created: String, modified: Date, daily: String = "") -> NoteSummary {
         NoteSummary(
             id: id, title: id, notebook: "", path: "\(id).md", created: created,
-            modifiedUnix: Int64(modified.timeIntervalSince1970), isKanban: false, isTodo: false, daily: daily, isPinned: false
+            modifiedUnix: Int64(modified.timeIntervalSince1970), isKanban: false, isTodo: false, daily: daily, isPinned: false, excerpt: ""
         )
     }
 }

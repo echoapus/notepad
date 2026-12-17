@@ -28,6 +28,7 @@ pub struct NoteSummary {
     pub is_todo: bool,
     pub daily: String,
     pub is_pinned: bool,
+    pub excerpt: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

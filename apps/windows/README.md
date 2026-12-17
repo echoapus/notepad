@@ -16,6 +16,8 @@ Shortcuts work in the editor and the preview: `Ctrl+N` new note, `Ctrl+Shift+N` 
 
 The sidebar search now finds titles and bodies across notebooks and shows a snippet for each result. Press `Ctrl+Shift+F` to focus the field. This change has not been built or tested yet.
 
+The Windows API now carries the core's one-line body excerpt in each note summary for future list subtitles. This change has yet to be built or tested.
+
 CI runs 49216599730 and 49248074666 passed native and wasm32 Clippy checks, Rust tests, and `cargo tauri build`, including NSIS packaging. The app has yet to run on a physical Windows machine.
 
 ## Build on Windows

@@ -93,7 +93,7 @@ impl NotepadCore {
 
 #[derive(uniffi::Record)] pub struct NotebookInfo { pub id: String, pub title: String, pub created: String, pub note_count: u32 }
 #[derive(uniffi::Record)] pub struct VaultListing { pub notebooks: Vec<NotebookInfo>, pub notes: Vec<NoteSummary> }
-#[derive(uniffi::Record)] pub struct NoteSummary { pub id: String, pub title: String, pub notebook: String, pub path: String, pub created: String, pub modified_unix: i64, pub is_kanban: bool, pub is_todo: bool, pub daily: String, pub is_pinned: bool }   // is_pinned：front matter 有 `pinned: true`； is_todo：front matter 有 `todo: true`；daily：front matter `daily` 的 YYYY-MM-DD，不是每日筆記或格式不對時為 ""；notebook：筆記本 ULID；沒有或指向不存在的筆記本時為 ""（Unfiled）；is_kanban：front matter 有 `kanban: true`；path：相對 Vault 的檔案路徑（外部建立的 .md 不一定是 <id>.md）
+#[derive(uniffi::Record)] pub struct NoteSummary { pub id: String, pub title: String, pub notebook: String, pub path: String, pub created: String, pub modified_unix: i64, pub is_kanban: bool, pub is_todo: bool, pub daily: String, pub is_pinned: bool, pub excerpt: String }   // excerpt：索引中的首行正文純文字摘要，最多 80 個 Unicode 字元，空白正文及看板為 ""；is_pinned：front matter 有 `pinned: true`； is_todo：front matter 有 `todo: true`；daily：front matter `daily` 的 YYYY-MM-DD，不是每日筆記或格式不對時為 ""；notebook：筆記本 ULID；沒有或指向不存在的筆記本時為 ""（Unfiled）；is_kanban：front matter 有 `kanban: true`；path：相對 Vault 的檔案路徑（外部建立的 .md 不一定是 <id>.md）
 #[derive(uniffi::Record)] pub struct SearchHit { pub note: NoteSummary, pub snippet: String } // 約 80 字元的單行正文摘要
 #[derive(uniffi::Record)] pub struct NoteDocument { pub summary: NoteSummary, pub text: String }   // text：完整檔案內容（含 front matter）
 #[derive(uniffi::Enum)]   pub enum TreeOrder { Title, Created, Modified }
@@ -341,3 +341,4 @@ impl NotepadCore {
 | 2026-12-14 | 新增 `purge_trashed_note`、`render_note_preview`、`backlinks`、`resolve_wiki_link` 與 `export_html`。同步支援單檔純大小寫更名，資料夾純大小寫更名仍回傳 `CoreError::Sync`。 |
 | 2026-12-15 | 新增 `set_note_pinned` 與 `NoteSummary.is_pinned`；`list_vault` 各種排序都先列釘選的筆記。 |
 | 2026-12-15 | 新增 `note_outline` 與 `OutlineItem`。 |
+| 2026-12-17 | `NoteSummary` 新增 `excerpt`，從索引提供筆記列表的單行正文摘要。此變更尚未建置或執行測試。 |

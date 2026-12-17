@@ -65,6 +65,13 @@ pub struct Note {
     pub text: String,
 }
 
+impl Note {
+    /// The first visible line of the Markdown body, shortened for a list row.
+    pub fn body_excerpt(&self) -> String {
+        front_matter::body_excerpt(&self.text, &self.title)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Vault {
     root: PathBuf,

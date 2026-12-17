@@ -2,6 +2,8 @@
 
 HamsterNut is a native Markdown note-taking app for Apple Silicon (`arm64`) and macOS 14 or later. It uses SwiftUI and a Rust core connected through UniFFI.
 
+The Rust core now provides a one-line body excerpt in each note summary for future list subtitles. This change has yet to be built or tested.
+
 The Default theme uses hazel brown in light mode and hamster orange in dark mode. Your macOS system accent takes precedence. The editor defaults to 16 pt with the 1.6 line-spacing setting, and saved editor preferences take precedence. Markdown preview defaults to 17 px with a 1.85 line height. These appearance changes have yet to be built or tested.
 
 The text editor keeps accepting typing and formatting during sync. It saves the draft after sync and merges clean disk changes; conflicting drafts stay in the editor. This change has not yet been built or tested.

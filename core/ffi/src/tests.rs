@@ -911,6 +911,69 @@ fn backlinks_use_the_same_resolution_and_sort_by_title_then_id() {
 }
 
 #[test]
+fn note_excerpt_tracks_saved_body_text() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let note = core.create_note("筆記".into(), String::new()).unwrap();
+    assert!(note.excerpt.is_empty());
+    let long = format!("{}🐹尾巴", "字".repeat(79));
+    let shortened = format!("{}🐹", "字".repeat(79));
+
+    for (body, expected) in [
+        (
+            "---\ntitle: 筆記\nother: hidden\n---\n\n# 筆記\n\n\
+             > - [x] **中文**\t[🐹](https://example.com)\n> - later\n",
+            "中文 🐹",
+        ),
+        ("# **筆記**\n\n# 筆記\n\nLater\n", "筆記"),
+        ("## Other *heading*\n\nLater\n", "Other heading"),
+        ("- Parent\n  - Child\n", "Parent"),
+        (
+            "~~~txt\n~~~\n\n```rust\n\n  let x = 1;\n  let y = 2;\n```\n",
+            "let x = 1;",
+        ),
+        (long.as_str(), shortened.as_str()),
+        ("# 筆記\n", ""),
+    ] {
+        let saved = core.save_note(note.id.clone(), body.into()).unwrap();
+        assert_eq!(saved.excerpt, expected);
+        let document = core.read_note(note.id.clone()).unwrap();
+        assert_eq!(document.summary.excerpt, expected);
+        let listing = core.list_vault(TreeOrder::Title).unwrap();
+        assert_eq!(listing.notes[0].excerpt, expected);
+    }
+}
+
+#[test]
+fn note_excerpt_is_indexed_for_external_notes_and_blank_for_boards() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    fs::write(
+        Path::new(&core.vault_path()).join("external.md"),
+        "# **External**\n\nImported text\n",
+    )
+    .unwrap();
+    let board = core
+        .create_board("Board".into(), String::new(), vec!["To Do".into()])
+        .unwrap();
+    assert!(board.is_kanban && board.excerpt.is_empty());
+
+    let listing = core.list_vault(TreeOrder::Title).unwrap();
+    let board = listing
+        .notes
+        .iter()
+        .find(|note| note.id == board.id)
+        .unwrap();
+    assert!(board.excerpt.is_empty());
+    let external = listing
+        .notes
+        .iter()
+        .find(|note| note.path == "external.md")
+        .unwrap();
+    assert_eq!(external.excerpt, "Imported text");
+}
+
+#[test]
 fn search_notes_handles_cjk_terms_front_matter_snippets_limits_and_trash() {
     let scratch = Scratch::new();
     let core = scratch.open();
