@@ -295,8 +295,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func renameNote(_ id: String, title: String) {
-        mutateNote(id) { core in
+    func renameNote(
+        _ id: String, title: String, editor: NoteEditorController? = nil,
+        expectedTitle: String? = nil,
+        onCompletion: ((Bool) -> Void)? = nil
+    ) {
+        mutateNote(id, editor: editor, expectedTitle: expectedTitle, clearsTitleDraft: true,
+                   onCompletion: onCompletion) { core in
             _ = try core.renameNote(id: id, title: title)
         }
     }
@@ -315,11 +320,14 @@ final class AppModel: ObservableObject {
 
     func deleteNote(_ id: String) {
         Task {
+            let editor = activeEditor
             // 先非同步存下編輯中的內容，垃圾桶裡才是最新版本，也不阻塞主執行緒
             guard await flushOpenNoteIfNeeded(matching: [id]) else { return }
             await runVaultChange(incrementRevision: true) { core in
                 try core.deleteNote(id: id)
             } onSuccess: { _ in
+                if editor?.noteID == id { editor?.pendingTitleDraft = nil }
+                if self.activeEditor?.noteID == id { self.activeEditor?.pendingTitleDraft = nil }
                 if self.selectedNoteID == id {
                     self.selectedNoteID = nil
                 }
@@ -397,20 +405,34 @@ final class AppModel: ObservableObject {
 
     private func mutateNote(
         _ id: String,
+        editor suppliedEditor: NoteEditorController? = nil,
+        expectedTitle: String? = nil,
+        clearsTitleDraft: Bool = false,
+        onCompletion: ((Bool) -> Void)? = nil,
         _ change: @escaping @Sendable (NotepadCore) throws -> Void
     ) {
-        guard let core else { return }
-        if let editor = activeEditor, editor.noteID == id {
+        guard let core else {
+            onCompletion?(false)
+            return
+        }
+        if let editor = suppliedEditor ?? activeEditor, editor.noteID == id {
             Task {
                 do {
-                    guard try await editor.performCoordinatedMutation(core: core, change) else {
+                    guard try await editor.performCoordinatedMutation(
+                        core: core, requiresIdleSync: suppliedEditor != nil,
+                        expectedTitle: expectedTitle, clearsTitleDraft: clearsTitleDraft, change
+                    ) else {
+                        if expectedTitle != nil { refreshList(incrementRevision: true) }
+                        onCompletion?(false)
                         return
                     }
                     refreshList(incrementRevision: true)
                     sync.noteEdited()
+                    onCompletion?(true)
                 } catch {
                     refreshList(incrementRevision: true)
                     report(error)
+                    onCompletion?(false)
                 }
             }
             return

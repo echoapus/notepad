@@ -103,8 +103,23 @@ final class NoteEditorController: ObservableObject {
 
     // MARK: - Published State
 
-    @Published private(set) var text: String = ""
-    @Published private(set) var summary: NoteSummary?
+    @Published private(set) var text: String = "" {
+        didSet {
+            bodyStart = Int(bodyStartUtf16(text: text))
+            firstHeadingTitle = nil
+        }
+    }
+    private(set) var bodyStart = 0
+    private var firstHeadingTitle: String?
+    @Published private(set) var showsNoteProperties = false
+    private var hiddenBodyStart: Int { showsNoteProperties ? 0 : bodyStart }
+    @Published private(set) var summary: NoteSummary? {
+        didSet {
+            if let draft = pendingTitleDraft, draft.originalTitle != summary?.title {
+                pendingTitleDraft = nil
+            }
+        }
+    }
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var isLoaded: Bool = false
     @Published private(set) var loadError: String?
@@ -112,6 +127,13 @@ final class NoteEditorController: ObservableObject {
     @Published private(set) var isSaving: Bool = false
     @Published private(set) var stats: WordStats = WordStats(total: 0, cjk: 0, words: 0, chars: 0)
     @Published var hasSaveConflict: Bool = false
+
+    struct TitleDraft: Equatable, Sendable {
+        let title: String
+        let originalTitle: String
+    }
+
+    @Published var pendingTitleDraft: TitleDraft?
 
     // MARK: - Configuration
 
@@ -134,7 +156,7 @@ final class NoteEditorController: ObservableObject {
 
     private weak var textView: UITextView?
     private var selection: NSRange = NSRange(location: 0, length: 0)
-    private var pendingInitialFocus = false
+    private var pendingBodyFocus = false
 
     // MARK: - Async Tasks & Versioning
 
@@ -149,13 +171,13 @@ final class NoteEditorController: ObservableObject {
     private var lastSavedVersion: UInt64 = 0
     private var inFlightSaveVersion: UInt64?
     private var asyncSaveCount: Int = 0
-    private var editLockCount: Int = 0
+    @Published private var editLockCount: Int = 0
     private let saveState = SaveState()
 
-    private var isApplyingProgrammaticText: Bool = false
+    private(set) var isApplyingProgrammaticText: Bool = false
     private var isApplyingHighlight: Bool = false
-    private var isResolvingConflict: Bool = false
-    private(set) var isReconcilingSync: Bool = false
+    @Published private var isResolvingConflict: Bool = false
+    @Published private(set) var isReconcilingSync: Bool = false
     private var pendingHighlightResult: (text: String, result: HighlightResult)?
     private var lastHighlight: (text: String, themeID: String, result: HighlightResult)?
 
@@ -205,13 +227,14 @@ final class NoteEditorController: ObservableObject {
 
     func attach(textView: UITextView) {
         self.textView = textView
+        (textView as? ReadingTextView)?.editor = self
         applyPaletteToTextView()
         applyTypingAttributes()
 
         if isLoaded {
             applyLoadedTextToTextView(resetUndo: false)
             restoreSelectionToTextView()
-            applyPendingInitialFocus()
+            applyPendingBodyFocus()
             if lastHighlight?.text != text || lastHighlight?.themeID != themeID {
                 scheduleHighlight(delayNanoseconds: 0)
             }
@@ -222,27 +245,28 @@ final class NoteEditorController: ObservableObject {
 
     func detach(textView: UITextView) {
         guard self.textView === textView else { return }
-        pendingInitialFocus = false
+        pendingBodyFocus = false
         selection = clampedRange(textView.selectedRange, in: textView.text ?? "")
+        (textView as? ReadingTextView)?.editor = nil
         self.textView = nil
         flushSave()
     }
 
     func dismissKeyboard() {
-        pendingInitialFocus = false
+        pendingBodyFocus = false
         textView?.resignFirstResponder()
     }
 
-    func focusAtEndOfBodyWhenReady() {
-        pendingInitialFocus = true
-        applyPendingInitialFocus()
+    func focusAtBodyStartWhenReady() {
+        pendingBodyFocus = true
+        applyPendingBodyFocus()
     }
 
     /// 游標移到指定位置，並把該行捲到畫面上方；文字變短時取最後位置
     func reveal(utf16Offset: Int) {
         guard isLoaded, let textView else { return }
-        pendingInitialFocus = false
-        let location = max(0, min(utf16Offset, ((textView.text ?? "") as NSString).length))
+        pendingBodyFocus = false
+        let location = clampedRange(NSRange(location: utf16Offset, length: 0), in: text).location
         selection = NSRange(location: location, length: 0)
         restoreSelectionToTextView()
         // 先排好整篇，估計的高度才不會讓位置偏掉
@@ -258,25 +282,28 @@ final class NoteEditorController: ObservableObject {
         textView.setContentOffset(CGPoint(x: 0, y: max(-inset.top, min(top, bottom))), animated: false)
     }
 
-    private func applyPendingInitialFocus(attempt: Int = 0) {
-        guard pendingInitialFocus, isLoaded else { return }
+    private func applyPendingBodyFocus(attempt: Int = 0) {
+        guard pendingBodyFocus, isLoaded, !isEditingLocked else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.pendingInitialFocus, self.isLoaded,
+            guard let self, self.pendingBodyFocus, self.isLoaded, !self.isEditingLocked,
                   let textView = self.textView else { return }
-            // 新筆記的內文在 front matter 後面；以 UTF-16 長度定位到內文末端。
-            self.selection = NSRange(location: (self.text as NSString).length, length: 0)
+            if textView.isFirstResponder {
+                self.pendingBodyFocus = false
+                return
+            }
+            self.selection = NSRange(location: self.bodyStart, length: 0)
             self.restoreSelectionToTextView()
             if textView.window == nil || !textView.becomeFirstResponder() {
                 if attempt < 10 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-                        self?.applyPendingInitialFocus(attempt: attempt + 1)
+                        self?.applyPendingBodyFocus(attempt: attempt + 1)
                     }
                 } else {
-                    self.pendingInitialFocus = false
+                    self.pendingBodyFocus = false
                 }
                 return
             }
-            self.pendingInitialFocus = false
+            self.pendingBodyFocus = false
             textView.scrollRangeToVisible(self.selection)
         }
     }
@@ -372,13 +399,13 @@ final class NoteEditorController: ObservableObject {
                 return
             }
 
-            self.summary = doc.summary
-            guard !doc.text.utf8.elementsEqual(self.text.utf8) else { return }
+            guard !doc.text.utf8.elementsEqual(self.text.utf8)
+                    || doc.summary.title != self.summary?.title else {
+                self.summary = doc.summary
+                return
+            }
 
-            let previousSelection = self.selection
             self.applyFreshDocument(doc, resetSelection: false)
-            self.selection = self.clampedRange(previousSelection, in: doc.text)
-            self.restoreSelectionToTextView()
         }
     }
 
@@ -422,26 +449,18 @@ final class NoteEditorController: ObservableObject {
                     return
                 }
                 if document.text != expected {
+                    if let draft = pendingTitleDraft, draft.originalTitle != document.summary.title {
+                        pendingTitleDraft = nil
+                    }
                     let merged = mergeNoteText(base: expected, local: text, remote: document.text)
                     if merged.conflicted {
                         state.queue.sync { state.conflictDiskText = document.text }
                         hasSaveConflict = true
                         return
                     }
-                    if merged.text != text {
-                        let oldSelection = selection
+                    if !merged.text.utf8.elementsEqual(text.utf8) {
                         let oldOffset = textView?.contentOffset ?? .zero
-                        if let textView {
-                            isApplyingProgrammaticText = true
-                            if let range = textView.textRange(from: textView.beginningOfDocument, to: textView.endOfDocument) {
-                                textView.replace(range, withText: merged.text)
-                            }
-                            isApplyingProgrammaticText = false
-                        }
-                        text = merged.text
-                        editVersion &+= 1
-                        selection = clampedRange(oldSelection, in: merged.text)
-                        restoreSelectionToTextView()
+                        replaceMergedDocument(with: merged.text)
                         if let textView {
                             textView.layoutIfNeeded()
                             let maxX = max(0, textView.contentSize.width - textView.bounds.width)
@@ -451,7 +470,6 @@ final class NoteEditorController: ObservableObject {
                                 y: min(max(0, oldOffset.y), maxY)
                             )
                         }
-                        scheduleHighlight(delayNanoseconds: 0)
                     }
                     state.queue.sync { state.diskText = document.text }
                 }
@@ -464,7 +482,33 @@ final class NoteEditorController: ObservableObject {
         }
     }
 
+    private func replaceMergedDocument(with replacement: String) {
+        let previousText = text
+        let previousSelection = selection
+        let previousBodyStart = hiddenBodyStart
+        if let textView {
+            // 用同一筆復原記錄取代完整文件，讓前置資料與正文一起復原。
+            isApplyingProgrammaticText = true
+            (textView as? ReadingTextView)?.hiddenBodyStart = 0
+            let storage = textView.textStorage
+            storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: replacement)
+            isApplyingProgrammaticText = false
+            textView.undoManager?.registerUndo(withTarget: self) { editor in
+                MainActor.assumeIsolated {
+                    guard !editor.isEditingLocked, editor.text.utf8.elementsEqual(replacement.utf8) else { return }
+                    editor.replaceMergedDocument(with: previousText)
+                }
+            }
+        }
+        recordEditedText(replacement)
+        resetTextAttributes()
+        selection = restoredSelection(previousSelection, previousBodyStart: previousBodyStart)
+        restoreSelectionToTextView()
+    }
+
     private func applyFreshDocument(_ doc: NoteDocument, resetSelection: Bool) {
+        let previousBodyStart = hiddenBodyStart
+        pendingTitleDraft = nil
         text = doc.text
         summary = doc.summary
         saveState.queue.sync {
@@ -487,9 +531,8 @@ final class NoteEditorController: ObservableObject {
         lastHighlight = nil
         reloadGeneration &+= 1
 
-        if resetSelection {
-            selection = NSRange(location: 0, length: 0)
-        }
+        selection = resetSelection ? NSRange(location: hiddenBodyStart, length: 0)
+            : restoredSelection(selection, previousBodyStart: previousBodyStart)
         applyLoadedTextToTextView(resetUndo: true)
         restoreSelectionToTextView()
         scheduleHighlight(delayNanoseconds: 0)
@@ -517,11 +560,8 @@ final class NoteEditorController: ObservableObject {
                     try coreRef.readNote(id: id)
                 }.value
                 guard let self else { return }
-                let previousSelection = self.selection
                 self.applyFreshDocument(doc, resetSelection: false)
                 self.clearRecoveryDraft()
-                self.selection = self.clampedRange(previousSelection, in: doc.text)
-                self.restoreSelectionToTextView()
             } catch {
                 guard let self else { return }
                 self.isResolvingConflict = false
@@ -555,6 +595,7 @@ final class NoteEditorController: ObservableObject {
         let id = noteID
         let coreRef = core
         let state = saveState
+        pendingTitleDraft = nil
         inFlightSaveVersion = version
         updateSavingState()
         hasSaveConflict = false
@@ -605,94 +646,89 @@ final class NoteEditorController: ObservableObject {
         let currentSelection = textView.map { clampedRange($0.selectedRange, in: currentText) }
             ?? clampedRange(selection, in: currentText)
 
+        let start = hiddenBodyStart
         let edit = applyFormat(
-            text: currentText,
-            selStart: UInt32(clamping: currentSelection.location),
-            selEnd: UInt32(clamping: currentSelection.location + currentSelection.length),
+            text: (currentText as NSString).substring(from: start),
+            selStart: UInt32(clamping: currentSelection.location - start),
+            selEnd: UInt32(clamping: NSMaxRange(currentSelection) - start),
             command: command
         )
-        apply(edit)
+        let offset = UInt32(clamping: start)
+        apply(TextEdit(
+            start: edit.start + offset,
+            end: edit.end + offset,
+            newText: edit.newText,
+            selStart: edit.selStart + offset,
+            selEnd: edit.selEnd + offset
+        ))
     }
 
     func apply(_ edit: TextEdit) {
         guard isLoaded, !isEditingLocked else { return }
 
-        if let textView {
-            let currentText = textView.text ?? ""
-            let currentLength = (currentText as NSString).length
-            let start = max(0, min(Int(edit.start), currentLength))
-            let end = max(start, min(Int(edit.end), currentLength))
+        let currentText = (textView?.text ?? text) as NSString
+        let start = min(Int(edit.start), currentText.length)
+        guard start >= hiddenBodyStart else { return }
+        let end = max(start, min(Int(edit.end), currentText.length))
+        let range = NSRange(location: start, length: end - start)
+        let separator = Self.bodySeparator(before: edit.newText, at: start, bodyStart: hiddenBodyStart, in: currentText)
+        let replacement = separator + edit.newText
 
-            if end > start || !edit.newText.isEmpty {
-                if let startPos = textView.position(from: textView.beginningOfDocument, offset: start),
-                   let endPos = textView.position(from: textView.beginningOfDocument, offset: end),
-                   let textRange = textView.textRange(from: startPos, to: endPos)
-                {
-                    // 透過 UITextInput.replace 套用修改以保留原生復原堆疊
-                    textView.replace(textRange, withText: edit.newText)
-                    if (textView.text ?? "") != text {
-                        handleTextDidChange()
-                    }
-                } else {
-                    let updated = (currentText as NSString).replacingCharacters(
-                        in: NSRange(location: start, length: end - start),
-                        with: edit.newText
-                    )
-                    isApplyingProgrammaticText = true
-                    textView.text = updated
-                    isApplyingProgrammaticText = false
+        if range.length > 0 || !replacement.isEmpty {
+            if let textView,
+               let startPos = textView.position(from: textView.beginningOfDocument, offset: start),
+               let endPos = textView.position(from: textView.beginningOfDocument, offset: end),
+               let inputRange = textView.textRange(from: startPos, to: endPos) {
+                // UITextInput.replace 沿用系統的文字編輯與復原流程。
+                textView.replace(inputRange, withText: replacement)
+                handleTextDidChange()
+            } else {
+                let updated = currentText.replacingCharacters(in: range, with: replacement)
+                if !updated.utf8.elementsEqual(text.utf8) {
                     recordEditedText(updated)
+                    applyLoadedTextToTextView(resetUndo: false)
                 }
             }
-
-            let updatedText = textView.text ?? ""
-            let newLength = (updatedText as NSString).length
-            let selStart = max(0, min(Int(edit.selStart), newLength))
-            let selEnd = max(selStart, min(Int(edit.selEnd), newLength))
-            let newSelection = NSRange(location: selStart, length: selEnd - selStart)
-
-            textView.selectedRange = newSelection
-            textView.scrollRangeToVisible(newSelection)
-            selection = newSelection
-            return
         }
 
-        let nsText = text as NSString
-        let currentLength = nsText.length
-        let start = max(0, min(Int(edit.start), currentLength))
-        let end = max(start, min(Int(edit.end), currentLength))
-        let updatedText = nsText.replacingCharacters(
-            in: NSRange(location: start, length: end - start),
-            with: edit.newText
-        )
-        guard updatedText != text else { return }
-        recordEditedText(updatedText)
-
-        let newLength = (updatedText as NSString).length
-        let selStart = max(0, min(Int(edit.selStart), newLength))
-        let selEnd = max(selStart, min(Int(edit.selEnd), newLength))
-        selection = NSRange(location: selStart, length: selEnd - selStart)
+        let selStart = Int(edit.selStart) + separator.utf16.count
+        let selLength = max(0, Int(edit.selEnd) - Int(edit.selStart))
+        selection = clampedRange(NSRange(location: selStart, length: selLength), in: text)
+        restoreSelectionToTextView()
+        textView?.scrollRangeToVisible(selection)
     }
 
     func handleTextDidChange() {
         guard !isApplyingProgrammaticText, isLoaded, !isEditingLocked, let textView else { return }
-        pendingInitialFocus = false
-        // 輸入法組字中的文字尚未確定，不記錄也不存檔；確定後會再觸發一次
+        // 組字完成後再記錄與儲存。
         guard textView.markedTextRange == nil else { return }
-        let updatedText = textView.text ?? ""
-        selection = clampedRange(textView.selectedRange, in: updatedText)
-        recordEditedText(updatedText)
+        let updated = textView.text ?? ""
+        guard !updated.utf8.elementsEqual(text.utf8) else { return }
+        pendingBodyFocus = false
+        let oldSelection = textView.selectedRange
+        let previousBodyStart = hiddenBodyStart
+        recordEditedText(updated)
+        if previousBodyStart != hiddenBodyStart {
+            resetTextAttributes()
+        }
+        selection = clampedRange(oldSelection, in: updated)
+        restoreSelectionToTextView()
     }
 
     func handleSelectionDidChange() {
-        guard !isApplyingHighlight, let textView else { return }
+        guard !isApplyingProgrammaticText, !isApplyingHighlight, let textView else { return }
         let currentText = textView.text ?? ""
         selection = clampedRange(textView.selectedRange, in: currentText)
-
-        if textView.markedTextRange == nil,
-           let pending = pendingHighlightResult,
-           pending.text == currentText
-        {
+        guard textView.markedTextRange == nil else { return }
+        if textView.undoManager?.isUndoing == true || textView.undoManager?.isRedoing == true {
+            DispatchQueue.main.async { [weak self] in self?.handleSelectionDidChange() }
+            return
+        }
+        restoreSelectionToTextView()
+        if hiddenBodyStart > 0, selection.location == hiddenBodyStart {
+            applyTypingAttributes()
+        }
+        if let pending = pendingHighlightResult, pending.text.utf8.elementsEqual(currentText.utf8) {
             pendingHighlightResult = nil
             applyHighlightResult(pending.result, expectedText: pending.text)
         }
@@ -865,11 +901,15 @@ final class NoteEditorController: ObservableObject {
 
     /// 與存檔佇列協調對目前開啟筆記的磁碟變更（移動、改名）：
     /// 鎖定編輯 → 非同步存檔 → 寫入變更並讀回最新文件 → 更新編輯器基準後才恢復編輯。
-    /// 若因衝突或存檔失敗而中止，回傳 false；若變更本身失敗則拋出錯誤。
+    /// 若因衝突、存檔失敗或標題已變更而中止，回傳 false；若變更本身失敗則拋出錯誤。
     func performCoordinatedMutation(
         core fallbackCore: NotepadCore? = nil,
+        requiresIdleSync: Bool = false,
+        expectedTitle: String? = nil,
+        clearsTitleDraft: Bool = false,
         _ mutate: @escaping @Sendable (NotepadCore) throws -> Void
     ) async throws -> Bool {
+        if requiresIdleSync, Self.isSyncLocked || isReconcilingSync { return false }
         commitMarkedTextIfNeeded()
         editLockCount += 1
         updateEditableState()
@@ -881,7 +921,10 @@ final class NoteEditorController: ObservableObject {
         let previous = activeMutation
         let task = Task<Result<Bool, Error>, Never> { @MainActor in
             await previous?.value
-            return await self.runCoordinatedMutation(core: fallbackCore, mutate)
+            return await self.runCoordinatedMutation(
+                core: fallbackCore, requiresIdleSync: requiresIdleSync,
+                expectedTitle: expectedTitle, clearsTitleDraft: clearsTitleDraft, mutate
+            )
         }
         let marker = Task { _ = await task.value }
         activeMutation = marker
@@ -894,12 +937,16 @@ final class NoteEditorController: ObservableObject {
 
     private enum CoordinatedMutationOutcome: Sendable {
         case mutated(NoteDocument)
+        case titleChanged(NoteDocument)
         case flushFailed(Error)
         case mutationFailed(flushedSummary: NoteSummary?, error: Error)
     }
 
     private func runCoordinatedMutation(
         core fallbackCore: NotepadCore?,
+        requiresIdleSync: Bool,
+        expectedTitle: String?,
+        clearsTitleDraft: Bool,
         _ mutate: @escaping @Sendable (NotepadCore) throws -> Void
     ) async -> Result<Bool, Error> {
         saveDebounceTask?.cancel()
@@ -908,8 +955,10 @@ final class NoteEditorController: ObservableObject {
             await loadTask.value
         }
         guard let coreRef = core ?? fallbackCore else { return .success(false) }
+        if requiresIdleSync, Self.isSyncLocked || isReconcilingSync { return .success(false) }
 
         if !isLoaded {
+            guard expectedTitle == nil else { return .success(false) }
             let state = saveState
             return await withCheckedContinuation { continuation in
                 state.queue.async {
@@ -964,6 +1013,17 @@ final class NoteEditorController: ObservableObject {
                 }
 
                 do {
+                    if let expectedTitle {
+                        let document = try coreRef.readNote(id: id)
+                        if document.summary.title != expectedTitle {
+                            state.diskText = document.text
+                            state.lastWrittenVersion = snapshotVersion
+                            state.lastWrittenSummary = document.summary
+                            state.conflictDiskText = nil
+                            continuation.resume(returning: .titleChanged(document))
+                            return
+                        }
+                    }
                     try mutate(coreRef)
                     let document = try coreRef.readNote(id: id)
                     state.diskText = document.text
@@ -981,8 +1041,14 @@ final class NoteEditorController: ObservableObject {
 
         switch outcome {
         case .mutated(let document):
+            if clearsTitleDraft { pendingTitleDraft = nil }
             applyCoordinatedDocument(document, savedVersion: snapshotVersion)
             return .success(true)
+        case .titleChanged(let document):
+            pendingTitleDraft = nil
+            applyCoordinatedDocument(document, savedVersion: snapshotVersion)
+            if needsFlush { onSaved?(document.summary) }
+            return .success(false)
         case .flushFailed(let error):
             if !hasSaveConflict, editVersion != lastSavedVersion {
                 handleSaveError(error)
@@ -1002,7 +1068,8 @@ final class NoteEditorController: ObservableObject {
     }
 
     private func applyCoordinatedDocument(_ doc: NoteDocument, savedVersion: UInt64) {
-        let textChanged = doc.text != text
+        let textChanged = !doc.text.utf8.elementsEqual(text.utf8)
+        let previousBodyStart = hiddenBodyStart
         text = doc.text
         summary = doc.summary
         lastSavedVersion = max(lastSavedVersion, savedVersion)
@@ -1014,7 +1081,7 @@ final class NoteEditorController: ObservableObject {
         reloadGeneration &+= 1
 
         if textChanged {
-            selection = clampedRange(selection, in: doc.text)
+            selection = restoredSelection(selection, previousBodyStart: previousBodyStart)
             applyLoadedTextToTextView(resetUndo: true)
             restoreSelectionToTextView()
             scheduleHighlight(delayNanoseconds: 0)
@@ -1024,15 +1091,12 @@ final class NoteEditorController: ObservableObject {
     private func commitMarkedTextIfNeeded() {
         guard isLoaded, !isEditingLocked, let textView, textView.markedTextRange != nil else { return }
         textView.unmarkText()
-        let current = textView.text ?? ""
-        if current != text {
-            selection = clampedRange(textView.selectedRange, in: current)
-            recordEditedText(current)
-        }
+        handleTextDidChange()
     }
 
     private func updateEditableState() {
         textView?.isEditable = isLoaded && !isEditingLocked
+        applyPendingBodyFocus()
     }
 
     private func updateSavingState() {
@@ -1255,6 +1319,7 @@ final class NoteEditorController: ObservableObject {
                 }
             }
 
+            collapseFrontMatter(in: textStorage)
             textStorage.endEditing()
         }
 
@@ -1355,16 +1420,67 @@ final class NoteEditorController: ObservableObject {
 
     // MARK: - View Sync Helpers
 
+    func titleIsFirstHeading(_ title: String) -> Bool {
+        if firstHeadingTitle == nil {
+            firstHeadingTitle = noteOutline(markdown: text).first?.title ?? ""
+        }
+        return !title.isEmpty && firstHeadingTitle == title
+    }
+
+    func toggleNoteProperties() {
+        guard isLoaded, !isEditingLocked else { return }
+        commitMarkedTextIfNeeded()
+        showsNoteProperties.toggle()
+        selection = clampedRange(selection, in: text)
+        resetTextAttributes()
+        restoreSelectionToTextView()
+        if let cached = lastHighlight, cached.text == text, cached.themeID == themeID {
+            applyHighlightResult(cached.result, expectedText: text)
+        } else {
+            scheduleHighlight(delayNanoseconds: 0)
+        }
+    }
+
+    private func collapseFrontMatter(in storage: NSTextStorage) {
+        let length = min(hiddenBodyStart, storage.length)
+        guard length > 0 else { return }
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = 0.5
+        style.maximumLineHeight = 0.5
+        storage.setAttributes([
+            .foregroundColor: UIColor.clear,
+            .font: UIFont.systemFont(ofSize: 0.5),
+            .paragraphStyle: style,
+        ], range: NSRange(location: 0, length: length))
+    }
+
+    private func resetTextAttributes() {
+        guard let textView else { return }
+        (textView as? ReadingTextView)?.hiddenBodyStart = hiddenBodyStart
+        guard textView.markedTextRange == nil else { return }
+        applyTypingAttributes()
+        let storage = textView.textStorage
+        guard storage.length > 0 else { return }
+        isApplyingHighlight = true
+        storage.beginEditing()
+        storage.setAttributes(textView.typingAttributes, range: NSRange(location: 0, length: storage.length))
+        collapseFrontMatter(in: storage)
+        storage.endEditing()
+        isApplyingHighlight = false
+        applyTypingAttributes()
+    }
+
     private func applyLoadedTextToTextView(resetUndo: Bool) {
         guard let textView else { return }
         isApplyingProgrammaticText = true
+        (textView as? ReadingTextView)?.hiddenBodyStart = 0
         textView.text = text
+        resetTextAttributes()
         isApplyingProgrammaticText = false
         textView.isEditable = !isEditingLocked
         if resetUndo {
             textView.undoManager?.removeAllActions()
         }
-        applyTypingAttributes()
         if let cached = lastHighlight, cached.text == text, cached.themeID == themeID {
             applyHighlightResult(cached.result, expectedText: text)
         }
@@ -1383,7 +1499,7 @@ final class NoteEditorController: ObservableObject {
         }
     }
 
-    private func applyTypingAttributes() {
+    func applyTypingAttributes() {
         guard let textView else { return }
         let baseFont = resolvedFont(size: baseFontSize, monospace: false, bold: false, italic: false)
         let foreground = UIColor(hex: palette.foreground) ?? .label
@@ -1408,9 +1524,33 @@ final class NoteEditorController: ObservableObject {
     }
 
     private func clampedRange(_ range: NSRange, utf16Length: Int) -> NSRange {
-        let loc = max(0, min(range.location, utf16Length))
-        let len = max(0, min(range.length, utf16Length - loc))
-        return NSRange(location: loc, length: len)
+        Self.clampSelection(range, bodyStart: hiddenBodyStart, utf16Length: utf16Length)
+    }
+
+    static func clampSelection(_ range: NSRange, bodyStart: Int, utf16Length: Int) -> NSRange {
+        let start = max(0, min(range.location, utf16Length))
+        let end = start + max(0, min(range.length, utf16Length - start))
+        let location = max(min(bodyStart, utf16Length), start)
+        return NSRange(location: location, length: max(0, end - location))
+    }
+
+    static func bodySeparator(before replacement: String, at location: Int, bodyStart: Int, in text: NSString) -> String {
+        if needsBodySeparator(at: location, bodyStart: bodyStart, in: text),
+           !replacement.isEmpty, !replacement.hasPrefix("\n"), !replacement.hasPrefix("\r\n") {
+            return "\n"
+        }
+        return ""
+    }
+
+    static func needsBodySeparator(at location: Int, bodyStart: Int, in text: NSString) -> Bool {
+        // 結束分隔線在 EOF 時，先補換行再插入正文。
+        bodyStart > 0 && location == bodyStart && location == text.length && text.character(at: location - 1) != 10
+    }
+
+    private func restoredSelection(_ range: NSRange, previousBodyStart: Int) -> NSRange {
+        let offset = max(0, range.location - previousBodyStart)
+        let shifted = NSRange(location: hiddenBodyStart + offset, length: range.length)
+        return clampedRange(shifted, in: text)
     }
 
     private static func formatLoadError(_ error: Error) -> String {

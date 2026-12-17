@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 單一筆記畫面：負責載入／自動儲存、編輯與預覽切換、筆記操作、衝突處理與背景存檔
 @MainActor
@@ -17,9 +18,14 @@ struct NoteScreen: View {
     @State private var exportedNote: ExportedNote?
     @State private var isRenaming = false
     @State private var newName = ""
+    @State private var renameOriginalTitle = ""
     @State private var outline: [OutlineItem] = []
     @State private var isShowingOutline = false
     @State private var headingJump: PreviewHeadingJump?
+    @State private var wantsTitleFocus = false
+    @State private var wantsBodyFocusAfterRename = false
+    @State private var isEditingTitle = false
+    @State private var isSubmittingTitle = false
 
     private enum Mode: Equatable {
         case text, preview, board
@@ -48,7 +54,12 @@ struct NoteScreen: View {
         model.summary(id: noteID) ?? controller.summary
     }
 
-    private var noteTitle: String { noteSummary?.title ?? "Note" }
+    private var noteTitle: String { controller.summary?.title ?? noteSummary?.title ?? "Note" }
+
+    private var titleIsLocked: Bool {
+        controller.isEditingLocked || controller.hasSaveConflict || controller.isReconcilingSync
+            || NoteEditorController.isSyncLocked || model.sync.status == .syncing
+    }
 
     private var isKanbanNote: Bool {
         controller.summary?.isKanban ?? model.summary(id: noteID)?.isKanban ?? false
@@ -77,6 +88,7 @@ struct NoteScreen: View {
                 PreviewView(
                     core: core,
                     noteID: noteID,
+                    displayTitle: controller.titleIsFirstHeading(noteTitle) ? "" : noteTitle,
                     markdown: controller.text,
                     themeID: resolvedThemeID,
                     vaultPath: model.vaultPath,
@@ -88,7 +100,7 @@ struct NoteScreen: View {
                     }
                 )
             } else {
-                MarkdownTextView(controller: controller, linkableNotes: model.notes, palette: palette)
+                textEditor(palette: palette)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -161,9 +173,19 @@ struct NoteScreen: View {
                             outline = noteOutline(markdown: controller.text)
                             isShowingOutline = true
                         },
+                        showsNoteProperties: controller.showsNoteProperties,
+                        toggleNoteProperties: mode == .text && (controller.showsNoteProperties || controller.bodyStart > 0)
+                            ? controller.toggleNoteProperties : nil,
+                        canEdit: !controller.isEditingLocked,
+                        canRename: !titleIsLocked && !isSubmittingTitle,
                         rename: {
-                            newName = noteTitle
-                            isRenaming = true
+                            if mode == .text {
+                                wantsTitleFocus = true
+                            } else {
+                                renameOriginalTitle = noteTitle
+                                newName = controller.pendingTitleDraft?.title ?? noteTitle
+                                isRenaming = true
+                            }
                         },
                         setPinned: { model.setNotePinned(noteID, pinned: $0) },
                         export: { exportFormat = $0 },
@@ -192,7 +214,7 @@ struct NoteScreen: View {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
             Button("Save") {
-                model.renameNote(noteID, title: newName.trimmingCharacters(in: .whitespacesAndNewlines))
+                commitTitle(newName, originalTitle: renameOriginalTitle, moveToBody: false)
             }
             .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
@@ -216,11 +238,17 @@ struct NoteScreen: View {
             if isKanbanNote { mode = .board }
             if model.takeNewNoteFocus(for: noteID) {
                 mode = .text
-                controller.focusAtEndOfBodyWhenReady()
+                wantsTitleFocus = true
             }
         }
         .onChange(of: resolvedThemeID) { _, newThemeID in
             controller.updateTheme(themeID: newThemeID)
+        }
+        .onChange(of: mode) { _, newMode in
+            if newMode != .text {
+                wantsTitleFocus = false
+                wantsBodyFocusAfterRename = false
+            }
         }
         .onChange(of: model.editorFontSize) { _, newSize in
             controller.updateFontSize(CGFloat(newSize))
@@ -240,11 +268,113 @@ struct NoteScreen: View {
             controller.reloadFromDiskIfClean()
         }
         .onDisappear {
+            wantsTitleFocus = false
+            wantsBodyFocusAfterRename = false
             if model.activeEditor === controller {
                 model.activeEditor = nil
             }
             saveOrPreserveDraft()
         }
+    }
+
+    private func textEditor(palette: EditorPalette) -> some View {
+        VStack(spacing: 0) {
+            let draft = controller.pendingTitleDraft
+            if wantsTitleFocus || isEditingTitle || draft != nil || !controller.titleIsFirstHeading(noteTitle) {
+                NoteTitleField(
+                    title: noteTitle,
+                    draft: draft,
+                    color: UIColor(hex: palette.foreground) ?? .label,
+                    tint: UIColor(hex: palette.cursor) ?? .label,
+                    isLocked: titleIsLocked || isSubmittingTitle,
+                    wantsFocus: $wantsTitleFocus,
+                    isEditing: $isEditingTitle,
+                    onEndEditing: commitTitle
+                )
+                .frame(maxWidth: NoteReadingLayout.maxTextWidth)
+                .padding(.horizontal, NoteReadingLayout.horizontalMargin)
+                .frame(maxWidth: .infinity)
+                .padding(.top, NoteReadingLayout.topMargin)
+            }
+            MarkdownTextView(controller: controller, linkableNotes: model.notes, palette: palette) {
+                wantsTitleFocus = false
+                wantsBodyFocusAfterRename = false
+            }
+        }
+    }
+
+    private func commitTitle(
+        _ input: String?, originalTitle: String, moveToBody: Bool,
+        retryingDraft: NoteEditorController.TitleDraft? = nil
+    ) {
+        guard !isSubmittingTitle else { return }
+        guard let input, originalTitle == noteTitle,
+              retryingDraft == nil || retryingDraft == controller.pendingTitleDraft else {
+            if moveToBody { focusBodyAfterTitle() }
+            return
+        }
+        let title = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title != noteTitle else {
+            controller.pendingTitleDraft = nil
+            if moveToBody { focusBodyAfterTitle() }
+            return
+        }
+        let draft = NoteEditorController.TitleDraft(title: title, originalTitle: originalTitle)
+        controller.pendingTitleDraft = draft
+        guard !controller.hasSaveConflict else { return }
+        isSubmittingTitle = true
+        wantsBodyFocusAfterRename = moveToBody
+        Task {
+            await submitTitle(draft)
+            isSubmittingTitle = false
+            if wantsBodyFocusAfterRename {
+                wantsBodyFocusAfterRename = false
+                focusBodyAfterTitle()
+            }
+        }
+    }
+
+    private func submitTitle(_ draft: NoteEditorController.TitleDraft) async {
+        // 保留控制器直到同步結束，即使使用者已離開這個畫面。
+        while controller.pendingTitleDraft == draft, !controller.hasSaveConflict {
+            if NoteEditorController.isSyncLocked || model.sync.status == .syncing {
+                await model.sync.waitForCurrentSync()
+                if NoteEditorController.isSyncLocked || model.sync.status == .syncing {
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                    continue
+                }
+                await controller.reconcileAfterSync()
+                continue
+            }
+            if titleIsLocked {
+                try? await Task.sleep(nanoseconds: 25_000_000)
+                continue
+            }
+            let editor = model.activeEditor.flatMap { $0.noteID == noteID ? $0 : nil } ?? controller
+            if editor !== controller {
+                if editor.isReconcilingSync || editor.isEditingLocked {
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                    continue
+                }
+                guard await controller.flushSaveAsync(), controller.pendingTitleDraft == draft,
+                      editor === model.activeEditor, editor.pendingTitleDraft == nil else { return }
+            }
+            let succeeded: Bool = await withCheckedContinuation { completion in
+                model.renameNote(noteID, title: draft.title, editor: editor, expectedTitle: draft.originalTitle) {
+                    completion.resume(returning: $0)
+                }
+            }
+            if succeeded {
+                controller.pendingTitleDraft = nil
+                return
+            }
+            if !NoteEditorController.isSyncLocked, model.sync.status != .syncing, !editor.isReconcilingSync { return }
+        }
+    }
+
+    private func focusBodyAfterTitle() {
+        guard model.activeEditor === controller, mode == .text else { return }
+        controller.focusAtBodyStartWhenReady()
     }
 
     /// 畫面即將消失時存不了檔（衝突、筆記已刪除），草稿另存成新筆記
@@ -327,6 +457,137 @@ struct NoteScreen: View {
     }
 }
 
+private struct NoteTitleField: UIViewRepresentable {
+    let title: String
+    let draft: NoteEditorController.TitleDraft?
+    let color: UIColor
+    let tint: UIColor
+    let isLocked: Bool
+    @Binding var wantsFocus: Bool
+    @Binding var isEditing: Bool
+    let onEndEditing: (String?, String, Bool, NoteEditorController.TitleDraft?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = TitleTextField()
+        field.accessibilityLabel = "Note Title"
+        field.adjustsFontForContentSizeCategory = true
+        field.font = UIFontMetrics(forTextStyle: .title1).scaledFont(for: .systemFont(ofSize: 27, weight: .bold))
+        field.returnKeyType = .next
+        field.delegate = context.coordinator
+        field.focusWhenAttached = { [weak coordinator = context.coordinator] field in
+            coordinator?.requestFocus(for: field)
+        }
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        context.coordinator.parent = self
+        field.textColor = color
+        field.tintColor = tint
+        let displayTitle = draft?.title ?? title
+        if !field.isFirstResponder, field.text != displayTitle { field.text = displayTitle }
+        field.isEnabled = !isLocked
+        context.coordinator.requestFocus(for: field)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextField, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        return CGSize(width: width, height: max(44, uiView.intrinsicContentSize.height))
+    }
+
+    static func dismantleUIView(_ field: UITextField, coordinator: Coordinator) {
+        coordinator.cancelFocusRequest()
+        if field.isFirstResponder { field.resignFirstResponder() }
+    }
+
+    private final class TitleTextField: UITextField {
+        var focusWhenAttached: ((UITextField) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { focusWhenAttached?(self) }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: NoteTitleField
+        private var initialText: String?
+        private var originalTitle = ""
+        private var initialDraft: NoteEditorController.TitleDraft?
+        private var didPressReturn = false
+        private var focusTask: Task<Void, Never>?
+
+        init(_ parent: NoteTitleField) { self.parent = parent }
+
+        func requestFocus(for field: UITextField) {
+            guard focusTask == nil, parent.wantsFocus, !parent.isLocked else { return }
+            focusTask = Task { [weak self, weak field] in
+                defer { self?.focusTask = nil }
+                for attempt in 0..<10 {
+                    guard let self, let field, !Task.isCancelled,
+                          self.parent.wantsFocus, !self.parent.isLocked else { return }
+                    if field.window != nil, field.becomeFirstResponder() {
+                        field.selectedTextRange = field.textRange(
+                            from: field.beginningOfDocument, to: field.endOfDocument
+                        )
+                        self.parent.wantsFocus = false
+                        return
+                    }
+                    if attempt < 9 { try? await Task.sleep(nanoseconds: 50_000_000) }
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.parent.wantsFocus = false
+            }
+        }
+
+        func cancelFocusRequest() {
+            focusTask?.cancel()
+        }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            initialText = textField.text ?? ""
+            originalTitle = parent.title
+            initialDraft = parent.draft
+            parent.isEditing = true
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            let text = textField.text ?? ""
+            let moveToBody = didPressReturn
+            let edited = initialText != nil && text != initialText
+            let retryingDraft = moveToBody && !edited ? initialDraft : nil
+            let input = edited || retryingDraft != nil ? text : nil
+            let originalTitle = self.originalTitle
+            initialText = nil
+            initialDraft = nil
+            didPressReturn = false
+            let parent = self.parent
+            DispatchQueue.main.async {
+                parent.onEndEditing(input, originalTitle, moveToBody, retryingDraft)
+                parent.isEditing = false
+            }
+        }
+
+        func textFieldShouldBeginEditing(_ textField: UITextField) -> Bool { !parent.isLocked }
+
+        func textField(
+            _ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String
+        ) -> Bool {
+            !parent.isLocked
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            guard textField.markedTextRange == nil else { return true }
+            didPressReturn = true
+            if !textField.resignFirstResponder() { didPressReturn = false }
+            return false
+        }
+    }
+}
+
 /// 筆記的標題清單；點選後關閉並跳到該處
 private struct OutlineSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -376,6 +637,10 @@ private struct NoteMoreMenu: View {
     let isPinned: Bool?
     let backlinks: [NoteSummary]
     let showOutline: (() -> Void)?
+    let showsNoteProperties: Bool
+    let toggleNoteProperties: (() -> Void)?
+    let canEdit: Bool
+    let canRename: Bool
     let rename: () -> Void
     let setPinned: (Bool) -> Void
     let export: (NoteExportFormat) -> Void
@@ -426,7 +691,17 @@ private struct NoteMoreMenu: View {
             }
             .accessibilityLabel("Rename Note")
             .keyboardShortcut("r", modifiers: [.command])
-            .disabled(!isLoaded)
+            .disabled(!isLoaded || !canRename)
+
+            if let toggleNoteProperties {
+                let label = showsNoteProperties ? "Hide Note Properties" : "Show Note Properties"
+                Button(action: toggleNoteProperties) {
+                    Label(label, systemImage: "doc.text")
+                }
+                .accessibilityLabel(label)
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(!isLoaded || !canEdit)
+            }
 
             if let isPinned {
                 Button {

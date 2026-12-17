@@ -37,29 +37,34 @@ final class DraftTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let core = try NotepadCore.open(vaultPath: directory.path)
         let note = try core.createNote(title: "Recovery", notebook: "")
-        let initial = try core.readNote(id: note.id).text + "A\nB\nC\n"
-        _ = try core.saveNote(id: note.id, text: initial)
-        let base = try core.readNote(id: note.id).text
+        let header = "---\ntitle: \(note.title)\ncreated: \(note.created)\ncustom: 甲😀\n---\n"
+        let base = header + "\nA\nB\nC\n"
+        let file = directory.appendingPathComponent(note.path)
+        try Data(base.utf8).write(to: file, options: .atomic)
         let editor = NoteEditorController(noteID: note.id)
-        let textView = UITextView()
-        editor.attach(textView: textView)
+        let textView = ReadingTextView()
+        let coordinator = MarkdownTextView.Coordinator()
+        textView.delegate = coordinator
+        coordinator.attach(textView: textView, to: editor)
         editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
         for _ in 0..<100 where !editor.isLoaded {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
 
         NoteEditorController.isSyncLocked = true
-        textView.text = base.replacingOccurrences(of: "A\nB", with: "A local\nB")
-        editor.handleTextDidChange()
+        textView.selectedRange = NSRange(location: base.utf16.count, length: 0)
+        textView.insertText("Local\n")
+        XCTAssertEqual(editor.text, base + "Local\n")
         try editor.writeRecoveryDraft()
-        let remote = base.replacingOccurrences(of: "B\nC\n", with: "B\nC remote\n")
-        _ = try core.saveNote(id: note.id, text: remote)
+        let remoteHeader = header.replacingOccurrences(of: "甲😀", with: "Remote")
+        let remote = remoteHeader + "\nA\nB\nC\n"
+        try Data(remote.utf8).write(to: file, options: .atomic)
         NoteEditorController.isSyncLocked = false
         try NoteEditorController.recoverDrafts(core: core)
 
         XCTAssertEqual(
             try core.readNote(id: note.id).text,
-            base.replacingOccurrences(of: "A\nB\nC\n", with: "A local\nB\nC remote\n")
+            remote + "Local\n"
         )
     }
 
@@ -105,12 +110,15 @@ final class DraftTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let core = try NotepadCore.open(vaultPath: directory.path)
         let note = try core.createNote(title: "Merge", notebook: "")
-        let initial = try core.readNote(id: note.id).text + "A\nB\nC\n"
-        _ = try core.saveNote(id: note.id, text: initial)
-        let base = try core.readNote(id: note.id).text
+        let header = "---\ntitle: \(note.title)\ncreated: \(note.created)\ncustom: 甲😀\n---\n"
+        let base = header + "\nA\nB\nC\n"
+        let file = directory.appendingPathComponent(note.path)
+        try Data(base.utf8).write(to: file, options: .atomic)
         let editor = NoteEditorController(noteID: note.id)
-        let textView = UITextView()
-        editor.attach(textView: textView)
+        let textView = ReadingTextView()
+        let coordinator = MarkdownTextView.Coordinator()
+        textView.delegate = coordinator
+        coordinator.attach(textView: textView, to: editor)
         editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
         for _ in 0..<100 where !editor.isLoaded {
             try await Task.sleep(nanoseconds: 20_000_000)
@@ -118,16 +126,20 @@ final class DraftTests: XCTestCase {
         XCTAssertTrue(editor.isLoaded)
 
         NoteEditorController.isSyncLocked = true
-        textView.text = base.replacingOccurrences(of: "A\nB", with: "A local\nB")
-        editor.handleTextDidChange()
-        let remote = base.replacingOccurrences(of: "B\nC\n", with: "B\nC remote\n")
-        _ = try core.saveNote(id: note.id, text: remote)
+        textView.selectedRange = NSRange(location: base.utf16.count, length: 0)
+        textView.insertText("Local\n")
+        XCTAssertEqual(editor.text, base + "Local\n")
+        let remoteHeader = header.replacingOccurrences(of: "甲😀", with: "Remote")
+        let remote = remoteHeader + "\nA\nB\nC\n"
+        try Data(remote.utf8).write(to: file, options: .atomic)
         XCTAssertTrue(editor.isDirty)
         NoteEditorController.isSyncLocked = false
         await editor.reconcileAfterSync()
 
-        let expected = base.replacingOccurrences(of: "A\nB\nC\n", with: "A local\nB\nC remote\n")
+        let expected = remote + "Local\n"
         XCTAssertEqual(editor.text, expected)
+        XCTAssertEqual(textView.text, expected)
+        XCTAssertEqual(editor.bodyStart, remoteHeader.utf16.count)
         XCTAssertEqual(try core.readNote(id: note.id).text, expected)
         XCTAssertFalse(editor.isDirty)
     }
@@ -191,38 +203,116 @@ final class DraftTests: XCTestCase {
     }
 
     @MainActor
-    func testNewNoteFocusPlacesCaretAtUTF16BodyEnd() async throws {
+    func testPendingTitleCannotReplaceAnExternalRename() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let core = try NotepadCore.open(vaultPath: directory.path)
-        let note = try core.createNote(title: "Untitled Note", notebook: "")
-        let initialText = try core.readNote(id: note.id).text
-        _ = try core.saveNote(id: note.id, text: initialText + "🦫")
-
+        let note = try core.createNote(title: "Original", notebook: "")
         let editor = NoteEditorController(noteID: note.id)
-        let textView = UITextView()
-        editor.attach(textView: textView)
         editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
         for _ in 0..<100 where !editor.isLoaded {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertTrue(editor.isLoaded)
-        XCTAssertEqual(textView.selectedRange.location, 0)
 
-        editor.focusAtEndOfBodyWhenReady()
-        try await Task.sleep(nanoseconds: 20_000_000)
-        XCTAssertEqual(textView.selectedRange, NSRange(location: (editor.text as NSString).length, length: 0))
+        let draft = NoteEditorController.TitleDraft(title: "Pending", originalTitle: note.title)
+        let id = note.id
+        editor.pendingTitleDraft = draft
+        _ = try core.renameNote(id: id, title: "External")
+        let renamed = try await editor.performCoordinatedMutation(
+            expectedTitle: draft.originalTitle, clearsTitleDraft: true
+        ) { core in
+            _ = try core.renameNote(id: id, title: draft.title)
+        }
 
-        textView.text = editor.text + "typed"
-        textView.selectedRange = NSRange(location: 1, length: 0)
-        editor.handleTextDidChange()
-        try await Task.sleep(nanoseconds: 80_000_000)
-        XCTAssertEqual(textView.selectedRange.location, 1)
+        XCTAssertFalse(renamed)
+        XCTAssertNil(editor.pendingTitleDraft)
+        XCTAssertEqual(editor.summary?.title, "External")
+        XCTAssertEqual(try core.readNote(id: id).summary.title, "External")
+    }
 
-        editor.detach(textView: textView)
-        let replacement = UITextView()
-        editor.attach(textView: replacement)
-        XCTAssertEqual(replacement.selectedRange.location, 1)
+    @MainActor
+    func testHiddenPropertiesSurviveTypingSelectionPasteAndUndo() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try NotepadCore.open(vaultPath: directory.path)
+        let note = try core.createNote(title: "Properties", notebook: "")
+        let header = "---\ntitle: 'Properties'\ncreated: \(note.created)\ncustom: 甲😀\n..."
+        let file = directory.appendingPathComponent(note.path)
+        try Data(header.utf8).write(to: file, options: .atomic)
+
+        let editor = NoteEditorController(noteID: note.id)
+        let textView = ReadingTextView()
+        let coordinator = MarkdownTextView.Coordinator()
+        textView.delegate = coordinator
+        coordinator.attach(textView: textView, to: editor)
+        defer { coordinator.detach() }
+        editor.configure(core: core, themeID: "default-light", fontSize: 17, onSaved: { _ in }, onError: { _ in })
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(editor.isLoaded)
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let oldWindow = scene?.keyWindow
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        let host = UIViewController()
+        host.view = textView
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            textView.resignFirstResponder()
+            window.isHidden = true
+            oldWindow?.makeKey()
+        }
+        XCTAssertTrue(textView.becomeFirstResponder())
+        let undo = try XCTUnwrap(textView.undoManager)
+
+        let boundary = header.utf16.count
+        XCTAssertEqual(textView.text, header)
+        XCTAssertEqual(editor.bodyStart, boundary)
+        XCTAssertEqual(textView.selectedRange, NSRange(location: boundary, length: 0))
+        XCTAssertEqual(textView.textStorage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, .clear)
+
+        textView.selectedTextRange = textView.textRange(
+            from: textView.beginningOfDocument, to: textView.endOfDocument
+        )
+        XCTAssertEqual(textView.selectedRange, NSRange(location: boundary, length: 0))
+        XCTAssertFalse(coordinator.textView(
+            textView, shouldChangeTextIn: NSRange(location: 1, length: 2), replacementText: "replacement"
+        ))
+        textView.deleteBackward()
+        XCTAssertEqual(textView.text, header)
+
+        undo.beginUndoGrouping()
+        textView.insertText("Typed")
+        undo.endUndoGrouping()
+        XCTAssertEqual(editor.text, header + "\nTyped")
+        XCTAssertTrue(undo.canUndo)
+        undo.undo()
+        XCTAssertEqual(editor.text, header)
+        undo.redo()
+        XCTAssertEqual(editor.text, header + "\nTyped")
+
+        textView.selectAll(nil)
+        XCTAssertEqual(textView.selectedRange, NSRange(location: boundary + 1, length: 5))
+        textView.deleteBackward()
+        XCTAssertEqual(editor.text, header + "\n")
+
+        let pasteboard = UIPasteboard.general
+        let previousItems = pasteboard.items
+        defer { pasteboard.items = previousItems }
+        pasteboard.string = "Pasted 😀"
+        textView.paste(nil)
+        XCTAssertEqual(editor.text, header + "\nPasted 😀")
+        XCTAssertTrue(editor.flushSaveSync())
+        XCTAssertEqual(try Data(contentsOf: file), Data((header + "\nPasted 😀").utf8))
+
+        editor.toggleNoteProperties()
+        textView.selectedRange = NSRange(location: 1, length: 1)
+        XCTAssertEqual(textView.selectedRange, NSRange(location: 1, length: 1))
+        editor.toggleNoteProperties()
+        XCTAssertEqual(textView.selectedRange, NSRange(location: boundary + 1, length: 0))
     }
 
     @MainActor
