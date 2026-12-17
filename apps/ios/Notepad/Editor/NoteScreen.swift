@@ -173,7 +173,19 @@ struct NoteScreen: View {
     }
 
     private var moreMenu: some View {
-        NoteMoreMenu(
+        // 先標明型別，編譯器無法從三元運算式推斷 @MainActor 方法與 nil 的共同型別。
+        var showOutline: (() -> Void)?
+        if mode != .board {
+            showOutline = {
+                outline = noteOutline(markdown: controller.text)
+                isShowingOutline = true
+            }
+        }
+        var toggleNoteProperties: (() -> Void)?
+        if mode == .text, controller.showsNoteProperties || controller.bodyStart > 0 {
+            toggleNoteProperties = { controller.toggleNoteProperties() }
+        }
+        return NoteMoreMenu(
             sync: model.sync,
             wordCount: controller.stats.total,
             shareText: controller.text,
@@ -181,13 +193,9 @@ struct NoteScreen: View {
             isLoaded: controller.isLoaded,
             isPinned: noteSummary?.isPinned,
             backlinks: mode == .board ? [] : backlinks,
-            showOutline: mode == .board ? nil : {
-                outline = noteOutline(markdown: controller.text)
-                isShowingOutline = true
-            },
+            showOutline: showOutline,
             showsNoteProperties: controller.showsNoteProperties,
-            toggleNoteProperties: mode == .text && (controller.showsNoteProperties || controller.bodyStart > 0)
-                ? controller.toggleNoteProperties : nil,
+            toggleNoteProperties: toggleNoteProperties,
             canEdit: !controller.isEditingLocked,
             canRename: !titleIsLocked && !isSubmittingTitle,
             rename: {
