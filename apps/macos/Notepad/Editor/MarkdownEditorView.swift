@@ -5,7 +5,7 @@ import SwiftUI
 /// 處理 code box 與清單／引用鍵盤行為、圖片貼上與拖放、行寬置中縮排以及語言標籤點擊彈出選單
 final class MarkdownNSTextView: NSTextView {
     static let defaultHorizontalInset: CGFloat = 24
-    static let defaultVerticalInset: CGFloat = 20
+    static let defaultVerticalInset: CGFloat = 34
     static let minimumReadableLineWidth: CGFloat = 480
     static let defaultMaxLineWidthChars: Int = 80
 

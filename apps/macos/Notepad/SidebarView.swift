@@ -19,16 +19,12 @@ private enum SidebarPrompt: Identifiable {
         }
     }
 
-    typealias TextFields = (
-        title: String, placeholder: String, initialValue: String, confirm: String, requiresNonempty: Bool
-    )
-
-    var textFields: TextFields? {
+    var textFields: SidebarTextPromptSheet.Fields? {
         switch self {
         case .newNotebook:
             return ("New Notebook", "Notebook Name", "", "Create", false)
         case .renameNote(let note):
-            return ("Rename Note", "New Title", note.title, "Rename", true)
+            return SidebarTextPromptSheet.renameNoteFields(title: note.title)
         case .renameNotebook(let notebook):
             return ("Rename Notebook", "New Notebook Name", notebook.title, "Rename", false)
         case .moveNote:
@@ -192,7 +188,7 @@ struct SidebarView: View {
                     sortMenuItem("Date Modified", order: .modified)
                 }
                 Button("New Kanban Board") {
-                    appState.createBoard(in: selectedNotebook?.id ?? "")
+                    appState.createBoard()
                 }
                 Button("Show in Finder") {
                     appState.revealVaultInFinder()
@@ -217,7 +213,7 @@ struct SidebarView: View {
             Spacer(minLength: 0)
 
             Button {
-                appState.createNote(in: selectedNotebook?.id ?? "")
+                appState.createNote()
             } label: {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 16))
@@ -592,10 +588,10 @@ private struct NoteRowView: View {
         }
         .contextMenu {
             Button("New Note") {
-                appState.createNote(in: note.notebook)
+                appState.createNote()
             }
             Button("New Kanban Board") {
-                appState.createBoard(in: note.notebook)
+                appState.createBoard()
             }
             Button("Rename") {
                 onPrompt(.renameNote(note))
@@ -659,15 +655,24 @@ private struct NotebookPickerSheet: View {
 
 // MARK: - Text Prompt Sheet
 
-private struct SidebarTextPromptSheet: View {
-    let fields: SidebarPrompt.TextFields
+@MainActor
+struct SidebarTextPromptSheet: View {
+    typealias Fields = (
+        title: String, placeholder: String, initialValue: String, confirm: String, requiresNonempty: Bool
+    )
+
+    nonisolated static func renameNoteFields(title: String) -> Fields {
+        ("Rename Note", "New Title", title, "Rename", true)
+    }
+
+    let fields: Fields
     let onSubmit: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
     @FocusState private var isFocused: Bool
 
-    init(fields: SidebarPrompt.TextFields, onSubmit: @escaping (String) -> Void) {
+    init(fields: Fields, onSubmit: @escaping (String) -> Void) {
         self.fields = fields
         self.onSubmit = onSubmit
         self._text = State(initialValue: fields.initialValue)

@@ -4,69 +4,36 @@ struct TabBarView: View {
     @EnvironmentObject private var appState: AppState
 
     var body: some View {
-        HStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
-                        ForEach(appState.tabs) { tab in
-                            TabItemView(
-                                tab: tab,
-                                isSelected: appState.selectedTabID == tab.id,
-                                onSelect: {
-                                    appState.selectTab(id: tab.id)
-                                },
-                                onClose: {
-                                    appState.closeTab(id: tab.id)
-                                },
-                                onDropPayload: { payloads in
-                                    handleDrop(payloads: payloads, ontoTabID: tab.id)
-                                }
-                            )
-                            .id(tab.id)
-
-                            Divider()
-                                .frame(height: 18)
-                        }
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(appState.tabs) { tab in
+                        TabItemView(
+                            tab: tab,
+                            isSelected: appState.selectedTabID == tab.id,
+                            onSelect: {
+                                appState.selectTab(id: tab.id)
+                            },
+                            onClose: {
+                                appState.closeTab(id: tab.id)
+                            },
+                            onDropPayload: { payloads in
+                                handleDrop(payloads: payloads, ontoTabID: tab.id)
+                            }
+                        )
+                        .id(tab.id)
                     }
                 }
-                .onChange(of: appState.selectedTabID, initial: true) { _, selectedID in
-                    if let selectedID {
-                        proxy.scrollTo(selectedID)
-                    }
+                .padding(.horizontal, 8)
+            }
+            .onChange(of: appState.selectedTabID, initial: true) { _, selectedID in
+                if let selectedID {
+                    proxy.scrollTo(selectedID)
                 }
             }
-
-            Divider()
-                .frame(height: 20)
-
-            Button {
-                appState.createNote()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.callout)
-                    .frame(width: 30, height: 32)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.secondary)
-            .help("New Note (⌘N)")
-            .accessibilityLabel("New Note")
-
-            Button {
-                appState.createBoard()
-            } label: {
-                Image(systemName: "rectangle.split.3x1")
-                    .font(.callout)
-                    .frame(width: 30, height: 32)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.secondary)
-            .help("New Kanban Board (⌘⇧N)")
-            .accessibilityLabel("New Kanban Board")
         }
         .frame(height: 34)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .padding(.vertical, 4)
     }
 
     private func handleDrop(payloads: [String], ontoTabID targetTabID: String) -> Bool {
@@ -107,12 +74,12 @@ private struct TabItemView: View {
                     Image(systemName: icon)
                         .font(.caption2)
                         .accessibilityHidden(true)
-                        .foregroundStyle(Color.secondary)
+                        .foregroundStyle(Color("SidebarMuted"))
                 }
 
                 Text(displayTitle)
                     .font(.callout)
-                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                    .foregroundStyle(isSelected ? Color("SidebarInk") : Color("SidebarMuted"))
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -136,7 +103,7 @@ private struct TabItemView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(Color.secondary)
+                    .foregroundStyle(Color("SidebarMuted"))
                     .frame(width: 20, height: 20)
                     .contentShape(Rectangle())
                     .background(
@@ -152,12 +119,7 @@ private struct TabItemView: View {
         .padding(.trailing, 8)
         .frame(minWidth: 96, maxWidth: 200, minHeight: 34, maxHeight: 34)
         .contentShape(Rectangle())
-        .background(backgroundColor)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(isSelected ? Color.accentColor : Color.clear)
-                .frame(height: 2)
-        }
+        .background(backgroundColor, in: RoundedRectangle(cornerRadius: 6))
         .overlay(alignment: .leading) {
             Rectangle()
                 .fill(isDropTargeted ? Color.accentColor : Color.clear)
@@ -186,7 +148,7 @@ private struct TabItemView: View {
             return Color.accentColor.opacity(0.14)
         }
         if isSelected {
-            return Color(nsColor: .textBackgroundColor)
+            return Color("SidebarSelection")
         }
         if isHovered {
             return Color.primary.opacity(0.05)

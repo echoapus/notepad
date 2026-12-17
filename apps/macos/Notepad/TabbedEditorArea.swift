@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct TabbedEditorArea: View {
@@ -9,9 +10,8 @@ struct TabbedEditorArea: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !appState.tabs.isEmpty {
+            if appState.tabs.count > 1 {
                 TabBarView()
-                Divider()
             }
 
             if let controller = appState.activeEditorController {
@@ -67,45 +67,13 @@ struct TabbedEditorArea: View {
                         .id(appState.vaultPath)
                 }
             } else {
-                ContentUnavailableView {
-                    Label("No notes open", systemImage: "doc.text")
-                } description: {
-                    Text("Select a note in the sidebar or press ⌘N to create one.")
-                } actions: {
-                    HStack(spacing: 10) {
-                        Button("New Note") {
-                            appState.createNote()
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        Button("New Kanban Board") {
-                            appState.createBoard()
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                emptyState
             }
 
-            Divider()
-
-            if let selectedTab = appState.selectedTab,
-               let controller = appState.activeEditorController
-            {
-                TabStatusBarView(
-                    controller: controller,
-                    showSelection: selectedTab.mode == .edit,
-                    openNote: { appState.openNote(id: $0) }
-                )
-            } else {
-                StatusBarView(
-                    words: nil,
-                    selectionWords: nil,
-                    lastSaved: nil,
-                    openNote: { appState.openNote(id: $0) }
-                )
-            }
+            StatusBarView(openNote: { appState.openNote(id: $0) })
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(editorBackground)
         .onChange(of: colorScheme, initial: true) { _, newScheme in
             appState.updateAppearance(isDark: newScheme == .dark)
         }
@@ -123,6 +91,38 @@ struct TabbedEditorArea: View {
         .onDisappear {
             clearAllTrackedBoardUndoActions()
         }
+    }
+
+    private var editorBackground: Color {
+        let palette = editorColors(themeId: appState.themeID)
+        return Color(nsColor: NSColor(hex: palette.background) ?? .textBackgroundColor)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 16) {
+            Image("Hamster")
+                .resizable()
+                .scaledToFit()
+                .frame(height: 150)
+                .accessibilityHidden(true)
+
+            VStack(spacing: 6) {
+                Text(appState.notes.isEmpty ? "Nothing stashed yet" : "No note open")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(Color("SidebarInk"))
+                    .accessibilityAddTraits(.isHeader)
+                Text("Write something down. I’ll keep it safe.")
+                    .foregroundStyle(Color("SidebarMuted"))
+            }
+
+            Button("New Note") { appState.createNote() }
+                .buttonStyle(.bordered)
+                .tint(.accentColor)
+                .accessibilityLabel("New Note")
+        }
+        .multilineTextAlignment(.center)
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func clearAllTrackedBoardUndoActions() {
@@ -145,7 +145,12 @@ private struct DiskConflictBanner: View {
                 ? "This note was deleted elsewhere. Keep Mine saves your edits as a new note."
                 : "This note was changed elsewhere. Your edits aren’t saved."
             HStack(spacing: 8) {
-                Label(message, systemImage: "exclamationmark.triangle.fill")
+                Label {
+                    Text(message)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.accentColor)
+                }
                 Spacer()
                 Button("Keep Mine") {
                     Task { await appState.keepMine(controller) }
@@ -157,7 +162,8 @@ private struct DiskConflictBanner: View {
             .disabled(syncController.status == .syncing)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(.yellow.opacity(0.2))
+            .foregroundStyle(Color("SidebarInk"))
+            .background(Color("SidebarSelection"))
             .onAppear { AccessibilityNotification.Announcement(message).post() }
             Divider()
         }
@@ -172,13 +178,9 @@ private struct EditorTabContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            FormatToolbar(
-                controller: controller,
-                isKanban: appState.isKanbanNote(id: tab.noteID)
-            ) { mode in
-                appState.updateTabMode(id: tab.id, mode: mode)
+            EditorHeader(controller: controller, tab: tab) { _, item in
+                controller.reveal(utf16Offset: Int(item.utf16Offset))
             }
-            Divider()
 
             ZStack {
                 if let loadError = controller.loadError, !controller.isLoaded {
@@ -296,13 +298,9 @@ private struct PreviewTabContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PreviewToolbar(
-                controller: controller,
-                isKanban: appState.isKanbanNote(id: tab.noteID),
-                onSelectHeading: { headingJump = PreviewHeadingJump(index: $0) },
-                onSelectMode: { appState.updateTabMode(id: tab.id, mode: $0) }
-            )
-            Divider()
+            EditorHeader(controller: controller, tab: tab) { index, _ in
+                headingJump = PreviewHeadingJump(index: index)
+            }
 
             ZStack {
                 if controller.isLoaded {
@@ -367,7 +365,6 @@ private struct BoardTabContentView: View {
             BoardToolbar { mode in
                 appState.updateTabMode(id: tab.id, mode: mode)
             }
-            Divider()
 
             ZStack {
                 if controller.isLoaded {
@@ -411,20 +408,5 @@ private struct NoteLoadErrorView: View {
                 .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-private struct TabStatusBarView: View {
-    @ObservedObject var controller: EditorController
-    let showSelection: Bool
-    let openNote: (String) -> Void
-
-    var body: some View {
-        StatusBarView(
-            words: controller.isLoaded ? controller.documentStats.total : nil,
-            selectionWords: showSelection ? controller.selectionStats?.total : nil,
-            lastSaved: controller.lastSaved,
-            openNote: openNote
-        )
     }
 }

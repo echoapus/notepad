@@ -12,7 +12,7 @@ struct ConflictPopover: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.accentColor)
                 Text("Sync Conflicts")
                     .font(.headline)
                 Spacer()

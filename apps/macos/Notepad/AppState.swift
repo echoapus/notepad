@@ -1421,9 +1421,9 @@ final class AppState: ObservableObject {
         await task?.value
     }
 
-    func createNote(in notebook: String? = nil, title: String = "Untitled Note") {
+    func createNote(title: String = "Untitled Note") {
         guard let core else { return }
-        let targetNotebook = notebook ?? selectedNotebook
+        let targetNotebook = selectedNotebook
         Task {
             do {
                 let summary = try await Task.detached(priority: .userInitiated) {
@@ -1441,9 +1441,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    func createBoard(in notebook: String? = nil, title: String = "Untitled Kanban Board") {
+    func createBoard(title: String = "Untitled Kanban Board") {
         guard let core else { return }
-        let targetNotebook = notebook ?? selectedNotebook
+        let targetNotebook = selectedNotebook
         let columns = Self.parseKanbanColumns(kanbanDefaultColumns)
         Task {
             do {
@@ -1522,28 +1522,19 @@ final class AppState: ObservableObject {
     }
 
     func renameNote(id: String, newTitle: String) {
-        guard let core else { return }
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        Task {
-            do {
-                let updated = try await Task.detached(priority: .userInitiated) {
-                    try core.renameNote(id: id, title: trimmed)
-                }.value
-
-                if let index = self.tabs.firstIndex(where: { $0.id == id }) {
-                    self.tabs[index].title = updated.title
-                    self.persistTabs()
-                }
-                if let closedIndex = self.recentlyClosedTabs.firstIndex(where: { $0.id == id }) {
-                    self.recentlyClosedTabs[closedIndex].title = updated.title
-                }
-                self.reloadTree()
-                self.syncController?.noteEdited()
-            } catch {
-                self.presentError(error)
+        performVaultChange(noteIDs: [id], refreshEditors: true, onSuccess: { updated in
+            if let index = self.tabs.firstIndex(where: { $0.id == id }) {
+                self.tabs[index].title = updated.title
+                self.persistTabs()
             }
+            if let closedIndex = self.recentlyClosedTabs.firstIndex(where: { $0.id == id }) {
+                self.recentlyClosedTabs[closedIndex].title = updated.title
+            }
+        }) { core in
+            try core.renameNote(id: id, title: trimmed)
         }
     }
 
@@ -2014,8 +2005,8 @@ final class AppState: ObservableObject {
     }
 
     private var selectedNotebook: String {
-        guard let selectedTabID, let note = findNote(id: selectedTabID) else { return "" }
-        return note.notebook
+        guard case .notebook(let id) = sidebarList else { return "" }
+        return id
     }
 
     func notebookTitle(for id: String) -> String? {

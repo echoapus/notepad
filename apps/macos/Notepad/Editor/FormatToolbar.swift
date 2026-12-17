@@ -46,240 +46,182 @@ private enum CodeLanguageCatalog {
     }
 }
 
-/// 編輯模式上方的 Markdown 格式工具列（ARCHITECTURE 3.2、3.4）
-struct FormatToolbar: View {
+private struct TableInsertActionKey: FocusedValueKey {
+    typealias Value = () -> Void
+}
+
+extension FocusedValues {
+    var insertTable: (() -> Void)? {
+        get { self[TableInsertActionKey.self] }
+        set { self[TableInsertActionKey.self] = newValue }
+    }
+}
+
+@MainActor
+struct EditorHeader: View {
+    @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var syncController: SyncController
     @ObservedObject var controller: EditorController
-    let isKanban: Bool
-    let onSelectMode: (TabMode) -> Void
+    let tab: NoteTab
+    let onSelectHeading: (Int, OutlineItem) -> Void
 
-    init(
-        controller: EditorController,
-        isKanban: Bool = false,
-        onSelectMode: @escaping (TabMode) -> Void
-    ) {
-        self.controller = controller
-        self.isKanban = isKanban
-        self.onSelectMode = onSelectMode
+    private enum ActiveSheet: String, Identifiable {
+        case table, codeLanguage, rename
+
+        var id: String { rawValue }
     }
 
-    @State private var isShowingTablePopover: Bool = false
-    @State private var tableRows: Int = 3
-    @State private var tableCols: Int = 3
-    @State private var isShowingCodeLanguagePopover: Bool = false
+    @State private var activeSheet: ActiveSheet?
+    @State private var tableRows = 3
+    @State private var tableCols = 3
 
-    private var isDisabled: Bool {
-        !controller.isLoaded
-    }
+    private var isEditing: Bool { tab.mode == .edit }
 
     var body: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    // 文字樣式群組：[B][I][S][</>]
-                    HStack(spacing: 2) {
-                        FormatIconButton(
-                            systemImage: "bold",
-                            accessibilityLabel: "Bold",
-                            helpText: "Bold (⌘B)",
-                            isActive: controller.formatState.bold,
-                            isDisabled: isDisabled
-                        ) {
-                            controller.applyFormatCommand(.bold)
-                        }
+        HStack(spacing: 4) {
+            Spacer(minLength: 8)
 
-                        FormatIconButton(
-                            systemImage: "italic",
-                            accessibilityLabel: "Italic",
-                            helpText: "Italic (⌘I)",
-                            isActive: controller.formatState.italic,
-                            isDisabled: isDisabled
-                        ) {
-                            controller.applyFormatCommand(.italic)
-                        }
+            OutlineButton(controller: controller, onSelect: onSelectHeading)
 
-                        FormatIconButton(
-                            systemImage: "strikethrough",
-                            accessibilityLabel: "Strikethrough",
-                            helpText: "Strikethrough (⌘⇧X)",
-                            isActive: controller.formatState.strikethrough,
-                            isDisabled: isDisabled
-                        ) {
-                            controller.applyFormatCommand(.strikethrough)
-                        }
-
-                        FormatIconButton(
-                            systemImage: "chevron.left.forwardslash.chevron.right",
-                            accessibilityLabel: "Inline Code",
-                            helpText: "Inline Code (⌘⇧I)",
-                            isActive: controller.formatState.inlineCode,
-                            isDisabled: isDisabled
-                        ) {
-                            controller.applyFormatCommand(.inlineCode)
-                        }
-                    }
-
-                    ToolbarSectionDivider()
-
-                    // 標題下拉選單：[H▾]
-                    HeadingMenuButton(
-                        headingLevel: controller.formatState.heading,
-                        isDisabled: isDisabled
-                    ) { level in
-                        controller.applyFormatCommand(.heading(level: level))
-                    }
-
-                    ToolbarSectionDivider()
-
-                    // 段落清單與引用群組：[•][1.][☑][❝]
-                    HStack(spacing: 2) {
-                        FormatIconButton(
-                            systemImage: "list.bullet",
-                            accessibilityLabel: "Bulleted List",
-                            helpText: "Bulleted List",
-                            isActive: controller.formatState.list == .bullet,
-                            isDisabled: isDisabled
-                        ) {
-                            controller.applyFormatCommand(.bulletList)
-                        }
-
-                        FormatIconButton(
-                            systemImage: "list.number",
-                            accessibilityLabel: "Numbered List",
-                            helpText: "Numbered List",
-                            isActive: controller.formatState.list == .numbered,
-                            isDisabled: isDisabled
-                        ) {
-                            controller.applyFormatCommand(.numberedList)
-                        }
-
-                        FormatIconButton(
-                            systemImage: "checklist",
-                            accessibilityLabel: "Todo List",
-                            helpText: "Todo List",
-                            isActive: controller.formatState.list == .task,
-                            isDisabled: isDisabled
-                        ) {
-                            controller.applyFormatCommand(.taskList)
-                        }
-
-                        FormatIconButton(
-                            systemImage: "text.quote",
-                            accessibilityLabel: "Block Quote",
-                            helpText: "Block Quote",
-                            isActive: controller.formatState.quote,
-                            isDisabled: isDisabled
-                        ) {
-                            controller.applyFormatCommand(.quote)
-                        }
-                    }
-
-                    ToolbarSectionDivider()
-
-                    // 插入元素群組：[🔗][🖼][▦][{ }][◇]
-                    HStack(spacing: 2) {
-                        FormatIconButton(
-                            systemImage: "link",
-                            accessibilityLabel: "Insert Link",
-                            helpText: "Insert Link (⌘K)",
-                            isActive: false,
-                            isDisabled: isDisabled
-                        ) {
-                            controller.applyFormatCommand(.link)
-                        }
-
-                        FormatIconButton(
-                            systemImage: "photo",
-                            accessibilityLabel: "Insert Image",
-                            helpText: "Insert Image",
-                            isActive: false,
-                            isDisabled: isDisabled || syncController.status == .syncing
-                        ) {
-                            openImagePanel()
-                        }
-
-                        FormatIconButton(
-                            systemImage: "tablecells",
-                            accessibilityLabel: "Insert Table",
-                            helpText: "Insert Table",
-                            isActive: isShowingTablePopover,
-                            isDisabled: isDisabled
-                        ) {
-                            isShowingTablePopover.toggle()
-                        }
-                        .popover(isPresented: $isShowingTablePopover, arrowEdge: .bottom) {
-                            TableInsertPopover(
-                                rows: $tableRows,
-                                cols: $tableCols,
-                                onCancel: {
-                                    isShowingTablePopover = false
-                                },
-                                onInsert: { rows, cols in
-                                    isShowingTablePopover = false
-                                    controller.applyFormatCommand(
-                                        .table(rows: UInt8(clamping: rows), cols: UInt8(clamping: cols))
-                                    )
-                                }
-                            )
-                        }
-
-                        FormatIconButton(
-                            systemImage: "curlybraces",
-                            accessibilityLabel: "Insert Code Block",
-                            helpText: "Insert Code Block (⌘⇧C)",
-                            isActive: isShowingCodeLanguagePopover,
-                            isDisabled: isDisabled
-                        ) {
-                            isShowingCodeLanguagePopover.toggle()
-                        }
-                        .popover(isPresented: $isShowingCodeLanguagePopover, arrowEdge: .bottom) {
-                            CodeLanguagePopover(
-                                onSelect: { token in
-                                    FormatPreferences.lastCodeLanguage = token
-                                    isShowingCodeLanguagePopover = false
-                                    controller.applyFormatCommand(.codeBlock(language: token))
-                                }
-                            )
-                        }
-
-                        FormatIconButton(
-                            systemImage: "flowchart",
-                            accessibilityLabel: "Insert Mermaid Flowchart",
-                            helpText: "Insert Mermaid Flowchart",
-                            isActive: false,
-                            isDisabled: isDisabled
-                        ) {
-                            controller.applyFormatCommand(.mermaid)
-                        }
-                    }
-                }
-                .frame(height: 34)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            OutlineButton(controller: controller) { _, item in
-                controller.reveal(utf16Offset: Int(item.utf16Offset))
-            }
-
-            if isKanban {
-                KanbanModeSwitcher(activeMode: .edit, onSelectMode: onSelectMode)
-                    .fixedSize()
+            if appState.isKanbanNote(id: tab.noteID) {
+                KanbanModeSwitcher(activeMode: tab.mode, onSelectMode: selectMode)
             } else {
-                ModeToggleButton(
-                    title: "Preview",
-                    systemImage: "eye",
-                    helpText: "Switch to Preview (⌘⇧P)",
-                    action: { onSelectMode(.preview) }
+                FormatIconButton(
+                    systemImage: isEditing ? "eye" : "pencil",
+                    accessibilityLabel: isEditing ? "Switch to Preview" : "Switch to Editor",
+                    helpText: isEditing ? "Switch to Preview (⌘⇧P)" : "Switch to Editor (⌘⇧P)",
+                    isActive: false,
+                    isDisabled: false
+                ) {
+                    selectMode(isEditing ? .preview : .edit)
+                }
+            }
+
+            moreActions
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .focusedSceneValue(\.insertTable, requestTable)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .table:
+                TableInsertPopover(
+                    rows: $tableRows,
+                    cols: $tableCols,
+                    onCancel: { activeSheet = nil },
+                    onInsert: { rows, cols in
+                        activeSheet = nil
+                        controller.applyFormatCommand(
+                            .table(rows: UInt8(clamping: rows), cols: UInt8(clamping: cols))
+                        )
+                    }
                 )
-                .fixedSize()
+            case .codeLanguage:
+                VStack(alignment: .trailing, spacing: 0) {
+                    CodeLanguagePopover { token in
+                        FormatPreferences.lastCodeLanguage = token
+                        activeSheet = nil
+                        controller.applyFormatCommand(.codeBlock(language: token))
+                    }
+                    Button("Cancel", role: .cancel) { activeSheet = nil }
+                        .keyboardShortcut(.cancelAction)
+                        .padding([.trailing, .bottom], 12)
+                }
+            case .rename:
+                SidebarTextPromptSheet(fields: SidebarTextPromptSheet.renameNoteFields(title: tab.title)) {
+                    appState.renameNote(id: tab.noteID, newTitle: $0)
+                }
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 34)
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private func openImagePanel() {
+    private var moreActions: some View {
+        Menu {
+            if isEditing {
+                Menu("Insert") {
+                    Button("Image…") { controller.chooseImageToInsert() }
+                        .disabled(syncController.status == .syncing)
+                    Button("Table…", action: requestTable)
+                    Button("Code Block…") { activeSheet = .codeLanguage }
+                    Button("Mermaid Flowchart") { controller.applyFormatCommand(.mermaid) }
+                }
+                .disabled(!controller.isLoaded)
+                Divider()
+            }
+
+            Button("Rename…") { activeSheet = .rename }
+                .disabled(appState.findNote(id: tab.noteID) == nil)
+
+            let note = appState.findNote(id: tab.noteID)
+            Button(note?.isPinned == true ? "Unpin" : "Pin") {
+                if let note {
+                    appState.setNotePinned(id: note.id, pinned: !note.isPinned)
+                }
+            }
+            .disabled(note == nil)
+
+            Divider()
+
+            Button("Export as HTML…") { appState.exportSelectedTabAsHTML() }
+            Button("Export as PDF…") { appState.printSelectedTab() }
+            Button("Print…") { appState.printSelectedTab() }
+
+            if syncController.isEnabled {
+                Button("Sync Now") { syncController.syncNow() }
+                    .disabled(syncController.status == .syncing)
+            }
+
+            Divider()
+
+            Button(wordCountText) {}
+                .disabled(true)
+            Button(lastSavedText) {}
+                .disabled(true)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Color("SidebarMuted"))
+                .frame(width: 26, height: 24)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More Actions")
+        .accessibilityLabel("More Actions")
+    }
+
+    private var wordCountText: String {
+        guard controller.isLoaded else { return "Word count unavailable" }
+        let count = controller.documentStats.total
+        let format = IntegerFormatStyle<UInt32>(locale: Locale(identifier: "en_US"))
+        let total = "\(count.formatted(format)) \(count == 1 ? "word" : "words")"
+        if isEditing, let selected = controller.selectionStats?.total {
+            return "\(total) · \(selected.formatted(format)) selected"
+        }
+        return total
+    }
+
+    private var lastSavedText: String {
+        guard let date = controller.lastSaved else { return "Last saved: —" }
+        let format = Date.FormatStyle(date: .abbreviated, time: .shortened)
+            .locale(Locale(identifier: "en_US"))
+        return "Last saved: \(date.formatted(format))"
+    }
+
+    private func requestTable() {
+        guard isEditing, controller.isLoaded else { return }
+        activeSheet = .table
+    }
+
+    private func selectMode(_ mode: TabMode) {
+        appState.updateTabMode(id: tab.id, mode: mode)
+    }
+}
+
+extension EditorController {
+    func chooseImageToInsert() {
+        guard isLoaded, !Self.isSyncLocked, !isNotebookChangeLocked else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -289,39 +231,7 @@ struct FormatToolbar: View {
         panel.prompt = "Insert"
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        controller.insertImage(fromPath: url.path)
-    }
-}
-
-/// 預覽模式上方的精簡工具列，保留模式切換控制項
-struct PreviewToolbar: View {
-    let controller: EditorController
-    let isKanban: Bool
-    let onSelectHeading: (Int) -> Void
-    let onSelectMode: (TabMode) -> Void
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Spacer(minLength: 8)
-
-            OutlineButton(controller: controller) { index, _ in
-                onSelectHeading(index)
-            }
-
-            if isKanban {
-                KanbanModeSwitcher(activeMode: .preview, onSelectMode: onSelectMode)
-            } else {
-                ModeToggleButton(
-                    title: "Edit",
-                    systemImage: "pencil",
-                    helpText: "Switch to Editor (⌘⇧P)",
-                    action: { onSelectMode(.edit) }
-                )
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 34)
-        .background(Color(nsColor: .windowBackgroundColor))
+        insertImage(fromPath: url.path)
     }
 }
 
@@ -337,19 +247,10 @@ struct BoardToolbar: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 34)
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
 // MARK: - Toolbar Controls
-
-private struct ToolbarSectionDivider: View {
-    var body: some View {
-        Divider()
-            .frame(height: 16)
-            .padding(.horizontal, 3)
-    }
-}
 
 private struct FormatIconButton: View {
     let systemImage: String
@@ -365,7 +266,7 @@ private struct FormatIconButton: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+                .foregroundStyle(isActive ? Color.accentColor : Color("SidebarMuted"))
                 .frame(width: 26, height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -553,43 +454,6 @@ private struct KanbanModeSwitcher: View {
     }
 }
 
-private struct ModeToggleButton: View {
-    let title: String
-    let systemImage: String
-    let helpText: String
-    let action: () -> Void
-
-    @State private var isHovered: Bool = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 11, weight: .medium))
-                Text(title)
-                    .font(.callout)
-            }
-            .foregroundStyle(Color.primary)
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(isHovered ? Color.primary.opacity(0.08) : Color.primary.opacity(0.04))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            isHovered = hovering
-        }
-        .help(helpText)
-    }
-}
-
 // MARK: - Table Insert Popover
 
 private struct TableInsertPopover: View {
@@ -613,6 +477,7 @@ private struct TableInsertPopover: View {
                             .foregroundStyle(Color.secondary)
                     }
                 }
+                .accessibilityLabel("Rows")
 
                 Stepper(value: $cols, in: 1...20) {
                     HStack {
@@ -623,6 +488,7 @@ private struct TableInsertPopover: View {
                             .foregroundStyle(Color.secondary)
                     }
                 }
+                .accessibilityLabel("Columns")
             }
 
             Text("\(rows) × \(cols), plus a header row")

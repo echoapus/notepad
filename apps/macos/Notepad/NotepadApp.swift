@@ -135,77 +135,7 @@ struct NotepadApp: App {
                 .disabled(abs(appState.editorFontSize - AppState.defaultEditorFontSize) < 0.01)
             }
 
-            CommandMenu("Format") {
-                Group {
-                    Button("Bold") {
-                        appState.applyFormatToActiveEditor(.bold)
-                    }
-                    .keyboardShortcut("b", modifiers: .command)
-                    .disabled(!appState.canFormatActiveEditor)
-
-                    Button("Italic") {
-                        appState.applyFormatToActiveEditor(.italic)
-                    }
-                    .keyboardShortcut("i", modifiers: .command)
-                    .disabled(!appState.canFormatActiveEditor)
-
-                    Button("Strikethrough") {
-                        appState.applyFormatToActiveEditor(.strikethrough)
-                    }
-                    .keyboardShortcut("x", modifiers: [.command, .shift])
-                    .disabled(!appState.canFormatActiveEditor)
-
-                    Button("Inline Code") {
-                        appState.applyFormatToActiveEditor(.inlineCode)
-                    }
-                    .keyboardShortcut("i", modifiers: [.command, .shift])
-                    .disabled(!appState.canFormatActiveEditor)
-                }
-
-                Divider()
-
-                Group {
-                    Button("Heading 1") {
-                        appState.applyFormatToActiveEditor(.heading(level: 1))
-                    }
-                    .keyboardShortcut("1", modifiers: .command)
-                    .disabled(!appState.canFormatActiveEditor)
-
-                    Button("Heading 2") {
-                        appState.applyFormatToActiveEditor(.heading(level: 2))
-                    }
-                    .keyboardShortcut("2", modifiers: .command)
-                    .disabled(!appState.canFormatActiveEditor)
-
-                    Button("Heading 3") {
-                        appState.applyFormatToActiveEditor(.heading(level: 3))
-                    }
-                    .keyboardShortcut("3", modifiers: .command)
-                    .disabled(!appState.canFormatActiveEditor)
-
-                    Button("Body") {
-                        appState.applyFormatToActiveEditor(.heading(level: 0))
-                    }
-                    .keyboardShortcut("0", modifiers: [.command, .option])
-                    .disabled(!appState.canFormatActiveEditor)
-                }
-
-                Divider()
-
-                Group {
-                    Button("Insert Link") {
-                        appState.applyFormatToActiveEditor(.link)
-                    }
-                    .keyboardShortcut("k", modifiers: .command)
-                    .disabled(!appState.canFormatActiveEditor)
-
-                    Button("Insert Code Block") {
-                        appState.applyCodeBlockWithLastLanguage()
-                    }
-                    .keyboardShortcut("c", modifiers: [.command, .shift])
-                    .disabled(!appState.canFormatActiveEditor)
-                }
-            }
+            FormatCommands(appState: appState, syncController: syncController)
         }
 
         Settings {
@@ -273,5 +203,129 @@ private struct NotepadWindowCommands: Commands {
         guard let window = NSApp.keyWindow else { return false }
         return isNotepadWindow == true && window.isMainWindow
             && window.attachedSheet == nil && appState.selectedTab != nil
+    }
+}
+
+@MainActor
+private struct FormatCommands: Commands {
+    @ObservedObject var appState: AppState
+    @ObservedObject var syncController: SyncController
+    @FocusedValue(\.insertTable) private var insertTable
+
+    var body: some Commands {
+        CommandMenu("Format") {
+            Group {
+                Button("Bold") {
+                    appState.applyFormatToActiveEditor(.bold)
+                }
+                .keyboardShortcut("b", modifiers: .command)
+                .disabled(!appState.canFormatActiveEditor)
+
+                Button("Italic") {
+                    appState.applyFormatToActiveEditor(.italic)
+                }
+                .keyboardShortcut("i", modifiers: .command)
+                .disabled(!appState.canFormatActiveEditor)
+
+                Button("Strikethrough") {
+                    appState.applyFormatToActiveEditor(.strikethrough)
+                }
+                .keyboardShortcut("x", modifiers: [.command, .shift])
+                .disabled(!appState.canFormatActiveEditor)
+
+                Button("Inline Code") {
+                    appState.applyFormatToActiveEditor(.inlineCode)
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+                .disabled(!appState.canFormatActiveEditor)
+            }
+
+            Divider()
+
+            Group {
+                Button("Heading 1") {
+                    appState.applyFormatToActiveEditor(.heading(level: 1))
+                }
+                .keyboardShortcut("1", modifiers: .command)
+                .disabled(!appState.canFormatActiveEditor)
+
+                Button("Heading 2") {
+                    appState.applyFormatToActiveEditor(.heading(level: 2))
+                }
+                .keyboardShortcut("2", modifiers: .command)
+                .disabled(!appState.canFormatActiveEditor)
+
+                Button("Heading 3") {
+                    appState.applyFormatToActiveEditor(.heading(level: 3))
+                }
+                .keyboardShortcut("3", modifiers: .command)
+                .disabled(!appState.canFormatActiveEditor)
+
+                Button("Body") {
+                    appState.applyFormatToActiveEditor(.heading(level: 0))
+                }
+                .keyboardShortcut("0", modifiers: [.command, .option])
+                .disabled(!appState.canFormatActiveEditor)
+            }
+
+            Divider()
+
+            Group {
+                Button("Bulleted List") {
+                    appState.applyFormatToActiveEditor(.bulletList)
+                }
+                .disabled(!appState.canFormatActiveEditor)
+
+                Button("Numbered List") {
+                    appState.applyFormatToActiveEditor(.numberedList)
+                }
+                .disabled(!appState.canFormatActiveEditor)
+
+                Button("Todo List") {
+                    appState.applyFormatToActiveEditor(.taskList)
+                }
+                .disabled(!appState.canFormatActiveEditor)
+
+                Button("Block Quote") {
+                    appState.applyFormatToActiveEditor(.quote)
+                }
+                .disabled(!appState.canFormatActiveEditor)
+            }
+
+            Divider()
+
+            Group {
+                Button("Insert Link") {
+                    appState.applyFormatToActiveEditor(.link)
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .disabled(!appState.canFormatActiveEditor)
+
+                Button("Insert Image…") {
+                    appState.activeEditorController?.chooseImageToInsert()
+                }
+                .disabled(!canInsert || syncController.status == .syncing)
+
+                Button("Insert Table…") {
+                    insertTable?()
+                }
+                .disabled(!canInsert || insertTable == nil)
+
+                Button("Insert Code Block") {
+                    appState.applyCodeBlockWithLastLanguage()
+                }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .disabled(!appState.canFormatActiveEditor)
+
+                Button("Insert Mermaid Flowchart") {
+                    appState.applyFormatToActiveEditor(.mermaid)
+                }
+                .disabled(!canInsert)
+            }
+        }
+    }
+
+    private var canInsert: Bool {
+        appState.canFormatActiveEditor && appState.activeEditorController?.isLoaded == true
     }
 }
