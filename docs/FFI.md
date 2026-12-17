@@ -159,6 +159,8 @@ WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_
 
 ## 4. 編輯器
 
+`body_start_utf16(text: String) -> u32`（Swift：`bodyStartUtf16(text:)`）回傳完整原文中 front matter 結束後的 UTF-16 位置，包含結束分隔線的換行（LF 或 CRLF）。只有 front matter 時回傳原文結尾的位置；沒有閉合區塊時回傳 0。此 API 尚未建置或測試。
+
 同步期間的編輯器三方合併使用 `merge_note_text(base, local, remote) -> NoteTextMerge`（Swift：`mergeNoteText(base:local:remote:)`）。`NoteTextMerge` 有 `text: String`、`conflicted: bool`（Swift `Bool`）；三個輸入都是完整筆記文字，含 front matter。沿用同步引擎的 `notepad_merge`，先正規化 UTF-8 文字的 BOM 與換行；衝突時 `text` 含 diff3 標記，介面不得寫入此文字，須保留本機草稿並顯示既有衝突提示。此 API 尚未建置或測試。
 
 ```rust

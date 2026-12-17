@@ -784,33 +784,18 @@ impl<'a> Highlighter<'a> {
 ///
 /// 僅比對檔案第 1 行開頭為 `---` 且後續有單獨一行 `---` 或 `...` 關閉的區塊。
 fn detect_front_matter(text: &str) -> Option<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let first_line_end = if bytes.starts_with(b"---\n") {
-        4
-    } else if bytes.starts_with(b"---\r\n") {
-        5
-    } else {
+    let (first, rest) = text.split_once('\n')?;
+    if first.trim_end_matches([' ', '\t', '\r']) != "---" {
         return None;
-    };
+    }
 
-    let mut pos = first_line_end;
-    while pos < text.len() {
-        let rest = &text[pos..];
-        let (line, line_end_no_nl, next_pos) = match rest.find('\n') {
-            Some(idx) => {
-                let raw_line = &rest[..idx];
-                let trimmed_len = raw_line.strip_suffix('\r').map_or(raw_line.len(), str::len);
-                (&raw_line[..trimmed_len], pos + trimmed_len, pos + idx + 1)
-            }
-            None => {
-                let trimmed_len = rest.strip_suffix('\r').map_or(rest.len(), str::len);
-                (&rest[..trimmed_len], pos + trimmed_len, text.len())
-            }
-        };
-        if line == "---" || line == "..." {
-            return Some((line_end_no_nl, next_pos));
+    let mut pos = first.len() + 1;
+    for line in rest.split_inclusive('\n') {
+        let visible = line.trim_end_matches(['\n', '\r']);
+        if matches!(visible.trim_end_matches([' ', '\t']), "---" | "...") {
+            return Some((pos + visible.len(), pos + line.len()));
         }
-        pos = next_pos;
+        pos += line.len();
     }
     None
 }

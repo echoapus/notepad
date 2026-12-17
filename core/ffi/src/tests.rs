@@ -15,6 +15,31 @@ const DEFAULT_DELETION_LIMIT: DeletionLimit = DeletionLimit {
 };
 
 #[test]
+fn body_start_matches_front_matter_highlighting_in_utf16() {
+    for (header, ending) in [
+        ("---\ntitle: 甲😀\n---\n", "\n"),
+        ("--- \r\ntitle: 甲😀\r\n...\t\r\n", "\r\n"),
+        ("---\ntitle: 甲😀\n---", ""),
+    ] {
+        let body = if ending.is_empty() { "" } else { "\n# Body" };
+        let text = format!("{header}{body}");
+        assert_eq!(
+            body_start_utf16(text.clone()),
+            count_u32(header.encode_utf16().count())
+        );
+        let visible = header.strip_suffix(ending).unwrap();
+        let result = highlight(text, "default-light".into());
+        assert!(result.spans.iter().any(|span| {
+            span.kind == SpanKind::FrontMatter
+                && span.end == count_u32(visible.encode_utf16().count())
+        }));
+    }
+    for text in ["", "# Body", "---\nmissing close", "x\n---\n---", "---"] {
+        assert_eq!(body_start_utf16(text.into()), 0);
+    }
+}
+
+#[test]
 fn note_text_merge_reports_clean_conflict_and_identical_edits() {
     let clean = merge_note_text(
         "A\nB\nC\n".into(),
@@ -92,6 +117,26 @@ fn conditional_save_preserves_changed_disk_content() {
         .save_note_if_unchanged(note.id.clone(), "舊內容".into(), original)
         .is_err());
     assert_eq!(core.read_note(note.id).unwrap().text, saved.text);
+}
+
+#[test]
+fn conditional_body_save_preserves_existing_header_bytes() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let note = core.create_note("Title".into(), String::new()).unwrap();
+    let path = scratch.0.join("vault").join(note.path);
+    let header = format!(
+        "---\ntitle:  'Title'\ncreated: {}\ncustom: 甲😀\n...\t",
+        note.created
+    );
+    fs::write(&path, &header).unwrap();
+    let text = format!("{header}\nBody\n");
+
+    let saved = core
+        .save_note_if_unchanged(note.id, text.clone(), header)
+        .unwrap();
+    assert_eq!(saved.text, text);
+    assert_eq!(fs::read(&path).unwrap().as_slice(), text.as_bytes());
 }
 
 #[test]

@@ -68,6 +68,8 @@ struct SaveSmoke {
         }
         precondition(recovered)
 
+        try await checkHiddenNoteProperties(core: core, directory: directory)
+
         let code = "😀\n```\n甲\n```\n" as NSString
         let boxes = highlight(text: code as String, themeId: "default-light").codeBoxes
         precondition(EditorKeyHandler.isSelectionInsideCodeBox(
@@ -89,5 +91,99 @@ struct SaveSmoke {
         precondition(FloatingFormatBar.frame(from: .zero, to: .zero, in: viewport) == nil)
 
         print("SaveSmoke passed")
+    }
+
+    @MainActor
+    private static func checkHiddenNoteProperties(core: NotepadCore, directory: URL) async throws {
+        let note = try core.createNote(title: "Properties", notebook: "")
+        let file = directory.appendingPathComponent(note.path)
+        let header = "---\ntitle:  'Properties' # original spelling\ncreated: \(note.created)\ncustom: 甲😀\n...\t"
+        try Data(header.utf8).write(to: file, options: .atomic)
+
+        let editor = EditorController(noteID: note.id, core: core, themeID: "default-light")
+        let frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        let view = MarkdownNSTextView(usingTextLayoutManager: true)
+        view.frame = frame
+        view.allowsUndo = true
+        view.isRichText = false
+        let scroll = NSScrollView(frame: frame)
+        scroll.documentView = view
+        window.contentView = scroll
+        let coordinator = MarkdownEditorView.Coordinator()
+        view.delegate = coordinator
+        coordinator.attach(
+            textView: view, scrollView: scroll, to: editor,
+            initialScrollPosition: 0, onScrollPositionChange: nil
+        )
+        defer { coordinator.detach() }
+        editor.loadIfNeeded()
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        precondition(editor.isLoaded)
+        window.makeFirstResponder(view)
+        guard let undo = view.undoManager else { fatalError("missing undo manager") }
+        undo.groupsByEvent = false
+        func edit(_ change: () -> Void) {
+            undo.beginUndoGrouping()
+            change()
+            view.breakUndoCoalescing()
+            undo.endUndoGrouping()
+        }
+
+        let bodyStart = header.utf16.count
+        precondition(view.string == header && editor.bodyStart == bodyStart)
+        precondition(view.selectedRange() == NSRange(location: bodyStart, length: 0))
+        view.setSelectedRange(NSRange(location: 0, length: 1))
+        precondition(view.selectedRange() == NSRange(location: bodyStart, length: 0))
+        precondition(!view.shouldChangeText(in: NSRange(location: 0, length: 1), replacementString: "x"))
+        editor.toggleNoteProperties()
+        view.setSelectedRange(NSRange(location: 0, length: 1))
+        precondition(view.selectedRange() == NSRange(location: 0, length: 1))
+        editor.toggleNoteProperties()
+        precondition(view.selectedRange() == NSRange(location: bodyStart, length: 0))
+        view.deleteBackward(nil)
+        precondition(view.string == header)
+
+        edit { view.insertText("Typed", replacementRange: view.selectedRange()) }
+        precondition(view.string == header + "\nTyped")
+        undo.undo()
+        precondition(view.string == header)
+        undo.redo()
+        precondition(view.string == header + "\nTyped")
+
+        view.selectAll(nil)
+        precondition(view.selectedRange() == NSRange(location: bodyStart + 1, length: 5))
+        edit { view.deleteBackward(nil) }
+        precondition(view.string == header + "\n")
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        pasteboard.setString("Pasted\n", forType: .string)
+        edit { precondition(view.readSelection(from: pasteboard, type: .string)) }
+        precondition(view.string == header + "\nPasted\n")
+        precondition(editor.flushSaveSync())
+        let saved = try Data(contentsOf: file)
+        precondition(saved == Data((header + "\nPasted\n").utf8))
+
+        EditorController.isSyncLocked = true
+        edit {
+            view.insertText("Local\n", replacementRange: NSRange(location: view.string.utf16.count, length: 0))
+        }
+        EditorController.isSyncLocked = false
+        let remoteHeader = header.replacingOccurrences(of: "custom: 甲😀", with: "custom: Remote")
+        try Data((remoteHeader + "\nPasted\n").utf8).write(to: file, options: .atomic)
+        undo.beginUndoGrouping()
+        await editor.reconcileAfterSync()
+        undo.endUndoGrouping()
+        let merged = remoteHeader + "\nPasted\nLocal\n"
+        precondition(view.string == merged && editor.bodyStart == (remoteHeader + "\n").utf16.count)
+        precondition(editor.flushSaveSync())
+        let savedMerge = try Data(contentsOf: file)
+        precondition(savedMerge == Data(merged.utf8))
+        undo.undo()
+        precondition(view.string == header + "\nPasted\nLocal\n")
+        undo.redo()
+        precondition(view.string == merged)
     }
 }

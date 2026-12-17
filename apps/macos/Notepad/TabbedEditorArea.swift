@@ -172,14 +172,39 @@ private struct DiskConflictBanner: View {
 
 private struct EditorTabContentView: View {
     @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var syncController: SyncController
+    @State private var isEditingTitle = false
 
     let tab: NoteTab
     @ObservedObject var controller: EditorController
+
+    private var titleIsLocked: Bool {
+        syncController.status == .syncing || appState.isSyncing || controller.isNotebookChangeLocked
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             EditorHeader(controller: controller, tab: tab) { _, item in
                 controller.reveal(utf16Offset: Int(item.utf16Offset))
+            }
+
+            if controller.isLoaded, isEditingTitle || !controller.titleIsFirstHeading(tab.title) {
+                GeometryReader { geometry in
+                    NoteTitleField(
+                        title: tab.title,
+                        isLocked: titleIsLocked,
+                        controller: controller,
+                        isEditing: $isEditingTitle,
+                        onCommit: { draft in
+                            appState.renameNote(id: tab.noteID, newTitle: draft) { [weak controller = controller] in
+                                if controller?.pendingTitleDraft == nil { controller?.pendingTitleDraft = draft }
+                            }
+                        }
+                    )
+                    .padding(.horizontal, controller.titleColumnInset(for: geometry.size.width))
+                }
+                .frame(height: 40)
+                .padding(.top, 12)
             }
 
             ZStack {
@@ -217,6 +242,113 @@ private struct EditorTabContentView: View {
                 LinkedFromView(noteID: tab.noteID, isEditing: true)
                     .id(tab.noteID)
             }
+        }
+    }
+}
+
+private struct NoteTitleField: NSViewRepresentable {
+    let title: String
+    let isLocked: Bool
+    let controller: EditorController
+    @Binding var isEditing: Bool
+    let onCommit: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.setAccessibilityLabel("Note Title")
+        field.font = .systemFont(ofSize: 30, weight: .bold)
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.isEditable = true
+        field.isSelectable = true
+        field.cell?.usesSingleLineMode = true
+        field.lineBreakMode = .byTruncatingTail
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        field.textColor = NSColor(hex: controller.palette.foreground) ?? .labelColor
+        field.isEnabled = !isLocked
+        field.currentEditor()?.isEditable = !isLocked
+        if field.currentEditor() == nil {
+            field.stringValue = controller.pendingTitleDraft ?? title
+        }
+        if !isLocked, controller.shouldFocusNewNoteTitle || controller.shouldCommitTitleAfterUnlock {
+            DispatchQueue.main.async { [weak field, weak coordinator] in
+                guard let field, let coordinator, field.window != nil, field.isEnabled else { return }
+                let parent = coordinator.parent
+                guard !parent.isLocked else { return }
+                if parent.controller.shouldCommitTitleAfterUnlock,
+                   let draft = parent.controller.pendingTitleDraft, field.currentEditor() == nil {
+                    parent.controller.shouldCommitTitleAfterUnlock = false
+                    parent.controller.pendingTitleDraft = nil
+                    if draft != parent.title { parent.onCommit(draft) }
+                }
+                if parent.controller.shouldFocusNewNoteTitle {
+                    parent.controller.shouldFocusNewNoteTitle = false
+                    field.selectText(nil)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: NoteTitleField
+        private var originalTitle: String?
+
+        init(_ parent: NoteTitleField) { self.parent = parent }
+
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            originalTitle = parent.title
+            parent.isEditing = true
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            defer {
+                originalTitle = nil
+                parent.isEditing = false
+                field.stringValue = parent.controller.pendingTitleDraft ?? parent.title
+            }
+            guard let originalTitle else { return }
+            let draft = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            parent.controller.pendingTitleDraft = nil
+            parent.controller.shouldCommitTitleAfterUnlock = false
+            guard draft != originalTitle.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            guard !draft.isEmpty, draft != parent.title else { return }
+            if parent.isLocked {
+                parent.controller.shouldCommitTitleAfterUnlock = true
+                parent.controller.pendingTitleDraft = draft
+            } else {
+                parent.onCommit(draft)
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard !textView.hasMarkedText() else { return false }
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)):
+                if originalTitle == nil, textView.string == parent.controller.pendingTitleDraft {
+                    originalTitle = parent.title
+                }
+                parent.controller.reveal(utf16Offset: parent.controller.bodyStart)
+            case #selector(NSResponder.cancelOperation(_:)):
+                originalTitle = nil
+                parent.controller.shouldCommitTitleAfterUnlock = false
+                parent.controller.pendingTitleDraft = nil
+                parent.controller.reveal(utf16Offset: parent.controller.bodyStart)
+            default:
+                return false
+            }
+            return true
         }
     }
 }
@@ -308,6 +440,7 @@ private struct PreviewTabContentView: View {
                         tabID: tab.id,
                         noteID: tab.noteID,
                         noteTitle: tab.title,
+                        showsNoteTitle: !controller.titleIsFirstHeading(tab.title),
                         markdown: controller.text,
                         themeID: appState.themeID,
                         vaultPath: vaultPath,

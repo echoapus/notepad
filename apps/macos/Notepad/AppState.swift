@@ -1432,6 +1432,9 @@ final class AppState: ObservableObject {
                 guard self.core === core else { return }
                 if self.findNote(id: summary.id) == nil { self.notes.append(summary) }
                 // 新筆記是空白的，一律用編輯模式開啟
+                if summary.title == "Untitled Note" {
+                    self.editorController(for: summary.id)?.shouldFocusNewNoteTitle = true
+                }
                 self.openNote(summary, initialMode: .edit)
                 self.reloadTree()
                 self.syncController?.noteEdited()
@@ -1521,20 +1524,35 @@ final class AppState: ObservableObject {
         }
     }
 
-    func renameNote(id: String, newTitle: String) {
+    func renameNote(id: String, newTitle: String, onFailure: (() -> Void)? = nil) {
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        performVaultChange(noteIDs: [id], refreshEditors: true, onSuccess: { updated in
-            if let index = self.tabs.firstIndex(where: { $0.id == id }) {
-                self.tabs[index].title = updated.title
-                self.persistTabs()
+        var didRename = false
+        let task = performVaultChange(
+            noteIDs: [id], refreshEditors: true, canWrite: { !self.isSyncing },
+            onSuccess: { updated in
+                didRename = true
+                if let controller = self.editorControllers[id] {
+                    controller.pendingTitleDraft = nil
+                    controller.shouldCommitTitleAfterUnlock = false
+                }
+                if let index = self.tabs.firstIndex(where: { $0.id == id }) {
+                    self.tabs[index].title = updated.title
+                    self.persistTabs()
+                }
+                if let closedIndex = self.recentlyClosedTabs.firstIndex(where: { $0.id == id }) {
+                    self.recentlyClosedTabs[closedIndex].title = updated.title
+                }
             }
-            if let closedIndex = self.recentlyClosedTabs.firstIndex(where: { $0.id == id }) {
-                self.recentlyClosedTabs[closedIndex].title = updated.title
-            }
-        }) { core in
+        ) { core in
             try core.renameNote(id: id, title: trimmed)
+        }
+        if let onFailure {
+            Task {
+                await task?.value
+                if !didRename { onFailure() }
+            }
         }
     }
 

@@ -231,7 +231,7 @@ impl Vault {
     pub fn save_note(&self, id: NoteId, text: &str) -> Result<()> {
         let _guard = self.lock()?;
         let note = self.read_note(id)?;
-        self.save_note_from(&note, text)
+        self.save_note_from(&note, text, false)
     }
 
     pub fn save_note_if_unchanged(&self, id: NoteId, text: &str, expected: &str) -> Result<Note> {
@@ -243,14 +243,29 @@ impl Vault {
             )
             .into());
         }
-        self.save_note_from(&note, text)?;
+        self.save_note_from(&note, text, true)?;
         self.read_note(id)
     }
 
-    fn save_note_from(&self, note: &Note, text: &str) -> Result<()> {
+    fn save_note_from(
+        &self,
+        note: &Note,
+        text: &str,
+        preserve_unchanged_header: bool,
+    ) -> Result<()> {
         let text = normalize(text);
         let parsed = FrontMatter::parse(&text);
         let previous = FrontMatter::parse(&note.text);
+        // Keep an existing note's properties verbatim when a conditional save edits only the body.
+        if preserve_unchanged_header && previous.title.is_some() && previous.created.is_some() {
+            let old_header = &note.text[..note.text.len() - previous.body.len()];
+            let new_header = &text[..text.len() - parsed.body.len()];
+            let added_separator =
+                !old_header.ends_with('\n') && new_header.strip_suffix('\n') == Some(old_header);
+            if old_header == new_header || added_separator {
+                return Ok(fs::atomic_write(&self.path(&note.path)?, text.as_bytes())?);
+            }
+        }
         let title = parsed.title.as_deref().unwrap_or(&note.title);
         let created = parsed.created.as_deref().unwrap_or(&note.created);
         let saved = if parsed.body == text && previous.body != note.text {

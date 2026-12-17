@@ -18,6 +18,8 @@ final class MarkdownNSTextView: NSTextView {
     var onSelectCodeBoxLanguage: ((CodeBoxRange, String) -> Void)?
     var onImportImageFiles: (([URL], Int?) -> Void)?
     var onImportImageData: ((Data, Int?) -> Void)?
+    var hiddenBodyStart = 0
+    private var isReplacingDocument = false
 
     private(set) var limitLineWidth: Bool = true
     private(set) var maxLineWidthChars: Int = defaultMaxLineWidthChars
@@ -51,6 +53,55 @@ final class MarkdownNSTextView: NSTextView {
         }
     }
 
+    func bodySelection(_ range: NSRange) -> NSRange {
+        guard range.location != NSNotFound, range.location < hiddenBodyStart else { return range }
+        let start = min(hiddenBodyStart, (string as NSString).length)
+        return NSRange(location: start, length: max(0, NSMaxRange(range) - start))
+    }
+
+    override func setSelectedRange(_ charRange: NSRange) {
+        super.setSelectedRange(bodySelection(charRange))
+    }
+
+    override func showFindIndicator(for charRange: NSRange) {
+        super.showFindIndicator(for: bodySelection(charRange))
+    }
+
+    override func setSelectedRanges(
+        _ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool
+    ) {
+        super.setSelectedRanges(bodySelections(ranges), affinity: affinity, stillSelecting: stillSelecting)
+    }
+
+    func bodySelections(_ ranges: [NSValue]) -> [NSValue] {
+        guard hiddenBodyStart > 0, let first = ranges.first else { return ranges }
+        let clamped = ranges.map { NSValue(range: bodySelection($0.rangeValue)) }
+            .filter { $0.rangeValue.length > 0 }
+        return clamped.isEmpty ? [NSValue(range: bodySelection(first.rangeValue))] : clamped
+    }
+
+    private func needsBodySeparator(at location: Int) -> Bool {
+        hiddenBodyStart > 0 && location == hiddenBodyStart
+            && location == (string as NSString).length
+            && (string as NSString).character(at: location - 1) != 10
+    }
+
+    private func bodySeparator(for replacement: String, at location: Int) -> String {
+        if needsBodySeparator(at: location), !replacement.isEmpty,
+           !replacement.hasPrefix("\n"), !replacement.hasPrefix("\r\n") {
+            return "\n"
+        }
+        return ""
+    }
+
+    func allowsBodyEdit(in range: NSRange, replacement: String?) -> Bool {
+        if isReplacingDocument || undoManager?.isUndoing == true || undoManager?.isRedoing == true {
+            return true
+        }
+        return range.location >= hiddenBodyStart
+            && bodySeparator(for: replacement ?? "", at: range.location).isEmpty
+    }
+
     func updateCodeBoxes(_ boxes: [CodeBoxRange], isUpToDate: Bool = true) {
         codeBoxes = boxes
         isCodeBoxesUpToDate = isUpToDate
@@ -76,7 +127,9 @@ final class MarkdownNSTextView: NSTextView {
     func applyUndoSafeEdit(
         in replaceRange: NSRange,
         replacement: String,
-        newSelection: NSRange
+        newSelection: NSRange,
+        replacingDocument: Bool = false,
+        scrollToSelection: Bool = true
     ) -> Bool {
         guard isEditable else { return false }
         let currentLength = (string as NSString).length
@@ -84,18 +137,30 @@ final class MarkdownNSTextView: NSTextView {
         let safeLen = max(0, min(replaceRange.length, currentLength - safeLoc))
         let safeRange = NSRange(location: safeLoc, length: safeLen)
 
-        guard shouldChangeText(in: safeRange, replacementString: replacement) else {
-            return false
+        let separator = replacingDocument ? "" : bodySeparator(for: replacement, at: safeLoc)
+        let inserted = separator + replacement
+        isReplacingDocument = replacingDocument
+        let canChange = shouldChangeText(in: safeRange, replacementString: inserted)
+        isReplacingDocument = false
+        guard canChange else { return false }
+        let insertsAtBoundary = !replacingDocument && safeLoc == hiddenBodyStart && hiddenBodyStart > 0
+        if insertsAtBoundary {
+            formatBarController?.restoreBodyTypingAttributes()
         }
-        replaceCharacters(in: safeRange, with: replacement)
+        replaceCharacters(in: safeRange, with: inserted)
+        if insertsAtBoundary, !inserted.isEmpty {
+            textStorage?.setAttributes(
+                typingAttributes, range: NSRange(location: safeLoc, length: inserted.utf16.count)
+            )
+        }
         didChangeText()
 
         let updatedLength = (string as NSString).length
-        let selLoc = max(0, min(newSelection.location, updatedLength))
+        let selLoc = max(0, min(newSelection.location + separator.utf16.count, updatedLength))
         let selLen = max(0, min(newSelection.length, updatedLength - selLoc))
-        let clampedSelection = NSRange(location: selLoc, length: selLen)
+        let clampedSelection = bodySelection(NSRange(location: selLoc, length: selLen))
         setSelectedRange(clampedSelection)
-        scrollRangeToVisible(clampedSelection)
+        if scrollToSelection { scrollRangeToVisible(clampedSelection) }
         return true
     }
 
@@ -291,6 +356,16 @@ final class MarkdownNSTextView: NSTextView {
         super.paste(sender)
     }
 
+    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        let range = selectedRange()
+        if isEditable, needsBodySeparator(at: range.location), type == .string,
+           let plainText = pasteboard.string(forType: type), !plainText.isEmpty {
+            insertText(plainText, replacementRange: range)
+            return string.utf16.count > range.location
+        }
+        return super.readSelection(from: pasteboard, type: type)
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         if isEditable, EditorImagePasteboard.hasImportableImage(in: sender.draggingPasteboard) {
             let dropIndex = insertionIndex(for: sender)
@@ -349,6 +424,14 @@ final class MarkdownNSTextView: NSTextView {
         }
         clearImageDropIndicator()
         isHandlingImageDrop = false
+        if isEditable {
+            let dropIndex = insertionIndex(for: sender)
+            if needsBodySeparator(at: dropIndex),
+               let plainText = sender.draggingPasteboard.string(forType: .string), !plainText.isEmpty {
+                insertText(plainText, replacementRange: NSRange(location: dropIndex, length: 0))
+                return string.utf16.count > dropIndex
+            }
+        }
         return super.performDragOperation(sender)
     }
 
@@ -365,7 +448,7 @@ final class MarkdownNSTextView: NSTextView {
         let viewPoint = convert(sender.draggingLocation, from: nil)
         let rawIndex = characterIndexForInsertion(at: viewPoint)
         let maxLength = (string as NSString).length
-        return max(0, min(rawIndex, maxLength))
+        return max(hiddenBodyStart, min(rawIndex, maxLength))
     }
 
     private func clearImageDropIndicator() {
@@ -658,9 +741,50 @@ final class MarkdownNSTextView: NSTextView {
         performFloatingFormatCommand(.heading(level: UInt8(item.tag)))
     }
 
+    override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        let range = inputRange(replacementRange)
+        guard range.location >= hiddenBodyStart else { return }
+        if hiddenBodyStart > 0, range.location == hiddenBodyStart, !hasMarkedText() {
+            formatBarController?.restoreBodyTypingAttributes()
+        }
+        if let plainText = (insertString as? NSAttributedString)?.string ?? (insertString as? String),
+           !bodySeparator(for: plainText, at: range.location).isEmpty {
+            super.insertText("\n" + plainText, replacementRange: range)
+        } else {
+            super.insertText(insertString, replacementRange: replacementRange)
+        }
+    }
+
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         dismissFloatingFormatBar()
+        var range = inputRange(replacementRange)
+        guard range.location >= hiddenBodyStart else { return }
+        if hiddenBodyStart > 0, range.location == hiddenBodyStart, !hasMarkedText() {
+            formatBarController?.restoreBodyTypingAttributes()
+            let input = (string as? NSAttributedString)?.string ?? (string as? String ?? "")
+            if needsBodySeparator(at: range.location), !input.isEmpty {
+                // 換行須先成為一般文字，組字更新才能只取代正文。
+                super.insertText("\n", replacementRange: range)
+                guard !needsBodySeparator(at: range.location) else { return }
+                range.location += 1
+                super.setMarkedText(string, selectedRange: selectedRange, replacementRange: range)
+                return
+            }
+        }
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
+    private func inputRange(_ replacementRange: NSRange) -> NSRange {
+        if replacementRange.location != NSNotFound { return replacementRange }
+        return hasMarkedText() ? markedRange() : selectedRange()
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        if hiddenBodyStart > 0, !hasMarkedText(),
+           selectedRange() == NSRange(location: hiddenBodyStart, length: 0) {
+            return
+        }
+        super.deleteBackward(sender)
     }
 
     override func didChangeText() {
@@ -680,7 +804,11 @@ final class MarkdownNSTextView: NSTextView {
 
     override func selectAll(_ sender: Any?) {
         let selection = selectedRange()
-        super.selectAll(sender)
+        if hiddenBodyStart > 0 {
+            setSelectedRange(bodySelection(NSRange(location: 0, length: (string as NSString).length)))
+        } else {
+            super.selectAll(sender)
+        }
         if selection != selectedRange() { scheduleFloatingFormatBar() }
     }
 
@@ -741,6 +869,10 @@ final class MarkdownNSTextView: NSTextView {
     override func insertNewline(_ sender: Any?) {
         guard isEditable, !hasMarkedText() else {
             super.insertNewline(sender)
+            return
+        }
+        if needsBodySeparator(at: selectedRange().location) {
+            insertText("\n", replacementRange: selectedRange())
             return
         }
         let nsText = string as NSString
@@ -1086,7 +1218,6 @@ struct MarkdownEditorView: NSViewRepresentable {
             self.scrollView = nil
         }
 
-        /// 變更筆記本時暫停文字修改。
         @MainActor
         func textView(
             _ textView: NSTextView,
@@ -1094,6 +1225,30 @@ struct MarkdownEditorView: NSViewRepresentable {
             replacementString: String?
         ) -> Bool {
             controller?.isNotebookChangeLocked != true
+                && self.textView?.allowsBodyEdit(in: affectedCharRange, replacement: replacementString) != false
+        }
+
+        @MainActor
+        func textView(
+            _ textView: NSTextView,
+            shouldChangeTextInRanges affectedRanges: [NSValue],
+            replacementStrings: [String]?
+        ) -> Bool {
+            affectedRanges.enumerated().allSatisfy { index, range in
+                self.textView(
+                    textView, shouldChangeTextIn: range.rangeValue,
+                    replacementString: replacementStrings?[index]
+                )
+            }
+        }
+
+        @MainActor
+        func textView(
+            _ textView: NSTextView,
+            willChangeSelectionFromCharacterRanges oldSelectedCharRanges: [NSValue],
+            toCharacterRanges newSelectedCharRanges: [NSValue]
+        ) -> [NSValue] {
+            self.textView?.bodySelections(newSelectedCharRanges) ?? newSelectedCharRanges
         }
 
         @MainActor

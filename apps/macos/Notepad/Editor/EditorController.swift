@@ -41,7 +41,19 @@ final class EditorController: ObservableObject {
 
     // MARK: - Published State
 
-    @Published private(set) var text: String = ""
+    @Published private(set) var text: String = "" {
+        didSet {
+            bodyStart = Int(bodyStartUtf16(text: text))
+            firstHeadingTitle = nil
+        }
+    }
+    private(set) var bodyStart = 0
+    private var firstHeadingTitle: String?
+    @Published private(set) var showsNoteProperties = false
+    var shouldFocusNewNoteTitle = false
+    @Published var pendingTitleDraft: String?
+    var shouldCommitTitleAfterUnlock = false
+    private var hiddenBodyStart: Int { showsNoteProperties ? 0 : bodyStart }
     @Published var selection: NSRange = NSRange(location: 0, length: 0) {
         didSet {
             guard !isSyncingSelectionFromTextView else { return }
@@ -107,7 +119,7 @@ final class EditorController: ObservableObject {
             guard oldValue != editorFontFamily else { return }
             fontCache.removeAll()
             fontKeyByFont.removeAll()
-            applyTypingAttributes()
+            restoreBodyTypingAttributes()
             applyLineWidthConfigurationToTextView()
             if isLoaded {
                 scheduleHighlight(delayNanoseconds: 0)
@@ -124,7 +136,7 @@ final class EditorController: ObservableObject {
             guard abs(oldValue - baseFontSize) >= 0.01 else { return }
             fontCache.removeAll()
             fontKeyByFont.removeAll()
-            applyTypingAttributes()
+            restoreBodyTypingAttributes()
             applyLineWidthConfigurationToTextView()
             if isLoaded {
                 scheduleHighlight(delayNanoseconds: 0)
@@ -140,7 +152,7 @@ final class EditorController: ObservableObject {
                 return
             }
             guard abs(oldValue - lineSpacing) >= 0.001 else { return }
-            applyTypingAttributes()
+            restoreBodyTypingAttributes()
             applyParagraphStyleToExistingText()
             if isLoaded, textView?.hasMarkedText() == true {
                 scheduleHighlight(delayNanoseconds: 0)
@@ -229,7 +241,7 @@ final class EditorController: ObservableObject {
     private var lastSavedVersion: UInt64 = 0
     private let saveState = SaveState()
     private var inFlightSaveVersion: UInt64?
-    private(set) var isReconcilingSync = false
+    @Published private(set) var isReconcilingSync = false
     private var needsLoadAfterNotebookChange = false
     @Published var isNotebookChangeLocked = false {
         didSet {
@@ -414,7 +426,7 @@ final class EditorController: ObservableObject {
         }
 
         applyPaletteToViews()
-        applyTypingAttributes()
+        restoreBodyTypingAttributes()
         applyLineWidthConfigurationToTextView()
         applyTextInputOptionsToTextView()
 
@@ -490,6 +502,7 @@ final class EditorController: ObservableObject {
 
                 self.clearBoardUndoActions()
                 self.applyLoadedTextToTextView(resetUndo: true)
+                self.selection = self.clampedSelection()
                 self.restoreSelectionAndScroll()
                 self.scheduleHighlight(delayNanoseconds: 0)
                 self.scheduleFormatState(delayNanoseconds: 0)
@@ -599,26 +612,24 @@ final class EditorController: ObservableObject {
     }
 
     private func applyMergedText(_ merged: String) -> Bool {
+        let previousBodyStart = bodyStart
         guard let textView else {
             let oldSelection = selection
             replaceFullText(merged)
-            let length = (merged as NSString).length
-            let location = min(oldSelection.location, length)
-            selection = NSRange(location: location, length: min(oldSelection.length, length - location))
+            selection = restoredSelection(oldSelection, previousBodyStart: previousBodyStart)
             return true
         }
         let oldSelection = textView.selectedRange()
         let oldScroll = scrollView?.contentView.bounds.origin
         let length = (textView.string as NSString).length
         let range = NSRange(location: 0, length: length)
-        guard textView.shouldChangeText(in: range, replacementString: merged) else { return false }
-        textView.replaceCharacters(in: range, with: merged)
-        textView.didChangeText()
-        let newLength = (merged as NSString).length
-        let location = min(oldSelection.location, newLength)
-        let restored = NSRange(location: location, length: min(oldSelection.length, newLength - location))
-        textView.setSelectedRange(restored)
-        syncSelectionFromTextView(restored)
+        textView.breakUndoCoalescing()
+        guard textView.applyUndoSafeEdit(
+            in: range, replacement: merged, newSelection: oldSelection,
+            replacingDocument: true, scrollToSelection: false
+        ) else { return false }
+        textView.breakUndoCoalescing()
+        selection = restoredSelection(oldSelection, previousBodyStart: previousBodyStart)
         if let scrollView, let oldScroll {
             scrollView.contentView.scroll(to: oldScroll)
             scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -652,6 +663,9 @@ final class EditorController: ObservableObject {
 
     private func applyReloadedDocument(_ document: NoteDocument) {
         let previousSelection = selection
+        let previousBodyStart = bodyStart
+        pendingTitleDraft = nil
+        shouldCommitTitleAfterUnlock = false
         text = document.text
         if document.summary.modifiedUnix > 0 {
             lastSaved = Date(timeIntervalSince1970: TimeInterval(document.summary.modifiedUnix))
@@ -659,10 +673,7 @@ final class EditorController: ObservableObject {
         clearBoardUndoActions()
         applyLoadedTextToTextView(resetUndo: true)
 
-        let newLength = (document.text as NSString).length
-        let location = max(0, min(previousSelection.location, newLength))
-        let length = max(0, min(previousSelection.length, newLength - location))
-        selection = NSRange(location: location, length: length)
+        selection = restoredSelection(previousSelection, previousBodyStart: previousBodyStart)
         scheduleHighlight(delayNanoseconds: 0)
         scheduleFormatState(delayNanoseconds: 0)
     }
@@ -702,7 +713,7 @@ final class EditorController: ObservableObject {
         themeID = newThemeID
         palette = editorColors(themeId: newThemeID)
         applyPaletteToViews()
-        applyTypingAttributes()
+        restoreBodyTypingAttributes()
         if isLoaded {
             scheduleHighlight(delayNanoseconds: 0)
         }
@@ -715,7 +726,10 @@ final class EditorController: ObservableObject {
     // MARK: - Public Editing Hook (S2b / S2c)
 
     /// 套用來自核心 `applyFormat` 或看板操作等工具的文字修改（保留復原堆疊、排程字數統計與自動儲存）
-    func apply(_ edit: TextEdit, undoManager: UndoManager? = nil, actionName: String? = nil) {
+    private func apply(
+        _ edit: TextEdit, undoManager: UndoManager? = nil, actionName: String? = nil,
+        replacingDocument: Bool = false
+    ) {
         guard isLoaded, !isNotebookChangeLocked, (!Self.isSyncLocked || undoManager == nil) else { return }
 
         if let textView {
@@ -724,25 +738,23 @@ final class EditorController: ObservableObject {
             let end = max(start, min(Int(edit.end), currentLength))
             let replaceRange = NSRange(location: start, length: end - start)
 
-            if replaceRange.length > 0 || !edit.newText.isEmpty {
-                guard textView.shouldChangeText(in: replaceRange, replacementString: edit.newText) else {
-                    return
-                }
-                textView.replaceCharacters(in: replaceRange, with: edit.newText)
-                textView.didChangeText()
-            }
-
-            let newLength = (textView.string as NSString).length
-            let selStart = min(Int(edit.selStart), newLength)
-            let selEnd = max(selStart, min(Int(edit.selEnd), newLength))
+            let selStart = Int(edit.selStart)
+            let selEnd = max(selStart, Int(edit.selEnd))
             let newSelection = NSRange(location: selStart, length: selEnd - selStart)
-
-            textView.setSelectedRange(newSelection)
-            textView.scrollRangeToVisible(newSelection)
+            if replaceRange.length > 0 || !edit.newText.isEmpty {
+                guard textView.applyUndoSafeEdit(
+                    in: replaceRange, replacement: edit.newText, newSelection: newSelection,
+                    replacingDocument: replacingDocument
+                ) else { return }
+            } else {
+                let clamped = clampedSelection(newSelection)
+                textView.setSelectedRange(clamped)
+                textView.scrollRangeToVisible(clamped)
+            }
             if let window = textView.window, window.firstResponder !== textView {
                 window.makeFirstResponder(textView)
             }
-            syncSelectionFromTextView(newSelection)
+            syncSelectionFromTextView(textView.selectedRange())
             scheduleFormatState(delayNanoseconds: 0)
             return
         }
@@ -751,6 +763,7 @@ final class EditorController: ObservableObject {
         let nsText = previousText as NSString
         let currentLength = nsText.length
         let start = min(Int(edit.start), currentLength)
+        guard replacingDocument || start >= hiddenBodyStart else { return }
         let end = max(start, min(Int(edit.end), currentLength))
         let replaceRange = NSRange(location: start, length: end - start)
         let updatedText = nsText.replacingCharacters(in: replaceRange, with: edit.newText)
@@ -768,7 +781,7 @@ final class EditorController: ObservableObject {
             )
             undoManager.registerUndo(withTarget: self) { target in
                 MainActor.assumeIsolated {
-                    target.apply(undoEdit, undoManager: undoManager, actionName: actionName)
+                    target.apply(undoEdit, undoManager: undoManager, actionName: actionName, replacingDocument: true)
                 }
             }
             if let actionName, !undoManager.isUndoing && !undoManager.isRedoing {
@@ -800,7 +813,7 @@ final class EditorController: ObservableObject {
             selStart: 0,
             selEnd: 0
         )
-        apply(edit, undoManager: undoManager, actionName: actionName)
+        apply(edit, undoManager: undoManager, actionName: actionName, replacingDocument: true)
     }
 
     /// 執行格式工具列或快捷鍵指令並套用最小範圍替換
@@ -880,7 +893,7 @@ final class EditorController: ObservableObject {
         let replaceRange: NSRange
         if let utf16Offset {
             let maxLength = (text as NSString).length
-            let clamped = max(0, min(utf16Offset, maxLength))
+            let clamped = max(hiddenBodyStart, min(utf16Offset, maxLength))
             replaceRange = NSRange(location: clamped, length: 0)
         } else {
             replaceRange = clampedSelection()
@@ -952,12 +965,22 @@ final class EditorController: ObservableObject {
 
     func handleTextDidChange() {
         guard !isApplyingLoadedText, isLoaded, let textView else { return }
-        let updatedText = textView.string
-        text = updatedText
+        let previousHiddenStart = textView.hiddenBodyStart
+        text = textView.string
+        textView.hiddenBodyStart = hiddenBodyStart
+        if previousHiddenStart != hiddenBodyStart
+            || (editedSinceHighlight?.range.location ?? Int.max) < previousHiddenStart {
+            resetTextAttributes()
+        }
         editVersion &+= 1
         isDirty = true
         textView.isCodeBoxesUpToDate = false
 
+        let selection = textView.selectedRange()
+        let bodyRange = textView.bodySelection(selection)
+        if selection != bodyRange, !textView.hasMarkedText() {
+            textView.setSelectedRange(bodyRange)
+        }
         syncSelectionFromTextView(textView.selectedRange())
         scheduleHighlight(delayNanoseconds: Self.highlightDebounceNanoseconds)
         scheduleFormatState()
@@ -967,6 +990,9 @@ final class EditorController: ObservableObject {
     func handleSelectionDidChange() {
         guard let textView else { return }
         syncSelectionFromTextView(textView.selectedRange())
+        if hiddenBodyStart > 0, selection.location == hiddenBodyStart, !textView.hasMarkedText() {
+            restoreBodyTypingAttributes()
+        }
 
         if !textView.hasMarkedText(),
            let pending = pendingHighlightResult,
@@ -1322,11 +1348,24 @@ final class EditorController: ObservableObject {
         }
     }
 
-    private func clampedSelection() -> NSRange {
+    private func clampedSelection(_ range: NSRange? = nil) -> NSRange {
+        let range = range ?? selection
         let length = (text as NSString).length
-        let loc = max(0, min(selection.location, length))
-        let len = max(0, min(selection.length, length - loc))
+        let location = min(range.location, length)
+        let end = location + min(range.length, length - location)
+        let loc = max(hiddenBodyStart, location)
+        let len = max(0, end - loc)
         return NSRange(location: loc, length: len)
+    }
+
+    private func restoredSelection(_ previous: NSRange, previousBodyStart: Int) -> NSRange {
+        guard previousBodyStart > 0, bodyStart > 0, previous.location >= previousBodyStart else {
+            return clampedSelection(previous)
+        }
+        return clampedSelection(NSRange(
+            location: previous.location - previousBodyStart + bodyStart,
+            length: previous.length
+        ))
     }
 
     private func applyHighlightResult(_ result: HighlightResult, expectedText: String) {
@@ -1429,6 +1468,7 @@ final class EditorController: ObservableObject {
                 }
             }
 
+            collapseFrontMatter(in: textStorage, within: region)
             textStorage.endEditing()
         }
 
@@ -1615,11 +1655,70 @@ final class EditorController: ObservableObject {
 
     // MARK: - View Synchronization Helpers
 
+    func toggleNoteProperties() {
+        guard bodyStart > 0 else { return }
+        commitCompositionIfNeeded()
+        showsNoteProperties.toggle()
+        textView?.hiddenBodyStart = hiddenBodyStart
+        resetTextAttributes()
+        selection = clampedSelection()
+        if let cached = lastHighlight, cached.text == text, cached.themeID == themeID {
+            applyHighlightResult(cached.result, expectedText: text)
+        } else {
+            scheduleHighlight(delayNanoseconds: 0)
+        }
+    }
+
+    func titleIsFirstHeading(_ title: String) -> Bool {
+        if firstHeadingTitle == nil {
+            firstHeadingTitle = noteOutline(markdown: text).first?.title ?? ""
+        }
+        return !title.isEmpty && firstHeadingTitle == title
+    }
+
+    func titleColumnInset(for width: CGFloat) -> CGFloat {
+        let font = resolvedFont(size: baseFontSize, monospace: false, bold: false, italic: false)
+        let padding = textView?.textContainer?.lineFragmentPadding ?? 5
+        return MarkdownNSTextView.horizontalTextContainerInset(
+            availableWidth: width, limitLineWidth: limitLineWidth,
+            maxLineWidthChars: maxLineWidth, font: font, lineFragmentPadding: padding
+        ) + padding
+    }
+
+    private func collapseFrontMatter(in storage: NSTextStorage, within region: NSRange) {
+        let hidden = NSRange(location: 0, length: min(hiddenBodyStart, storage.length))
+        let range = NSIntersectionRange(hidden, region)
+        guard range.length > 0 else { return }
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = 0.5
+        style.maximumLineHeight = 0.5
+        storage.setAttributes([
+            .foregroundColor: NSColor.clear,
+            .font: NSFont.systemFont(ofSize: 0.5),
+            .paragraphStyle: style,
+        ], range: range)
+    }
+
+    private func resetTextAttributes() {
+        appliedHighlight = nil
+        editedSinceHighlight = nil
+        guard let textView, !textView.hasMarkedText(), let storage = textView.textStorage else { return }
+        restoreBodyTypingAttributes()
+        guard storage.length > 0 else { return }
+        let full = NSRange(location: 0, length: storage.length)
+        storage.beginEditing()
+        storage.setAttributes(textView.typingAttributes, range: full)
+        collapseFrontMatter(in: storage, within: full)
+        storage.endEditing()
+    }
+
     private func applyLoadedTextToTextView(resetUndo: Bool) {
         guard let textView else { return }
         textView.dismissFloatingFormatBar()
         isApplyingLoadedText = true
+        textView.hiddenBodyStart = 0
         textView.string = text
+        textView.hiddenBodyStart = hiddenBodyStart
         isApplyingLoadedText = false
         textView.isEditable = !isNotebookChangeLocked
         textView.updateCodeBoxes([], isUpToDate: false)
@@ -1628,11 +1727,11 @@ final class EditorController: ObservableObject {
         }
         appliedHighlight = nil
         editedSinceHighlight = nil
-        applyTypingAttributes()
+        restoreBodyTypingAttributes()
         if let cached = lastHighlight, cached.text == text, cached.themeID == themeID {
             applyHighlightResult(cached.result, expectedText: text)
         } else {
-            applyParagraphStyleToExistingText()
+            resetTextAttributes()
         }
     }
 
@@ -1666,11 +1765,14 @@ final class EditorController: ObservableObject {
                 selectionAttributes[.foregroundColor] = foreground
             }
             textView.selectedTextAttributes = selectionAttributes
+            if let storage = textView.textStorage, !textView.hasMarkedText() {
+                collapseFrontMatter(in: storage, within: NSRange(location: 0, length: storage.length))
+            }
             textView.needsDisplay = true
         }
     }
 
-    private func applyTypingAttributes() {
+    func restoreBodyTypingAttributes() {
         guard let textView else { return }
         let baseFont = resolvedFont(size: baseFontSize, monospace: false, bold: false, italic: false)
         let foreground = NSColor(hex: palette.foreground) ?? .textColor
@@ -1691,6 +1793,7 @@ final class EditorController: ObservableObject {
             let fullRange = NSRange(location: 0, length: textStorage.length)
             textStorage.beginEditing()
             textStorage.addAttribute(.paragraphStyle, value: style, range: fullRange)
+            collapseFrontMatter(in: textStorage, within: fullRange)
             textStorage.endEditing()
         }
         if !codeBoxes.isEmpty {
@@ -1716,10 +1819,7 @@ final class EditorController: ObservableObject {
     }
 
     private func syncSelectionFromTextView(_ rawRange: NSRange) {
-        let length = (text as NSString).length
-        let loc = max(0, min(rawRange.location, length))
-        let len = max(0, min(rawRange.length, length - loc))
-        let clamped = NSRange(location: loc, length: len)
+        let clamped = clampedSelection(rawRange)
 
         if selection != clamped {
             isSyncingSelectionFromTextView = true
@@ -1732,10 +1832,7 @@ final class EditorController: ObservableObject {
 
     private func syncSelectionToTextView() {
         guard let textView else { return }
-        let length = (textView.string as NSString).length
-        let loc = max(0, min(selection.location, length))
-        let len = max(0, min(selection.length, length - loc))
-        let clamped = NSRange(location: loc, length: len)
+        let clamped = clampedSelection()
         if textView.selectedRange() != clamped {
             textView.setSelectedRange(clamped)
         }
@@ -1747,7 +1844,7 @@ final class EditorController: ObservableObject {
         commitCompositionIfNeeded()
         scrollRestoreTask?.cancel()
         scrollRestoreTask = nil
-        let location = max(0, min(utf16Offset, (textView.string as NSString).length))
+        let location = max(hiddenBodyStart, min(utf16Offset, (textView.string as NSString).length))
         selection = NSRange(location: location, length: 0)
         textView.window?.makeFirstResponder(textView)
         // 先排好整篇，估計的高度才不會讓位置偏掉

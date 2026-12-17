@@ -146,11 +146,18 @@ struct EditorHeader: View {
                     Button("Mermaid Flowchart") { controller.applyFormatCommand(.mermaid) }
                 }
                 .disabled(!controller.isLoaded)
+                if controller.bodyStart > 0 {
+                    let action = controller.showsNoteProperties ? "Hide Note Properties" : "Show Note Properties"
+                    Button(action) {
+                        controller.toggleNoteProperties()
+                    }
+                    .accessibilityLabel(action)
+                }
                 Divider()
             }
 
             Button("Rename…") { activeSheet = .rename }
-                .disabled(appState.findNote(id: tab.noteID) == nil)
+                .disabled(appState.findNote(id: tab.noteID) == nil || appState.isSyncing || controller.isNotebookChangeLocked)
 
             let note = appState.findNote(id: tab.noteID)
             Button(note?.isPinned == true ? "Unpin" : "Pin") {

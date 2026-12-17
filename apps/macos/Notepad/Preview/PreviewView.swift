@@ -59,11 +59,21 @@ private enum PreviewHTMLBuilder {
         return "\nbody { \(stack) }\n@media screen { body { font-size: \(pixels)px; } }"
     }
 
-    static func buildPage(content: PreviewContent, fontCSS: String) -> (html: String, baseURL: URL?) {
+    static func buildPage(
+        content: PreviewContent, fontCSS: String, displayTitle: String
+    ) -> (html: String, baseURL: URL?) {
         let safeDataTheme = content.dataTheme == "dark" ? "dark" : "light"
+        let title = displayTitle
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        // 保持 Markdown 大綱與 HTML 標題的索引一致。
+        let titleHTML = title.isEmpty ? "" :
+            "<div role=\"heading\" aria-level=\"1\" style=\"font-size:30px;font-weight:700;line-height:1.25;margin-bottom:1em\">\(title)</div>"
+        let bodyHTML = titleHTML + content.bodyHtml
 
         guard let template = cachedTemplate else {
-            return (fallbackHTML(content: content, dataTheme: safeDataTheme), nil)
+            return (fallbackHTML(content: content, dataTheme: safeDataTheme, bodyHTML: bodyHTML), nil)
         }
 
         var page = template.html
@@ -82,13 +92,13 @@ private enum PreviewHTMLBuilder {
 
         // 3. 最後替換正文 HTML，確保筆記原文含上述佔位字樣時不會干擾前面替換
         if let range = page.range(of: "<!--BODY-->") {
-            page.replaceSubrange(range, with: content.bodyHtml)
+            page.replaceSubrange(range, with: bodyHTML)
         }
 
         return (page, template.baseURL)
     }
 
-    private static func fallbackHTML(content: PreviewContent, dataTheme: String) -> String {
+    private static func fallbackHTML(content: PreviewContent, dataTheme: String, bodyHTML: String) -> String {
         """
         <!DOCTYPE html>
         <html lang="en" data-theme="\(dataTheme)">
@@ -114,7 +124,7 @@ private enum PreviewHTMLBuilder {
           </style>
         </head>
         <body>
-          <main id="content">\(content.bodyHtml)</main>
+          <main id="content">\(bodyHTML)</main>
         </body>
         </html>
         """
@@ -135,6 +145,7 @@ struct PreviewView: NSViewRepresentable {
     let tabID: String
     let noteID: String?
     let noteTitle: String
+    let showsNoteTitle: Bool
     let markdown: String
     let themeID: String
     let vaultPath: String
@@ -190,7 +201,8 @@ struct PreviewView: NSViewRepresentable {
             themeID: themeID,
             vaultPath: vaultPath,
             vaultRevision: vaultRevision,
-            fontCSS: fontCSS
+            fontCSS: fontCSS,
+            displayTitle: showsNoteTitle ? noteTitle : ""
         )
 
         return webView
@@ -219,7 +231,8 @@ struct PreviewView: NSViewRepresentable {
             themeID: themeID,
             vaultPath: vaultPath,
             vaultRevision: vaultRevision,
-            fontCSS: fontCSS
+            fontCSS: fontCSS,
+            displayTitle: showsNoteTitle ? noteTitle : ""
         )
         coordinator.jumpIfNeeded(headingJump)
     }
@@ -248,6 +261,7 @@ struct PreviewView: NSViewRepresentable {
         private var lastRenderedVaultPath: String?
         private var lastRenderedVaultRevision: Int?
         private var lastRenderedFontCSS: String?
+        private var lastRenderedDisplayTitle: String?
         private var lastLoadedHTML: String?
         private var lastLoadedBackgroundHex: String?
         private var previewBaseURL: URL?
@@ -363,7 +377,7 @@ struct PreviewView: NSViewRepresentable {
 
         func renderIfNeeded(
             noteID: String?, markdown: String, themeID: String, vaultPath: String,
-            vaultRevision: Int, fontCSS: String
+            vaultRevision: Int, fontCSS: String, displayTitle: String
         ) {
             if lastRenderedVaultPath != vaultPath {
                 schemeHandler?.updateVaultPath(vaultPath)
@@ -375,6 +389,7 @@ struct PreviewView: NSViewRepresentable {
                 || lastRenderedVaultPath != vaultPath
                 || (noteID != nil && lastRenderedVaultRevision != vaultRevision)
                 || lastRenderedFontCSS != fontCSS
+                || lastRenderedDisplayTitle != displayTitle
             else {
                 return
             }
@@ -385,6 +400,7 @@ struct PreviewView: NSViewRepresentable {
             lastRenderedVaultPath = vaultPath
             lastRenderedVaultRevision = vaultRevision
             lastRenderedFontCSS = fontCSS
+            lastRenderedDisplayTitle = displayTitle
 
             renderTask?.cancel()
             renderGeneration &+= 1
@@ -419,7 +435,7 @@ struct PreviewView: NSViewRepresentable {
                 }
 
                 self.renderTask = nil
-                let built = PreviewHTMLBuilder.buildPage(content: content, fontCSS: fontCSS)
+                let built = PreviewHTMLBuilder.buildPage(content: content, fontCSS: fontCSS, displayTitle: displayTitle)
                 guard self.lastLoadedHTML != built.html || self.lastLoadedBackgroundHex != backgroundHex
                 else {
                     self.schedulePrintAfterLoad()

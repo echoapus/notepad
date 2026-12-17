@@ -19,28 +19,19 @@ pub struct Stats {
 ///
 /// front matter 必須從檔案第 1 行以 `---` 開頭，並以單獨一行的 `---` 或 `...` 結束。
 pub fn front_matter_end_byte(text: &str) -> usize {
-    let bytes = text.as_bytes();
-    // 檢查第一行是否為 "---\n" 或 "---\r\n"
-    let first_line_end = if bytes.starts_with(b"---\n") {
-        4
-    } else if bytes.starts_with(b"---\r\n") {
-        5
-    } else {
+    let Some((first, rest)) = text.split_once('\n') else {
         return 0;
     };
-
-    let mut pos = first_line_end;
-    while pos < text.len() {
-        let rest = &text[pos..];
-        let (line, next_pos) = match rest.find('\n') {
-            Some(idx) => (&rest[..idx], pos + idx + 1),
-            None => (rest, text.len()),
-        };
-        let trimmed = line.trim_end_matches('\r');
-        if trimmed == "---" || trimmed == "..." {
-            return next_pos;
+    if first.trim_end_matches([' ', '\t', '\r']) != "---" {
+        return 0;
+    }
+    let mut end = first.len() + 1;
+    for line in rest.split_inclusive('\n') {
+        end += line.len();
+        let delimiter = line.trim_end_matches(['\n', '\r', ' ', '\t']);
+        if matches!(delimiter, "---" | "...") {
+            return end;
         }
-        pos = next_pos;
     }
     0
 }
