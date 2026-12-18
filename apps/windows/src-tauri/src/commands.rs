@@ -7,7 +7,7 @@ use notepad_windows_api as api;
 use tauri::State;
 
 use crate::convert::{core_error, Convert};
-use crate::{io_error, AppState};
+use crate::{default_vault_path, io_error, user_home, AppState};
 
 pub(crate) type Result<T> = std::result::Result<T, api::Error>;
 
@@ -27,6 +27,28 @@ pub(crate) fn vault_warning(state: State<'_, AppState>) -> Result<Option<String>
         .map_err(Clone::clone)?
         .watch_warning
         .clone())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn show_notes_folder(state: State<'_, AppState>) -> Result<()> {
+    state.vault.as_ref().map_err(Clone::clone)?;
+    background(move || {
+        let path = default_vault_path()?;
+        #[cfg(target_os = "linux")]
+        let program = "xdg-open";
+        #[cfg(not(target_os = "linux"))]
+        let program = "explorer.exe";
+        let mut child = std::process::Command::new(program)
+            .arg(path)
+            .spawn()
+            .map_err(|error| io_error(format!("Could not open the notes folder. {error}")))?;
+        // Reap the opener without waiting for the file manager to close.
+        drop(std::thread::spawn(move || {
+            let _ = child.wait();
+        }));
+        Ok(())
+    })
+    .await
 }
 
 macro_rules! vault_command {
@@ -259,10 +281,7 @@ pub(crate) async fn export_html_to_downloads(
             .core
             .export_html_with_style(id, theme_id, style.convert())
             .map_err(core_error)?;
-        let profile = std::env::var_os("USERPROFILE")
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| io_error("Could not find the Windows user profile folder."))?;
-        let downloads = PathBuf::from(profile).join("Downloads");
+        let downloads = user_home()?.join("Downloads");
         fs::create_dir_all(&downloads)
             .map_err(|error| io_error(format!("Could not open the Downloads folder. {error}")))?;
         let path = write_new_html(&downloads, &note.summary.title, &html).map_err(|error| {
@@ -274,6 +293,15 @@ pub(crate) async fn export_html_to_downloads(
             let _ = std::process::Command::new("explorer.exe")
                 .raw_arg(selection)
                 .spawn();
+        }
+        #[cfg(target_os = "linux")]
+        if let Ok(mut child) = std::process::Command::new("xdg-open")
+            .arg(&downloads)
+            .spawn()
+        {
+            drop(std::thread::spawn(move || {
+                let _ = child.wait();
+            }));
         }
         Ok(path.to_string_lossy().into_owned())
     })

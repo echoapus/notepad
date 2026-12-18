@@ -1560,3 +1560,15 @@ fn case_rename_planner_rejects_a_case_temp_as_the_destination() {
         Err(Error::Invalid(message)) if message.starts_with("paths differ only by case: ")
     ));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn secret_service_errors_distinguish_unavailable_store_from_missing_password() {
+    let unavailable = CredentialError::from(keyring::Error::NoDefaultStore);
+    assert!(matches!(
+        unavailable,
+        CredentialError::SecretServiceUnavailable
+    ));
+    assert!(!unavailable.is_missing());
+    assert!(CredentialError::from(keyring::Error::NoEntry).is_missing());
+}

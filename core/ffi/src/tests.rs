@@ -648,7 +648,12 @@ fn triggering_auto_sync_calls_started_and_finished_on_the_worker() {
     core.stop_auto_sync();
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "linux"
+)))]
 #[test]
 fn webdav_credentials_are_unsupported_without_a_platform_store() {
     let url = "https://example.invalid/dav/".to_owned();
@@ -658,6 +663,10 @@ fn webdav_credentials_are_unsupported_without_a_platform_store() {
         Err(CoreError::Unsupported { .. })
     ));
     assert!(!has_webdav_password(url.clone(), username.clone()));
+    assert!(matches!(
+        check_webdav_password(url.clone(), username.clone()),
+        Err(CoreError::Unsupported { .. })
+    ));
     assert!(matches!(
         remove_webdav_password(url.clone(), username.clone()),
         Err(CoreError::Unsupported { .. })
@@ -671,6 +680,20 @@ fn webdav_credentials_are_unsupported_without_a_platform_store() {
         ),
         Err(CoreError::Unsupported { .. })
     ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unavailable_secret_service_is_reported_as_io() {
+    let CoreError::Io { message } =
+        CoreError::from(notepad_sync::CredentialError::SecretServiceUnavailable)
+    else {
+        panic!("expected Io for unavailable Secret Service");
+    };
+    assert_eq!(
+        message,
+        "Could not reach the system keyring (Secret Service). Install and unlock a keyring such as GNOME Keyring or KWallet."
+    );
 }
 
 #[test]

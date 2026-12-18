@@ -62,6 +62,12 @@ fn failure(error: ffi::CoreError) -> api::SyncFailure {
                 message("Sync failed. Check your sync settings and remote folder.")
             }
         }
+        #[cfg(target_os = "linux")]
+        ffi::CoreError::Io { message: detail }
+            if detail.starts_with("Could not reach the system keyring (Secret Service).") =>
+        {
+            api::SyncFailure::Message(detail)
+        }
         ffi::CoreError::Io { .. } => {
             message("Sync couldn’t access the files it needs. Check folder permissions.")
         }
@@ -169,10 +175,22 @@ pub(crate) async fn sync_save_credentials(
     if let ffi::SyncTarget::WebDav { url, username } = target(settings)? {
         background(move || {
             if password.is_empty() {
-                if !ffi::has_webdav_password(url, username) {
-                    return Err(message("Enter your WebDAV password."));
+                #[cfg(target_os = "linux")]
+                {
+                    match ffi::check_webdav_password(url, username) {
+                        Err(ffi::CoreError::Auth { .. }) => {
+                            Err(message("Enter your WebDAV password."))
+                        }
+                        result => result.map_err(failure),
+                    }
                 }
-                Ok(())
+                #[cfg(not(target_os = "linux"))]
+                {
+                    if !ffi::has_webdav_password(url, username) {
+                        return Err(message("Enter your WebDAV password."));
+                    }
+                    Ok(())
+                }
             } else {
                 ffi::store_webdav_password(url, username, password).map_err(failure)
             }
@@ -299,6 +317,30 @@ pub(crate) async fn sync_stop(state: State<'_, AppState>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn io_failure_preserves_secret_service_details_on_linux() {
+        let detail = "Could not reach the system keyring (Secret Service). \
+                      Install and unlock a keyring such as GNOME Keyring or KWallet.";
+        let generic = "Sync couldn’t access the files it needs. Check folder permissions.";
+        let expected = if cfg!(target_os = "linux") {
+            detail
+        } else {
+            generic
+        };
+        assert!(matches!(
+            failure(ffi::CoreError::Io {
+                message: detail.into(),
+            }),
+            api::SyncFailure::Message(message) if message == expected
+        ));
+        assert!(matches!(
+            failure(ffi::CoreError::Io {
+                message: "Permission denied".into(),
+            }),
+            api::SyncFailure::Message(message) if message == generic
+        ));
+    }
 
     #[test]
     fn deletion_confirmation_retains_the_full_fingerprint() {

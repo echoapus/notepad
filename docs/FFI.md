@@ -28,7 +28,7 @@ pub enum CoreError {
         remote_missing: u32,
         fingerprint: u64,
     },
-    Unsupported { message: String },   // 例如 Linux 上存取鑰匙圈
+    Unsupported { message: String },   // 例如未支援平台上存取鑰匙圈
 }
 ```
 
@@ -158,7 +158,9 @@ Swift 預設傳入 `DeletionLimit(percent: 30, minFiles: 1)`。核心將 `percen
 
 Swift 平時傳入 `.ask`。使用者確認繼續刪除或還原時，將 `MassDeletion` 的指紋傳入 `.allow(fingerprint:)` 或 `.restore(fingerprint:)`。指紋由缺少檔案的路徑及所在端決定。範圍變動且仍達兩項門檻時，核心會回傳含最新數量和指紋的 `MassDeletion` 重新確認。任一項低於門檻時，`.allow` 照常同步。`.restore` 的指紋過期且仍有缺少的檔案時，不論是否達到門檻，一律重新確認，避免還原變成刪除。
 
-WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_webdav_password` 以及 `SyncTarget::WebDav` 讀取密碼）在各平台對應相同的邏輯名稱（`service = "notepad"`、`account = "webdav:<username>@<url>"`）：macOS 使用系統鑰匙圈（`keyring`）、iOS 使用 `keyring-core` 搭配 `apple-native-keyring-store` 受保護儲存區；Windows 使用 Windows Credential Manager（`keyring` 預設啟用 `windows-native-keyring-store`），因 Windows 比對 target name 不分大小寫，核心會將邏輯 account 中的大寫、非 ASCII 與特殊字元以小寫 `%xx` 編碼後儲存，以保留大小寫區別；若編碼後超過 Windows 的 513 位元組上限，Windows 上會回傳 `CoreError::InvalidInput`（`has_webdav_password` 回傳 `false`）。找不到帳密時回傳 `CoreError::Auth`（`has_webdav_password` 回傳 `false`）；其他平台（如 Linux）上，回傳 `Result` 的函式回傳 `CoreError::Unsupported`，`has_webdav_password` 回傳 `false`。
+WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_webdav_password` 以及 `SyncTarget::WebDav` 讀取密碼）在各平台對應相同的邏輯名稱（`service = "notepad"`、`account = "webdav:<username>@<url>"`）：macOS 使用系統鑰匙圈（`keyring`）、iOS 使用 `keyring-core` 搭配 `apple-native-keyring-store` 受保護儲存區；Windows 使用 Windows Credential Manager（`keyring` 預設啟用 `windows-native-keyring-store`），因 Windows 比對 target name 不分大小寫，核心會將邏輯 account 中的大寫、非 ASCII 與特殊字元以小寫 `%xx` 編碼後儲存，以保留大小寫區別；若編碼後超過 Windows 的 513 位元組上限，Windows 上會回傳 `CoreError::InvalidInput`（`has_webdav_password` 回傳 `false`）。Linux 使用 `keyring` 的 zbus Secret Service 儲存區，無法存取鑰匙圈時回傳含安裝及解鎖提示的 `CoreError::Io`。找不到帳密時回傳 `CoreError::Auth`（`has_webdav_password` 回傳 `false`）；其他平台上，回傳 `Result` 的函式回傳 `CoreError::Unsupported`，`has_webdav_password` 回傳 `false`。
+
+Rust 呼叫端另可使用 `check_webdav_password(url: String, username: String) -> Result<(), CoreError>`，沿用同一帳號查詢並保留錯誤資訊，供 Linux 在留空密碼時區分帳密不存在與無法存取鑰匙圈。
 
 在 macOS、iOS 與 Windows 上，同步會對路徑逐字元套用單字元大寫對映（展開為多字元者如 `ß`、`ᾀ` 保留原字元）後再轉小寫，藉此檢查本機、遠端與 `.notepad/base` 的所有路徑與上層資料夾（使 `K`／`K`、`σ`／`ς`、`ᾀ`／`ᾈ` 等碰撞，同時維持 `straße` 與 `strasse` 區別）。在不區分大小寫的檔案系統上，上層路徑拼法相同且能從當前清單及基準辨認唯一舊名與新名時，可同步單一檔案的純大小寫更名，無須額外的同步狀態。資料夾純大小寫更名與無法解析的路徑碰撞仍會回傳 `CoreError::Sync` 並中止同步（見 `ARCHITECTURE.md` 6.4）。
 

@@ -212,6 +212,15 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                             app.refresh();
                         }>"Trash"</button>
                     <SettingsButton app=app/>
+                    <button type="button" aria-label="Show Notes Folder"
+                        disabled=move || !app.ready.get()
+                        on:click=move |_| {
+                            spawn_local(async move {
+                                if let Err(error) = invoke::<()>("show_notes_folder", json!({})).await {
+                                    app.report(error);
+                                }
+                            });
+                        }>"Show Notes Folder"</button>
                     <button type="button" title="Sync Now (Ctrl+Shift+S)" aria-keyshortcuts="Control+Shift+S"
                         disabled=move || !app.ready.get() || app.busy.get() || !app.sync.enabled()
                         on:click=move |_| app.sync.request(app)>"Sync Now"</button>

@@ -16,7 +16,8 @@ rustls = { version = "0.23.49", default-features = false, features = ["ring", "s
 quick-xml = "0.42.0"
 httpdate = "1.0.3"
 
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+# Default v1 feature uses the native stores and zbus Secret Service (crypto-rust) on Linux.
 keyring = "4.2.0"
 
 [target.'cfg(target_os = "ios")'.dependencies]

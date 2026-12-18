@@ -35,6 +35,7 @@ macOS／iOS／Windows Markdown 筆記 App，Rust 核心＋SwiftUI（Apple）／T
 - 派給 Codex 的模型：一般功能、同步和存檔用 `gpt-6.2-sol`；文件、文字、小修正用 `gpt-6-luna`；思考強度都用 `medium`
 - 派給 agy 的模型：一般功能、同步和存檔（含審查）用 `Gemini 4 Neon (Medium)`；文件、文字、小修正用 `Gemini 4 Hydrogen (Medium)`
 - 大功能先拆成較小的工作再派，避免一次用掉大半額度
+- Codex 額度用完時由 Claude 接手寫程式，不必等重置；Claude 寫的程式仍交給 agy 審查
 
 ## Shared Memory
 

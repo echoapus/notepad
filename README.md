@@ -1,6 +1,6 @@
 # HamsterNut
 
-HamsterNut 是跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。筆記以 UTF-8 Markdown 檔案儲存，共用 Rust 核心；Apple 平台使用 SwiftUI，Windows 使用 Tauri 2 與 Leptos。macOS 使用自選 Vault，iOS 使用 App 的 `Documents/Notes`，Windows 預設使用 `%USERPROFILE%\Documents\Notepad`。支援 WebDAV 同步及自動三方合併；macOS 與 Windows 另支援本機資料夾同步。
+HamsterNut 是跨 macOS、iOS／iPadOS、Windows 與 Linux 的 Markdown 筆記 App。筆記以 UTF-8 Markdown 檔案儲存，共用 Rust 核心；Apple 平台使用 SwiftUI，Windows 與 Linux 使用 Tauri 2 與 Leptos。macOS 使用自選 Vault，iOS 使用 App 的 `Documents/Notes`，Windows 預設使用 `%USERPROFILE%\Documents\Notepad`，Linux 使用 `$HOME/Documents/Notepad`。支援 WebDAV 同步及自動三方合併；macOS、Windows 與 Linux 另支援本機資料夾同步。
 
 > [!WARNING]
 > **早期版本／Early version（0.1.0）**
@@ -13,7 +13,7 @@ HamsterNut 是跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。筆
 - 可設定括號與引號自動配對、Return 延續清單及打字機模式。
 - 貼上網址可將選取文字轉為 Markdown 連結，網頁內容可貼為 Markdown 或純文字。
 - 平面筆記列表、筆記本分類、全文搜尋、釘選、快速切換、大綱、`[[wiki links]]` 與反向連結。
-- 看板、Todo、每日筆記與行事曆；macOS 與 Windows 在左欄搜尋框下方提供 Todo、Calendar、Kanban 捷徑，iOS 提供互動 Todo Widget。
+- 看板、Todo、每日筆記與行事曆；macOS、Windows 與 Linux 在左欄搜尋框下方提供 Todo、Calendar、Kanban 捷徑，iOS 提供互動 Todo Widget。
 - 自動儲存、同步期間持續編輯、衝突保護與可同步垃圾桶。
 - HTML／PDF 匯出；多主題與淺色、深色及系統外觀，獨立設定預覽字型、字級及行寬，匯出沿用預覽設定。
 
@@ -22,6 +22,7 @@ HamsterNut 是跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。筆
 - **macOS 14+（Apple Silicon）**：從 GitHub Actions 的 Build 工作流程下載 `HamsterNut-macOS.zip`。ad-hoc 簽章尚未公證；下載安裝步驟見 [macOS README](apps/macos/README.md)。
 - **iOS／iPadOS 17+**：需在 Mac 上以 Xcode 簽署並安裝，步驟見 [iOS README](apps/ios/README.md)。
 - **Windows 10／11**：使用 WebView2。從 Build 工作流程下載 `HamsterNut_0.1.0_x64-setup.exe`；建置步驟見 [Windows README](apps/windows/README.md)。
+- **Linux（Debian／Ubuntu 系列）**：使用 WebKitGTK 4.1，提供尚未驗收的 `.deb` 版本；安裝步驟見 [Windows／Linux README](apps/windows/README.md)。
 
 ## 從原始碼建置 Apple App
 
@@ -32,7 +33,7 @@ HamsterNut 是跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。筆
 cd apps/macos && xcodegen generate && open Notepad.xcodeproj
 ```
 
-iOS 專案可改在 `apps/ios` 執行 `xcodegen generate`。Windows 建置需求見平台 README。
+iOS 專案可改在 `apps/ios` 執行 `xcodegen generate`。Windows 與 Linux 建置需求見平台 README。
 
 ## 文件
 

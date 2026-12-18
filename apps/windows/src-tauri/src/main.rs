@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod commands;
 mod convert;
@@ -78,12 +78,26 @@ impl VaultListener for Watcher {
     }
 }
 
-fn open_vault(app: AppHandle) -> Result<Arc<Vault>, Error> {
-    let profile = std::env::var_os("USERPROFILE")
+fn user_home() -> Result<PathBuf, Error> {
+    #[cfg(target_os = "linux")]
+    let (variable, message) = ("HOME", "Could not find the home folder (HOME is not set).");
+    #[cfg(not(target_os = "linux"))]
+    let (variable, message) = (
+        "USERPROFILE",
+        "Could not find the Windows user profile folder.",
+    );
+    std::env::var_os(variable)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| io_error("Could not find the Windows user profile folder."))?;
-    let path = PathBuf::from(profile).join("Documents").join("Notepad");
-    let path = path
+        .map(PathBuf::from)
+        .ok_or_else(|| io_error(message))
+}
+
+fn default_vault_path() -> Result<PathBuf, Error> {
+    Ok(user_home()?.join("Documents").join("Notepad"))
+}
+
+fn open_vault(app: AppHandle) -> Result<Arc<Vault>, Error> {
+    let path = default_vault_path()?
         .into_os_string()
         .into_string()
         .map_err(|_| io_error("The vault path is not valid Unicode."))?;
@@ -135,6 +149,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::vault_warning,
+            commands::show_notes_folder,
             commands::list_vault,
             commands::create_notebook,
             commands::rename_notebook,

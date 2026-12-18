@@ -17,6 +17,11 @@ const STYLE: &[u8] = include_bytes!("../../../../resources/style.css");
 const MERMAID: &[u8] = include_bytes!("../../../../resources/mermaid.min.js");
 const SHORTCUT: &[u8] = include_bytes!("preview-shortcut.js");
 
+#[cfg(target_os = "linux")]
+const PREVIEW_ORIGIN: &str = "notepad://localhost";
+#[cfg(not(target_os = "linux"))]
+const PREVIEW_ORIGIN: &str = "http://notepad.localhost";
+
 #[derive(Default)]
 pub(crate) struct Previews {
     next: AtomicU64,
@@ -58,14 +63,14 @@ impl Previews {
             .iter()
             .find(|(_, page)| page.as_slice() == html.as_bytes())
         {
-            return Ok(format!("http://notepad.localhost/preview-{id}.html"));
+            return Ok(format!("{PREVIEW_ORIGIN}/preview-{id}.html"));
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         if pages.len() == 8 {
             pages.pop_front();
         }
         pages.push_back((id, html.into_bytes()));
-        Ok(format!("http://notepad.localhost/preview-{id}.html"))
+        Ok(format!("{PREVIEW_ORIGIN}/preview-{id}.html"))
     }
 
     fn page(&self, path: &str) -> Option<Vec<u8>> {
@@ -216,14 +221,22 @@ fn opened_path(file: &File, _path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_wide(&path[..length as usize])))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn opened_path(file: &File, _path: &Path) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+
+    // Check the opened file in case a symlink changed after canonicalize.
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn opened_path(_file: &File, path: &Path) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{preview_title, relative_path, Previews};
+    use super::{preview_title, relative_path, Previews, PREVIEW_ORIGIN};
     use crate::convert::Convert;
 
     #[test]
@@ -242,7 +255,7 @@ mod tests {
             .render(content(), "", custom.clone().convert())
             .unwrap();
         assert_ne!(first, second);
-        let path = second.strip_prefix("http://notepad.localhost").unwrap();
+        let path = second.strip_prefix(PREVIEW_ORIGIN).unwrap();
         let html = String::from_utf8(previews.page(path).unwrap()).unwrap();
         assert!(html.contains("font-size: 22.0px"));
         assert!(html.contains("max-width: none"));
@@ -259,6 +272,17 @@ mod tests {
         assert!(title.contains("aria-level=\"1\""));
         assert!(title.contains("&lt;h1&gt;Notes &amp; ideas&lt;/h1&gt;"));
         assert!(!title.contains("<h1>"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn opened_path_uses_the_file_descriptor() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let file = std::fs::File::open(&path).unwrap();
+        assert_eq!(
+            super::opened_path(&file, std::path::Path::new("unrelated")),
+            Some(path.canonicalize().unwrap())
+        );
     }
 
     #[test]
