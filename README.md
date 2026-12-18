@@ -12,7 +12,7 @@ HamsterNut 是跨 macOS、iOS／iPadOS、Windows 與 Linux 的 Markdown 筆記 A
 - 插入圖片時可設定最長邊縮小上限及隨機、日期時間、筆記標題檔名。
 - 可設定括號與引號自動配對、Return 延續清單及打字機模式。
 - 貼上網址可將選取文字轉為 Markdown 連結，網頁內容可貼為 Markdown 或純文字。
-- 平面筆記列表、筆記本分類、全文搜尋、釘選、快速切換、大綱、`[[wiki links]]` 與反向連結。
+- macOS／Windows／Linux 筆記本樹狀列表、iOS 平面筆記列表、全文搜尋、釘選、快速切換、大綱、`[[wiki links]]` 與反向連結。
 - 看板、Todo、每日筆記與行事曆；macOS、Windows 與 Linux 在左欄搜尋框下方提供 Todo、Calendar、Kanban 捷徑，iOS 提供互動 Todo Widget。
 - 自動儲存、同步期間持續編輯、衝突保護與可同步垃圾桶。
 - HTML／PDF 匯出；多主題與淺色、深色及系統外觀，獨立設定預覽字型、字級及行寬，匯出沿用預覽設定。

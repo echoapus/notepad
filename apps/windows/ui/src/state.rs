@@ -36,15 +36,6 @@ const DEFAULT_FONT_SIZE: u32 = 16;
 pub(crate) const TODO_TAB: &str = "shortcut:todo";
 pub(crate) const CALENDAR_TAB: &str = "shortcut:calendar";
 
-#[derive(Clone, Default, Eq, PartialEq)]
-pub(crate) enum SidebarList {
-    #[default]
-    AllNotes,
-    Notebook(String),
-    Unfiled,
-    Kanban,
-}
-
 fn shortcut_title(id: &str) -> Option<&'static str> {
     match id {
         TODO_TAB => Some("Todo"),
@@ -277,7 +268,7 @@ pub(crate) struct App {
     pub preview_style: RwSignal<PreviewStyle>,
     pub editor_prefs: RwSignal<EditorPrefs>,
     pub sidebar_collapsed: RwSignal<bool>,
-    pub sidebar_list: RwSignal<SidebarList>,
+    pub selected_notebook_id: RwSignal<Option<String>>,
     closed_tabs: RwSignal<Vec<String>>,
     pub new_board_notebook: RwSignal<Option<String>>,
     pub todo_undo: RwSignal<Vec<TodoUndo>>,
@@ -334,7 +325,7 @@ impl App {
             preview_style: RwSignal::new(preview_style),
             editor_prefs: RwSignal::new(load(EDITOR_PREFS_KEY).unwrap_or_default()),
             sidebar_collapsed: RwSignal::new(load(SIDEBAR_KEY).unwrap_or(false)),
-            sidebar_list: RwSignal::new(SidebarList::default()),
+            selected_notebook_id: RwSignal::new(None),
             closed_tabs: RwSignal::new(Vec::new()),
             new_board_notebook: RwSignal::new(None),
             todo_undo: RwSignal::new(Vec::new()),
@@ -747,17 +738,9 @@ impl App {
     }
 
     pub fn selected_notebook(self) -> String {
-        self.sidebar_list
-            .with_untracked(|selection| match selection {
-                SidebarList::Notebook(id)
-                    if self.listing.with_untracked(|listing| {
-                        listing.notebooks.iter().any(|book| &book.id == id)
-                    }) =>
-                {
-                    id.clone()
-                }
-                _ => String::new(),
-            })
+        self.selected_notebook_id
+            .get_untracked()
+            .unwrap_or_default()
     }
 
     pub fn open_shortcut(self, id: &'static str) {
@@ -1274,11 +1257,12 @@ impl App {
         {
             Ok(listing) => {
                 if self.order.get_untracked() == order {
-                    if self.sidebar_list.with_untracked(|selection| {
-                        matches!(selection, SidebarList::Notebook(id)
-                            if !listing.notebooks.iter().any(|book| &book.id == id))
+                    if self.selected_notebook_id.with_untracked(|selection| {
+                        selection.as_ref().is_some_and(|id| {
+                            !id.is_empty() && !listing.notebooks.iter().any(|book| &book.id == id)
+                        })
                     }) {
-                        self.sidebar_list.set(SidebarList::AllNotes);
+                        self.selected_notebook_id.set(None);
                     }
                     self.listing.set(listing);
                     self.listing_revision.update(|revision| *revision += 1);

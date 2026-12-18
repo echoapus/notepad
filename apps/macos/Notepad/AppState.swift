@@ -130,17 +130,17 @@ final class AppState: ObservableObject {
     @Published var core: NotepadCore?
     @Published var vaultPath: String? {
         didSet {
-            if vaultPath != oldValue { sidebarList = .allNotes }
+            if vaultPath != oldValue { selectedNotebookID = nil }
         }
     }
     @Published private(set) var notebooks: [NotebookInfo] = [] {
         didSet {
-            if case .notebook(let id) = sidebarList, notebookTitle(for: id) == nil {
-                sidebarList = .allNotes
+            if let id = selectedNotebookID, !id.isEmpty, notebookTitle(for: id) == nil {
+                selectedNotebookID = nil
             }
         }
     }
-    @Published var sidebarList: SidebarList = .allNotes
+    @Published var selectedNotebookID: String?
     @Published private(set) var notes: [NoteSummary] = []
     @Published private(set) var vaultRevision = 0
     @Published private(set) var isWritingTodo = false
@@ -2037,8 +2037,7 @@ final class AppState: ObservableObject {
     }
 
     private var selectedNotebook: String {
-        guard case .notebook(let id) = sidebarList else { return "" }
-        return id
+        selectedNotebookID ?? ""
     }
 
     func notebookTitle(for id: String) -> String? {

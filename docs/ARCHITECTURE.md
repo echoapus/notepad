@@ -53,7 +53,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS、Windows 與 Linux 的 Markdown �
 | 預覽模式 | 按按鈕切換；Rust 把 Markdown 轉成 HTML，放進 webview 顯示 | App 與 CLI 共用 HTML／CSS |
 | 流程圖／Mermaid | 用 Mermaid（RFP 第 4、5 點合併），在預覽用的 webview 裡直接渲染 | 一個功能滿足兩點；不需要額外的渲染流程 |
 | Code box | 程式碼區塊以方框顯示、依程式語言上色、語言標籤、複製按鈕 | 寫技術筆記時容易閱讀 |
-| 主視窗 | 兩欄（筆記清單＋編輯區）＋分頁；清單為平面列表；限制行寬置中；狀態提示僅在需要注意時出現 | 見 3.4 |
+| 主視窗 | 兩欄（筆記清單＋編輯區）＋分頁；macOS／Windows／Linux 採筆記本樹狀列表，iOS 採平面列表；限制行寬置中；狀態提示僅在需要注意時出現 | 見 3.4 |
 | 外觀 | 淺色／深色／跟隨系統＋可選配色主題 | 見 3.5 |
 | 設定頁 | `Sync`、`Appearance`、`Editor`、`Notes Folder` 四個分頁 | 見 3.6 |
 | HTML／PDF 匯出 | 四個平台均可匯出 HTML。macOS、Windows 與 Linux 使用列印對話框存成 PDF，iOS 使用分享面板 | 見 6.3、6.3.2 |
@@ -171,30 +171,30 @@ fn main() {
 
 ### 3.4 主視窗（macOS）
 
-兩欄版面由左側筆記列表與右側編輯區組成。開啟兩個以上的分頁時，標籤顯示在編輯區上方。
+兩欄版面由左側筆記本樹狀列表與右側編輯區組成。開啟兩個以上的分頁時，標籤顯示在編輯區上方。
 
 ```
 ┌────────────────────────┬───────────────────────────────────────────────┐
-│ All Notes ⌄         ✎  │ [Meeting Notes ×] [Project Plan ×]            │
+│ Notes            ⇅  ✎  │ [Meeting Notes ×] [Project Plan ×]            │
 │ Search                 │                      [Outline] [👁] […]      │
 │ Todo  Calendar  Kanban │                                               │
-│ Meeting Notes          │        # Meeting Notes                        │
-│ Today  Start with Rust │                                               │
-│                        │        Start with the Rust core.              │
-│ Project Plan           │                                               │
-│ Yesterday  Milestones  │                                               │
+│ ▾ Pinned           (1) │        # Meeting Notes                        │
+│   Meeting Notes  12/18 │                                               │
+│ ▾ Work             (2) │        Start with the Rust core.              │
+│   Meeting Notes  12/18 │                                               │
+│   Project Plan   12/17 │                                               │
+│ ▸ Unfiled          (0) │                                               │
 │                        │                                               │
 │ › More                 │                                               │
 └────────────────────────┴───────────────────────────────────────────────┘
 ```
 
 **左欄**
-- 左欄採暖色背景與無分隔線版面。頂端選單切換 `All Notes`、筆記本及 `Unfiled`，並提供筆記本管理、`Sort By`、新增看板及在 Finder 顯示 Vault。啟動與切換 Vault 時預設選取 `All Notes`。所選筆記本被移除時回到 `All Notes`。
-- 各處的 `New Note` 與 `New Kanban Board` 都在左欄所選筆記本建立。選取 `All Notes`、`Unfiled` 或 `Kanban` 時建立於 `Unfiled`。
-- 平面清單先列釘選筆記，再依 `Sort By` 選取的標題、建立時間或修改時間排序。每列顯示標題、修改日期及單行正文摘要。日期在本機時區以 `Today`、`Yesterday` 或當地短日期呈現，跨年時加上年份。空摘要的看板顯示 `Kanban`。
-- `Search` 以約 200 毫秒防抖搜尋所有筆記的標題與正文，新結果完成前保留上一批命中與摘要，僅在目前查詢完成且無命中時顯示 `No notes match`。⌘⇧F 聚焦搜尋。清除搜尋會回到所選清單，選擇清單會結束目前搜尋。
-- 筆記右鍵選單提供新增筆記或看板、改名、釘選、`Move to Notebook…`、在 Finder 顯示及移到垃圾桶。從頂端選單管理所選筆記本，合併和刪除均須確認。刪除筆記本會將其筆記移到垃圾桶。
-- 列表支援方向鍵，筆記列可用 Tab／空白鍵與 VoiceOver 操作。macOS 的筆記搬移與合併透過選單操作，不支援拖到筆記本或拖曳合併。`All Notes` 的筆記列會朗讀來源筆記本。
+- 左欄採暖色背景。標題固定為 `Notes`，選單提供新增筆記本、`Sort By`、新增看板及在 Finder 顯示 Vault。樹狀列表依筆記本標題排序，有釘選筆記時在頂端顯示 `Pinned`，底端固定為 `Unfiled`。各筆記本顯示筆記數及展開狀態，筆記列顯示圖示、標題及本機短修改日期。釘選筆記同時出現在原筆記本及 `Pinned`，各組內依選取的標題、建立時間或修改時間排序。收合 ID 以 JSON 儲存於 UserDefaults，新筆記本預設展開。
+- 點擊筆記本切換展開狀態並選取筆記本，點擊筆記開啟分頁並選取其筆記本。各處的 `New Note` 與 `New Kanban Board` 都在所選筆記本建立，未選筆記本時建立於 `Unfiled`。切換 Vault 或移除所選筆記本時清除選取。
+- `Search` 以約 200 毫秒防抖搜尋所有筆記的標題與正文，暫時以平面命中列表取代樹狀列表並顯示摘要。新結果完成前保留上一批命中與摘要，僅在目前查詢完成且無命中時顯示 `No notes match`。⌘⇧F 聚焦搜尋，清除搜尋會回到樹狀列表。
+- 筆記右鍵選單提供新增筆記或看板、改名、釘選、`Move to Notebook…`、在 Finder 顯示及移到垃圾桶。筆記本右鍵選單提供新增筆記、改名、合併與刪除，合併和刪除均須確認。刪除筆記本會將其筆記移到垃圾桶。筆記可拖曳到其他筆記本或 `Unfiled`，沿用移動筆記的儲存與同步流程。
+- 樹狀列表使用 SwiftUI List 與 DisclosureGroup，支援方向鍵及 VoiceOver 的筆記本數量、展開與選取狀態，筆記列可用 Tab／空白鍵操作。
 - 搜尋框下方固定顯示 `Todo`、`Calendar`、`Kanban` 圖示捷徑（見 3.8）。底部 `More` 收納 `Trash`，預設收合，展開狀態會保留。可用 ⌘＋\ 收合整個左欄。
 
 **分頁標籤**
@@ -273,7 +273,7 @@ fn main() {
 |---|---|
 | `Todo` | 右側開啟「Todo」分頁（同一時間只有一個），以清單介面顯示所有待辦清單筆記的項目 |
 | `Calendar` | 右側開啟「Calendar」分頁（同一時間只有一個），顯示月曆 |
-| `Kanban` | 清除搜尋，左欄只列出看板筆記（`kanban: true`），沿用 `Sort By` |
+| `Kanban` | 清除搜尋，樹狀列表只顯示看板筆記（`kanban: true`）及其筆記本，沿用 `Sort By`。再次點擊恢復完整樹狀列表 |
 | `More → Trash` | 列出已刪除的筆記，可還原或永久刪除 |
 
 **Todo**
@@ -775,6 +775,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-18 | Apple 預覽新增原始圖片格式的 MIME 類型，iOS 改善圖片選檔及拖入的格式辨識，Windows 防止非圖片檔案拖入編輯器時觸發頁面導覽。 |
 | 2026-12-18 | 三平台新增獨立預覽字型、字級及行寬設定，首次載入保留舊版預覽字級，HTML／PDF 匯出沿用預覽設定。 |
 | 2026-12-18 | 共用 Tauri App 新增 Linux `.deb` 建置、預設 Vault、資料夾開啟、WebKitGTK 預覽 scheme 與 zbus Secret Service 帳密儲存。 |
+| 2026-12-18 | macOS 與 Windows 左欄改為可展開的筆記本樹狀列表，加入釘選群組、記住收合狀態、筆記拖曳搬移及鍵盤導覽。 |
 
 ---
 
@@ -791,7 +792,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 - `Settings` 採單一對話框，分頁依 `Appearance`、`Editor`、`Sync`、`Notes Folder` 排列，目前顯示有控制項的 `Appearance`（主題、外觀、編輯器字級、預覽字型、字級及行寬）、`Editor`（輸入輔助設定）與 `Sync`（同步設定、測試連線、儲存、登出及同步狀態）。左右鍵切換分頁，Tab 進入所選面板；本次工作階段記住上次選取的分頁。切換分頁保留同步草稿，關閉後重新開啟則載入已儲存的同步設定。
 - 啟動時先載入本機筆記，再嘗試同步。左欄 `More → Sync Now` 或 Ctrl+Shift+S 可立即同步，自動同步由核心排程。手動同步和關閉前先存檔。關閉視窗時，分頁存檔成功後最多等待 10 秒讓同步完成，再次要求關閉可略過剩餘等待。自動同步期間暫停 autosave，完成後以 Vault 監看和條件式存檔流程重新比對開啟的分頁。
 - 同步狀態列只在失敗、離線、發現衝突或有待確認的刪除時顯示。上次同步時間可在 `Settings → Sync` 查看。大量刪除時暫停排程，顯示兩端缺少的檔案數，並將確認指紋原值傳回核心。衝突副本與原始筆記可由清單開啟。
-- 左欄預設為 `All Notes`，頂端選單可切換筆記本或 `Unfiled`、管理筆記本及依標題、建立日期或修改日期排序。平面清單釘選優先，第二行顯示本機日期（`Today`、`Yesterday` 或短日期）與摘要。全文搜尋跨筆記本，沿用相關性排序及命中摘要。搜尋框下方依序固定顯示 `Todo`、`Calendar`、`Kanban` 圖示捷徑，外觀及輔助使用方式見 3.8；選取 `Kanban` 會清除搜尋。新增筆記與看板使用所選筆記本，未選筆記本時歸入 `Unfiled`；所選筆記本消失後回到 `All Notes`。底部 `More` 收納 `Trash`、`Settings`、`Show Notes Folder` 與 `Sync Now`，展開狀態儲存於 localStorage。
+- 左欄標題為 `Notes`，頂端選單提供新增筆記本、排序、新增看板及開啟筆記資料夾。與 macOS 相同，樹狀列表依筆記本標題排列，`Pinned` 位於頂端（有釘選時），`Unfiled` 固定於底部。筆記列顯示圖示、標題及本機短修改日期，各組依標題、建立日期或修改日期排序。收合 ID 儲存於 localStorage。全文搜尋以相關性排序的平面命中摘要取代樹狀列表，清除搜尋回到樹狀列表。搜尋框下方依序固定顯示 `Todo`、`Calendar`、`Kanban` 圖示捷徑，Kanban 點擊後清除搜尋並切換看板篩選。新增筆記與看板使用所選筆記本，未選筆記本時歸入 `Unfiled`。筆記本管理透過右鍵選單，筆記可拖曳至筆記本或 `Unfiled`，沿用既有移動命令。樹狀列表使用 ARIA tree 語意與 roving tabindex，支援方向鍵、Enter 及 Shift+F10。底部 `More` 收納 `Trash`、`Settings`、`Show Notes Folder` 與 `Sync Now`，展開狀態儲存於 localStorage。
 - 開啟至少兩個分頁才顯示分頁列，Todo 與 Calendar 也計入。側邊欄開關隨時可用。編輯區右上角提供 `Outline`、模式切換與 `More actions`，選單收納插入、格式、HTML 匯出、列印、釘選、字數與儲存狀態。仍有未存草稿時可用 `Save Now`，磁碟變更提示保留草稿處理選項。
 - 滑鼠或鍵盤選取文字約 150 毫秒後，在編輯區上方中央顯示浮動格式列。可按 Tab 移入格式列。輸入、捲動、按 Esc、焦點離開編輯區、切換模式或分頁以及開始組字時會關閉格式列。文字欄置中，上色覆層與輸入區共用排版。未開啟筆記時顯示倉鼠插圖及 `New Note`。
 - Todo 與 Calendar 捷徑開啟可隨工作階段還原的分頁。Kanban 筆記預設以看板開啟，可切換到 Markdown 編輯。欄與卡片的變更由 FFI 純函式產生，再依畫面使用的筆記版本做條件儲存。

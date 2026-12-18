@@ -47,11 +47,62 @@ private enum NotebookConfirmation {
     }
 }
 
-enum SidebarList: Equatable {
-    case allNotes
-    case notebook(String)
-    case unfiled
-    case kanban
+private struct SidebarGroup: Identifiable {
+    let id: String
+    let title: String
+    let icon: String
+    let notebook: NotebookInfo?
+    let notes: [NoteSummary]
+
+    static let pinnedID = "pinned"
+    static let unfiledID = "unfiled"
+
+    var destination: String? {
+        id == Self.pinnedID ? nil : notebook?.id ?? ""
+    }
+
+    static func groups(
+        notebooks: [NotebookInfo], notes: [NoteSummary], order: TreeOrder, kanbanOnly: Bool
+    ) -> [SidebarGroup] {
+        let creationDates = order == .created ? VaultDates.creationDates(notes) : [:]
+        let sorted = notes.filter { !kanbanOnly || $0.isKanban }.sorted { a, b in
+            switch order {
+            case .title:
+                if a.title != b.title { return a.title < b.title }
+            case .created:
+                let left = creationDates[a.id] ?? .distantPast
+                let right = creationDates[b.id] ?? .distantPast
+                if left != right { return left < right }
+            case .modified:
+                if a.modifiedUnix != b.modifiedUnix { return a.modifiedUnix > b.modifiedUnix }
+                if a.title != b.title { return a.title < b.title }
+            }
+            return a.path < b.path
+        }
+        let grouped = Dictionary(grouping: sorted, by: \.notebook)
+        let pinned = sorted.filter(\.isPinned)
+        var result: [SidebarGroup] = []
+        if !pinned.isEmpty {
+            result.append(SidebarGroup(id: pinnedID, title: "Pinned", icon: "pin.fill", notebook: nil, notes: pinned))
+        }
+        for notebook in notebooks.sorted(by: { ($0.title, $0.id) < ($1.title, $1.id) }) {
+            let children = grouped[notebook.id] ?? []
+            if !kanbanOnly || !children.isEmpty {
+                result.append(SidebarGroup(
+                    id: "notebook:\(notebook.id)", title: notebook.title, icon: "folder",
+                    notebook: notebook, notes: children
+                ))
+            }
+        }
+        let unfiled = grouped[""] ?? []
+        result.append(SidebarGroup(id: unfiledID, title: "Unfiled", icon: "tray", notebook: nil, notes: unfiled))
+        return result
+    }
+}
+
+private enum SidebarTreeRow: Hashable {
+    case group(String)
+    case note(group: String, id: String)
 }
 
 struct SidebarView: View {
@@ -63,6 +114,9 @@ struct SidebarView: View {
 
     @EnvironmentObject private var appState: AppState
     @AppStorage("notepad.sidebar.moreExpanded") private var isMoreExpanded = false
+    @AppStorage("notepad.sidebar.collapsedIDs") private var collapsedJSON = "[]"
+    @State private var kanbanOnly = false
+    @State private var treeSelection: SidebarTreeRow?
 
     @State private var filterText = ""
     @State private var searchHits: [SearchHit] = []
@@ -76,26 +130,16 @@ struct SidebarView: View {
         filterText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var selectedNotebook: NotebookInfo? {
-        guard case .notebook(let id) = appState.sidebarList else { return nil }
-        return appState.notebooks.first { $0.id == id }
-    }
-
-    private var listTitle: String {
-        switch appState.sidebarList {
-        case .allNotes: return "All Notes"
-        case .notebook: return selectedNotebook?.title ?? "All Notes"
-        case .unfiled: return "Unfiled"
-        case .kanban: return "Kanban"
-        }
-    }
-
     var body: some View {
         VStack(spacing: 8) {
             headerBar
             searchField
             shortcutBar
-            noteList
+            if trimmedFilter.isEmpty {
+                noteTree
+            } else {
+                noteList
+            }
             moreDisclosure
         }
         .padding(10)
@@ -138,6 +182,8 @@ struct SidebarView: View {
         .onChange(of: appState.vaultPath) {
             searchHits = []
             searchedQuery = ""
+            kanbanOnly = false
+            treeSelection = nil
             activePrompt = nil
             notebookConfirmation = nil
         }
@@ -167,26 +213,20 @@ struct SidebarView: View {
 
     private var headerBar: some View {
         HStack(spacing: 8) {
+            Text("Notes")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color("SidebarInk"))
+            Spacer(minLength: 0)
+
             Menu {
-                listMenuItem("All Notes", list: .allNotes)
-                ForEach(appState.notebooks, id: \.id) { notebook in
-                    listMenuItem(notebook.title, list: .notebook(notebook.id))
-                }
-                listMenuItem("Unfiled", list: .unfiled)
-
-                Divider()
-                Button("New Notebook…") {
-                    activePrompt = .newNotebook
-                }
-                if let notebook = selectedNotebook {
-                    notebookActions(notebook)
-                }
-
-                Divider()
                 Menu("Sort By") {
                     sortMenuItem("Title", order: .title)
                     sortMenuItem("Date Created", order: .created)
                     sortMenuItem("Date Modified", order: .modified)
+                }
+                Divider()
+                Button("New Notebook…") {
+                    activePrompt = .newNotebook
                 }
                 Button("New Kanban Board") {
                     appState.createBoard()
@@ -195,23 +235,14 @@ struct SidebarView: View {
                     appState.revealVaultInFinder()
                 }
             } label: {
-                HStack(spacing: 6) {
-                    Text(listTitle)
-                        .font(.system(size: 17, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Color("SidebarMuted"))
-                }
-                .foregroundStyle(Color("SidebarInk"))
+                Image(systemName: "arrow.up.arrow.down")
+                    .foregroundStyle(Color("SidebarMuted"))
+                    .frame(width: 30, height: 30)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .accessibilityLabel("Note List")
-            .accessibilityValue(Text(listTitle))
-
-            Spacer(minLength: 0)
+            .accessibilityLabel("Note Options")
+            .help("Note Options")
 
             Button {
                 appState.createNote()
@@ -229,17 +260,12 @@ struct SidebarView: View {
         .padding(.leading, 5)
     }
 
-    private func listMenuItem(_ title: String, list: SidebarList) -> some View {
-        Button {
-            selectList(list)
-        } label: {
-            checkedMenuLabel(title, isSelected: appState.sidebarList == list)
-        }
-        .accessibilityAddTraits(appState.sidebarList == list ? .isSelected : [])
-    }
-
     @ViewBuilder
     private func notebookActions(_ notebook: NotebookInfo) -> some View {
+        Button("New Note in Notebook") {
+            appState.selectedNotebookID = notebook.id
+            appState.createNote()
+        }
         Button("Rename Notebook…") {
             activePrompt = .renameNotebook(notebook)
         }
@@ -328,9 +354,11 @@ struct SidebarView: View {
             }
             shortcutButton(
                 "Kanban", icon: "rectangle.split.3x1",
-                isSelected: appState.sidebarList == .kanban, showTitle: showTitles
+                isSelected: kanbanOnly, showTitle: showTitles
             ) {
-                selectList(.kanban)
+                kanbanOnly.toggle()
+                filterText = ""
+                treeSelection = nil
             }
         }
     }
@@ -367,35 +395,161 @@ struct SidebarView: View {
 
     // MARK: - Note List
 
-    private var listedNotes: [NoteSummary] {
-        // 核心已將釘選筆記排在前面，並依 treeOrder 排好。
-        switch appState.sidebarList {
-        case .allNotes: return appState.notes
-        case .notebook(let id): return appState.notes.filter { $0.notebook == id }
-        case .unfiled: return appState.notes.filter { $0.notebook.isEmpty }
-        case .kanban: return appState.notes.filter(\.isKanban)
+    private var collapsedIDs: Set<String> {
+        (try? JSONDecoder().decode(Set<String>.self, from: Data(collapsedJSON.utf8))) ?? []
+    }
+
+    private func setExpanded(_ expanded: Bool, group: SidebarGroup) {
+        var collapsed = collapsedIDs
+        if expanded {
+            collapsed.remove(group.id)
+        } else {
+            collapsed.insert(group.id)
+        }
+        if let data = try? JSONEncoder().encode(collapsed.sorted()),
+           let json = String(data: data, encoding: .utf8) {
+            collapsedJSON = json
+        }
+    }
+
+    private var noteTree: some View {
+        let groups = SidebarGroup.groups(
+            notebooks: appState.notebooks, notes: appState.notes,
+            order: appState.treeOrder, kanbanOnly: kanbanOnly
+        )
+        return ScrollViewReader { proxy in
+            List(selection: $treeSelection) {
+                ForEach(groups) { group in
+                    DisclosureGroup(isExpanded: Binding(
+                        get: { !collapsedIDs.contains(group.id) },
+                        set: {
+                            setExpanded($0, group: group)
+                            selectGroup(group)
+                        }
+                    )) {
+                        ForEach(group.notes, id: \.id) { note in
+                            NoteRowView(
+                                note: note, snippet: nil, notebookName: nil, compact: true,
+                                onPrompt: { activePrompt = $0 },
+                                onOpenNote: {
+                                    treeSelection = .note(group: group.id, id: $0.id)
+                                    isListFocused = true
+                                    appState.selectedNotebookID = $0.notebook
+                                    appState.openNote($0)
+                                }
+                            )
+                            .tag(SidebarTreeRow.note(group: group.id, id: note.id))
+                            .id(SidebarTreeRow.note(group: group.id, id: note.id))
+                            .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                        }
+                    } label: {
+                        SidebarGroupLabel(
+                            group: group,
+                            selected: group.destination != nil && appState.selectedNotebookID == group.destination
+                        )
+                        .onTapGesture {
+                            setExpanded(collapsedIDs.contains(group.id), group: group)
+                            selectGroup(group)
+                        }
+                        .contextMenu {
+                            if let notebook = group.notebook {
+                                notebookActions(notebook)
+                            } else if group.destination != nil {
+                                Button("New Note in Unfiled") {
+                                    appState.selectedNotebookID = ""
+                                    appState.createNote()
+                                }
+                            }
+                        }
+                    }
+                    .tag(SidebarTreeRow.group(group.id))
+                    .id(SidebarTreeRow.group(group.id))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                }
+            }
+            .listStyle(.sidebar)
+            .focused($isListFocused)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 28)
+            .accessibilityLabel("Notes")
+            .onChange(of: treeSelection) { _, selection in
+                if let selection { proxy.scrollTo(selection) }
+                switch selection {
+                case .group(let id):
+                    if let group = groups.first(where: { $0.id == id }), let destination = group.destination {
+                        appState.selectedNotebookID = destination
+                    }
+                case .note(_, let id):
+                    if let note = appState.findNote(id: id) {
+                        appState.selectedNotebookID = note.notebook
+                        if appState.selectedTabID != id {
+                            appState.openNote(note)
+                        }
+                    }
+                case nil:
+                    break
+                }
+            }
+            .onChange(of: appState.selectedTabID) { _, selected in
+                if case .note(_, let id) = treeSelection, id != selected {
+                    treeSelection = nil
+                }
+            }
+            .onMoveCommand { direction in
+                switch (direction, treeSelection) {
+                case (.left, .note(let group, _)):
+                    treeSelection = .group(group)
+                case (.left, .group(let id)), (.right, .group(let id)):
+                    guard let group = groups.first(where: { $0.id == id }) else { return }
+                    if direction == .right, !collapsedIDs.contains(id), let note = group.notes.first {
+                        treeSelection = .note(group: id, id: note.id)
+                    } else {
+                        setExpanded(direction == .right, group: group)
+                    }
+                case (.up, _), (.down, _):
+                    let rows = groups.flatMap { group in
+                        [SidebarTreeRow.group(group.id)] + (collapsedIDs.contains(group.id) ? [] :
+                            group.notes.map { SidebarTreeRow.note(group: group.id, id: $0.id) })
+                    }
+                    if let selection = treeSelection, let index = rows.firstIndex(of: selection) {
+                        let target = index + (direction == .up ? -1 : 1)
+                        if rows.indices.contains(target) { treeSelection = rows[target] }
+                    } else {
+                        treeSelection = direction == .up ? rows.last : rows.first
+                    }
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    private func selectGroup(_ group: SidebarGroup) {
+        treeSelection = .group(group.id)
+        isListFocused = true
+        if let destination = group.destination {
+            appState.selectedNotebookID = destination
         }
     }
 
     private var noteList: some View {
-        let isSearching = !trimmedFilter.isEmpty
-        let hits = isSearching ? currentSearchHits : []
+        let hits = currentSearchHits
         let snippets = Dictionary(uniqueKeysWithValues: hits.map { ($0.note.id, $0.snippet) })
-        let notes = isSearching ? hits.map(\.note) : listedNotes
-        let showsNotebookNames = appState.sidebarList == .allNotes || isSearching
+        let notes = hits.map(\.note)
         let notebookNames = Dictionary(uniqueKeysWithValues: appState.notebooks.map { ($0.id, $0.title) })
 
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if notes.isEmpty {
-                        emptyList(isSearching: isSearching)
+                        emptySearchResults
                     }
                     ForEach(notes, id: \.id) { note in
                         NoteRowView(
                             note: note,
                             snippet: snippets[note.id],
-                            notebookName: showsNotebookNames ? (notebookNames[note.notebook] ?? "Unfiled") : nil,
+                            notebookName: notebookNames[note.notebook] ?? "Unfiled",
+                            compact: false,
                             onPrompt: { activePrompt = $0 },
                             onOpenNote: selectNote
                         )
@@ -424,24 +578,12 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func emptyList(isSearching: Bool) -> some View {
-        if isSearching {
-            if searchedQuery == trimmedFilter {
-                Text("No notes match “\(trimmedFilter)”")
-                    .font(.callout)
-                    .foregroundStyle(Color("SidebarMuted"))
-                    .padding(8)
-            }
-        } else if appState.isLoadingTree && appState.notes.isEmpty && appState.notebooks.isEmpty {
-            ProgressView()
-                .frame(maxWidth: .infinity)
-                .padding(.top, 28)
-        } else {
-            Text(appState.sidebarList == .kanban ? "No kanban boards" : "No notes")
+    private var emptySearchResults: some View {
+        if searchedQuery == trimmedFilter {
+            Text("No notes match “\(trimmedFilter)”")
                 .font(.callout)
                 .foregroundStyle(Color("SidebarMuted"))
-                .frame(maxWidth: .infinity)
-                .padding(.top, 28)
+                .padding(8)
         }
     }
 
@@ -486,13 +628,15 @@ struct SidebarView: View {
 
     // MARK: - Helpers
 
-    private func selectList(_ list: SidebarList) {
-        appState.sidebarList = list
-        filterText = ""
-    }
-
     private func selectNote(_ note: NoteSummary) {
         isListFocused = true
+        appState.selectedNotebookID = note.notebook
+        let group = note.notebook.isEmpty ? SidebarGroup.unfiledID : "notebook:\(note.notebook)"
+        if kanbanOnly && !note.isKanban {
+            treeSelection = nil
+        } else {
+            treeSelection = collapsedIDs.contains(group) ? .group(group) : .note(group: group, id: note.id)
+        }
         appState.openNote(note)
     }
 
@@ -519,6 +663,52 @@ struct SidebarView: View {
     }
 }
 
+private struct SidebarGroupLabel: View {
+    @EnvironmentObject private var appState: AppState
+    @State private var isDropTargeted = false
+
+    let group: SidebarGroup
+    let selected: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: group.icon)
+                .foregroundStyle(Color("SidebarMuted"))
+            Text(group.title)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Text("(\(group.notes.count))")
+                .foregroundStyle(Color("SidebarMuted"))
+                .font(.caption)
+        }
+        .frame(height: 28)
+        .padding(.horizontal, 4)
+        .background(
+            isDropTargeted || selected ? Color("SidebarSelection") : .clear,
+            in: RoundedRectangle(cornerRadius: 5)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(isDropTargeted ? Color.accentColor : .clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(group.title), \(group.notes.count) notes")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .dropDestination(for: String.self) { items, _ in
+            guard let destination = group.destination else { return false }
+            let ids = items.compactMap { DragPayload.parseNoteID(from: $0) }
+            for id in ids {
+                // 核心以最新筆記本判斷是否需要移動。
+                appState.moveNote(id: id, toNotebook: destination)
+            }
+            return !ids.isEmpty
+        } isTargeted: { targeted in
+            isDropTargeted = targeted && group.destination != nil
+        }
+    }
+}
+
 // MARK: - Note Row
 
 private struct NoteRowView: View {
@@ -527,6 +717,7 @@ private struct NoteRowView: View {
     let note: NoteSummary
     let snippet: String?
     let notebookName: String?
+    let compact: Bool
     let onPrompt: (SidebarPrompt) -> Void
     let onOpenNote: (NoteSummary) -> Void
 
@@ -564,15 +755,25 @@ private struct NoteRowView: View {
             : date.formatted(format.year())
     }
 
+    private var shortDate: String {
+        guard note.modifiedUnix > 0 else { return "" }
+        return Date(timeIntervalSince1970: TimeInterval(note.modifiedUnix))
+            .formatted(.dateTime.month(.defaultDigits).day())
+    }
+
     var body: some View {
-        let detail = self.detail
-        let value = [notebookName ?? "", detail].filter { !$0.isEmpty }.joined(separator: ", ")
+        let detail = compact ? shortDate : self.detail
+        let value = [notebookName ?? "", compact ? modifiedDate : detail].filter { !$0.isEmpty }.joined(separator: ", ")
 
         // macOS 的 Button 會攔截拖曳手勢，筆記列用點擊與鍵盤事件開啟。
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
+                if compact {
+                    Image(systemName: note.isKanban ? "rectangle.split.3x1" : "doc.text")
+                        .foregroundStyle(Color("SidebarMuted"))
+                }
                 Text(displayTitle)
-                    .font(.system(size: 14.5, weight: .medium))
+                    .font(.system(size: compact ? 13 : 14.5, weight: .medium))
                     .foregroundStyle(Color("SidebarInk"))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -586,14 +787,24 @@ private struct NoteRowView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(Color.accentColor)
                 }
+                if compact {
+                    Spacer(minLength: 0)
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(Color("SidebarMuted"))
+                        .fixedSize()
+                }
             }
-            Text(detail.isEmpty ? " " : detail)
-                .font(.system(size: 12.5))
-                .foregroundStyle(Color("SidebarMuted"))
-                .lineLimit(1)
+            if !compact {
+                Text(detail.isEmpty ? " " : detail)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color("SidebarMuted"))
+                    .lineLimit(1)
+            }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
+        .padding(.horizontal, compact ? 4 : 9)
+        .padding(.vertical, compact ? 0 : 7)
+        .frame(minHeight: compact ? 28 : nil)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             isSelected ? Color("SidebarSelection") : .clear,
@@ -611,7 +822,8 @@ private struct NoteRowView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(
-            [displayTitle, note.isPinned ? "Pinned" : "", isConflictCopy ? "Sync conflict copy" : ""]
+            [displayTitle, compact && note.isKanban ? "Kanban board" : "",
+             note.isPinned ? "Pinned" : "", isConflictCopy ? "Sync conflict copy" : ""]
                 .filter { !$0.isEmpty }.joined(separator: ", ")
         ))
         .accessibilityValue(Text(value))
