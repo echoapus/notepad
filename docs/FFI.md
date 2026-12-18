@@ -6,6 +6,8 @@
 
 **所有文字位置一律是 UTF-16 code unit**（與 `NSString`／`NSRange` 相同），型別 `u32`（Swift `UInt32`）。
 
+介面使用平面筆記列表；標題欄位位於正文上方。編輯器預設隱藏並保護已閉合的 front matter，可由 `More Actions → Show Note Properties` 顯示，並以 `Hide Note Properties` 收起。編輯與預覽的筆記操作收納於 `More`／`More Actions`，格式選取時顯示浮動格式列；各平台狀態提示只在需要注意時出現。
+
 ---
 
 ## 1. 錯誤
@@ -47,7 +49,7 @@ impl NotepadCore {
     pub fn vault_path(&self) -> String;
 
     // 筆記本（ARCHITECTURE 5.3）。notebook 參數一律是筆記本 ULID；"" = Unfiled（未分類）
-    pub fn list_vault(&self, order: TreeOrder) -> Result<VaultListing, CoreError>;               // 同一次快照的筆記本（依名稱）與所有筆記（依 order）；Swift 依 notebook 分組
+    pub fn list_vault(&self, order: TreeOrder) -> Result<VaultListing, CoreError>;               // 同一次快照的筆記本（依名稱）與所有筆記（依 order）；Swift 依 notebook 欄位分組並呈現平面列表
     pub fn create_notebook(&self, title: String) -> Result<NotebookInfo, CoreError>;              // 名稱重複（不分大小寫）或空白時 InvalidInput
     pub fn rename_notebook(&self, id: String, title: String) -> Result<NotebookInfo, CoreError>;  // 只改 .notebooks/<id>.md 的 title
     pub fn delete_notebook(&self, id: String, notes: Vec<String>) -> Result<(), CoreError>;       // 在同一個 vault 鎖內：筆記本目前的筆記全部在 notes（使用者確認過的清單）裡時，先移到垃圾桶再刪除筆記本；否則 InvalidInput，什麼都不改
@@ -139,7 +141,7 @@ impl NotepadCore {
     pub fn sync_now(&self, target: SyncTarget, deletions: DeletionPolicy, limit: DeletionLimit) -> Result<SyncReport, CoreError>;  // 同步執行（Swift 在背景 Task 呼叫）
     pub fn start_auto_sync(&self, target: SyncTarget, interval_minutes: u32, limit: DeletionLimit, listener: Box<dyn SyncListener>) -> Result<(), CoreError>;  // 編輯後 5 秒＋每 interval_minutes 分鐘（限 1–1440）；一律用 Ask
     pub fn notify_edited(&self);       // 每次 save_note 後呼叫（save_note 內部也會呼叫）
-    pub fn trigger_sync(&self);        // 手動（點狀態列）
+    pub fn trigger_sync(&self);        // 手動（由介面的 `More`／`More Actions` 觸發）
     pub fn stop_auto_sync(&self);
 }
 
@@ -159,9 +161,9 @@ WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_
 
 ## 4. 編輯器
 
-`body_start_utf16(text: String) -> u32`（Swift：`bodyStartUtf16(text:)`）回傳完整原文中 front matter 結束後的 UTF-16 位置，包含結束分隔線的換行（LF 或 CRLF）。只有 front matter 時回傳原文結尾的位置；沒有閉合區塊時回傳 0。此 API 尚未建置或測試。
+`body_start_utf16(text: String) -> u32`（Swift：`bodyStartUtf16(text:)`）回傳完整原文中 front matter 結束後的 UTF-16 位置，包含結束分隔線的換行（LF 或 CRLF）。只有 front matter 時回傳原文結尾的位置；沒有閉合區塊時回傳 0。
 
-同步期間的編輯器三方合併使用 `merge_note_text(base, local, remote) -> NoteTextMerge`（Swift：`mergeNoteText(base:local:remote:)`）。`NoteTextMerge` 有 `text: String`、`conflicted: bool`（Swift `Bool`）；三個輸入都是完整筆記文字，含 front matter。沿用同步引擎的 `notepad_merge`，先正規化 UTF-8 文字的 BOM 與換行；衝突時 `text` 含 diff3 標記，介面不得寫入此文字，須保留本機草稿並顯示既有衝突提示。此 API 尚未建置或測試。
+同步期間的編輯器三方合併使用 `merge_note_text(base, local, remote) -> NoteTextMerge`（Swift：`mergeNoteText(base:local:remote:)`）。`NoteTextMerge` 有 `text: String`、`conflicted: bool`（Swift `Bool`）；三個輸入都是完整筆記文字，含 front matter。沿用同步引擎的 `notepad_merge`，先正規化 UTF-8 文字的 BOM 與換行；衝突時 `text` 含 diff3 標記，介面不得寫入此文字，須保留本機草稿並顯示既有衝突提示。
 
 ```rust
 // 語法上色：樣式已依主題解析好，Swift 只負責套用
@@ -291,7 +293,7 @@ impl NotepadCore {
 
 ## 9. 待辦清單與每日筆記
 
-格式見 `docs/ARCHITECTURE.md` 5.7（待辦清單筆記）與 3.8（每日筆記、行事曆）。與看板相同：純函式輸入整篇筆記文字、回傳修改後的整篇文字（front matter 不動），由 Swift 走一般的條件儲存。沒有修改的部分逐位元組保留。
+格式見 `docs/ARCHITECTURE.md` 5.7（待辦清單筆記）與 10.2、13（行事曆介面）。與看板相同：純函式輸入整篇筆記文字、回傳修改後的整篇文字（front matter 不動），由 Swift 走一般的條件儲存。沒有修改的部分逐位元組保留。
 
 ```rust
 #[derive(uniffi::Record)] pub struct TodoItem { pub text: String, pub done: bool, pub due: String }
@@ -319,28 +321,3 @@ impl NotepadCore {
 - 待辦清單筆記與每日筆記都是一般筆記：出現在 `list_vault`、可搬到任何筆記本、可在一般分頁編輯。
 - macOS 和 iOS App 用 `list_vault` 的 `is_todo` 找出所有待辦清單筆記、`read_note` 取全文再 `todo_parse`，需要自動建立清單時傳入標題 `Todo` 和筆記本 `""`（Unfiled）。
 - macOS 與 iOS 行事曆用 `NoteSummary.created`、`modified_unix`、`daily` 與待辦的 `due` 在本機時區分組；沒有當日筆記時，以 `open_daily_note` 在 `""` 筆記本建立。iOS App 在前景用 `todo_set_done` 與 `save_note_if_unchanged` 套用 Widget 的待處理操作，Widget 只讀寫 App Group。
-
-## 變更紀錄
-
-| 日期 | 變更 |
-|---|---|
-| 2026-12-02 | 初版 |
-| 2026-12-03 | 新增看板（第 8 節）、`NoteSummary.is_kanban`；`sync_now` 新增 `deletions`、`CoreError::MassDeletion` |
-| 2026-12-02 | `NoteSummary` 新增 `path`；新增 `move_folder`（S1 回饋） |
-| 2026-12-03 | `CoreError::MassDeletion` 新增兩端缺少的檔案數及刪除範圍指紋。`DeletionPolicy::Allow` 與 `Restore` 需帶入指紋。 |
-| 2026-12-03 | `start_auto_sync` 新增 `interval_minutes`（定期同步間隔，1–1440 分鐘）。 |
-| 2026-12-03 | `sync_now` 與 `start_auto_sync` 新增 `DeletionLimit`（刪除比例與最少檔案數）。`create_board` 新增 `columns`（自訂初始欄位）。 |
-| 2026-12-03 | `TreeOrder` 新增 `Modified`（Swift 為 `.modified`）。筆記依修改時間由新到舊排序，同時間依標題排序。資料夾維持依標題排序。 |
-| 2026-12-09 | 指紋過期的 `.restore` 只要仍有缺少的檔案就回傳 `MassDeletion`，不再因低於門檻而照常同步。 |
-| 2026-12-10 | 新增 iOS 鑰匙圈支援。macOS 與 iOS 共用 Swift 綁定及包含三個 ARM64 slices 的 XCFramework。 |
-| 2026-12-12 | 筆記本改為 App 內分類（M7）：移除 `tree`、`FolderNode` 與 `create_folder`／`rename_folder`／`delete_folder`／`move_folder`；新增 `NotebookInfo`、`list_notebooks`、`list_notes`、`create_notebook`、`rename_notebook`、`delete_notebook`、`merge_notebook`；`create_note`、`move_note`、`create_board` 的 `folder` 改為 `notebook`（筆記本 ULID，"" = 未分類）；`NoteSummary.folder` → `notebook`；`TrashEntry.original_folder` → `original_notebook`。 |
-| 2026-12-12 | 審查修正：`list_notebooks`＋`list_notes` 合併為 `list_vault`（回傳 `VaultListing`，一次索引更新、同一份快照）；`delete_notebook` 新增 `notes`（確認過的筆記 ID），在核心內一次完成移到垃圾桶與刪除。 |
-| 2026-12-13 | 升級至 UniFFI 0.33；API 不變。 |
-| 2026-12-13 | 新增第 9 節：`TodoItem`、`todo_parse`／`todo_add`／`todo_edit`／`todo_set_done`／`todo_set_due`／`todo_delete`、`create_todo_list`、`open_daily_note`；`NoteSummary` 新增 `is_todo`、`daily`。 |
-| 2026-12-13 | 介面與核心錯誤訊息改為全英文：看板預設欄名改為 `To Do`、`In Progress`、`Done`；衝突副本標題改為 `<title> (conflict YYYY-MM-DD)`（`conflicts()` 亦相容舊版 `(衝突 YYYY-MM-DD)`）；未分類群組改為 `Unfiled`。 |
-| 2026-12-13 | 補充 iOS App 使用待辦 API 套用 Widget 佇列的方式，以及條件儲存衝突的英文錯誤訊息。 |
-| 2026-12-14 | 新增 Windows 系統帳密儲存區支援（Windows Credential Manager，透過 `keyring`，以小寫 `%xx` 編碼邏輯 account 保留大小寫區別；編碼後超過 513 位元組時回傳 `CoreError::InvalidInput`），WebDAV 密碼函式與 macOS／iOS 共用相同契約；Linux 維持不支援（回傳 `Result` 者為 `CoreError::Unsupported`，`has_webdav_password` 為 `false`）。補充 macOS／iOS／Windows 同步大小寫衝突檢查與純大小寫更名限制。 |
-| 2026-12-14 | 新增 `purge_trashed_note`、`render_note_preview`、`backlinks`、`resolve_wiki_link` 與 `export_html`。同步支援單檔純大小寫更名，資料夾純大小寫更名仍回傳 `CoreError::Sync`。 |
-| 2026-12-15 | 新增 `set_note_pinned` 與 `NoteSummary.is_pinned`；`list_vault` 各種排序都先列釘選的筆記。 |
-| 2026-12-15 | 新增 `note_outline` 與 `OutlineItem`。 |
-| 2026-12-17 | `NoteSummary` 新增 `excerpt`，從索引提供筆記列表的單行正文摘要。此變更尚未建置或執行測試。 |

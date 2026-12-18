@@ -2,17 +2,17 @@
 
 HamsterNut runs on iOS and iPadOS 17 or later. Notes live in the app’s `Documents/Notes` folder, accessible in Files under **On My iPhone** or **On My iPad**. WebDAV sync runs while the app is in the foreground. The interface and built-in labels are in English, including **Unfiled** and **Todo**.
 
-The Default theme uses hazel brown in light mode and hamster orange in dark mode. Rename and Move swipe actions use the app accent. The 17 pt editor uses a body line height of about 1.8 times the font size, and Markdown preview defaults to 17 px with a 1.85 line height. These appearance changes have yet to be built or tested.
+The Default theme uses hazel brown in light mode and hamster orange in dark mode. Rename and Move swipe actions use the app accent. The 17 pt editor uses a body line height of about 1.8 times the font size, and Markdown preview defaults to 17 px with a 1.85 line height.
 
-The text editor keeps accepting typing and formatting during sync. It saves the draft after sync and merges clean disk changes; conflicts keep the local draft for resolution. Deferred drafts are stored in Application Support when the app backgrounds or a note screen closes, then recovered on launch if sync outlasts the background task. This change has not yet been built or tested.
+The text editor keeps accepting typing and formatting during sync. It saves the draft after sync and merges clean disk changes; conflicts keep the local draft for resolution. Deferred drafts are stored in Application Support when the app backgrounds or a note screen closes, then recovered on launch if sync outlasts the background task.
 
-**New Note** immediately opens `Untitled Note` in the chosen notebook with the title selected. Edit the title above the body. Leaving the field submits the rename. Press Return to submit and move to the start of the body once the rename finishes. Reloading the note, resolving a conflict, or successfully renaming the note clears any pending title. The title supports Dynamic Type and is omitted in the editor and preview when it matches the first Markdown heading. These changes have yet to be built or tested.
+**New Note** immediately opens `Untitled Note` in the chosen notebook with the title selected. Edit the title above the body. Leaving the field submits the rename. Press Return to submit and move to the start of the body once the rename finishes. Reloading the note, resolving a conflict, or successfully renaming the note clears any pending title. The title supports Dynamic Type and is omitted in the editor and preview when it matches the first Markdown heading.
 
 Use the list’s title menu to switch between **All Notes**, a notebook, and **Unfiled** or to manage notebooks. Pinned notes appear first, followed by newest modified notes. Each row shows a date and a one-line excerpt, and VoiceOver also reads the notebook name. The **Search** field below the title searches titles and bodies across all notebooks. Results appear in relevance order, and the previous results stay visible while the new search runs. Press Search on the keyboard to dismiss it or use **Clear Search** to return to the selected list. Swipe right to pin or unpin, or left to delete, rename, or move a note.
 
-The floating **New Note** button, shown as a pencil in a square, creates a note in the selected notebook or in **Unfiled**. **More** opens **Todo**, **Calendar**, the **Kanban** filter, and **Settings**. Pull down to refresh. The list footer appears when sync needs attention and opens Settings, where the current sync status is always available. The list redesign has not yet been built or tested.
+The floating **New Note** button, shown as a pencil in a square, creates a note in the selected notebook or in **Unfiled**. **More** opens **Todo**, **Calendar**, the **Kanban** filter, and **Settings**. Pull down to refresh. The list footer appears when sync needs attention and opens Settings, where the current sync status is always available.
 
-In a note, use the eye or pencil to switch between preview and editing. The title stays available to VoiceOver and Back history. The **More Actions** ellipsis opens note actions including **Pin** and **Unpin**. In the editor, **Show Note Properties** reveals the Markdown front matter and **Hide Note Properties** protects it from ordinary editing. Saves, merges, and recovery drafts use the complete text. Editing and preview share 24 pt side margins and 16 pt of space at the top. On wide iPad layouts, the text column is centered and capped at 680 pt. The borderless keyboard bar starts with Bold, Italic, Heading 1–3, Todo, Bulleted List, Numbered List, and Link. All its buttons have at least a 44 × 44 pt target. The note screen update has not yet been built or tested.
+In a note, use the eye or pencil to switch between preview and editing. The title stays available to VoiceOver and Back history. The **More Actions** ellipsis opens note actions including **Pin** and **Unpin**. In the editor, **Show Note Properties** reveals the Markdown front matter and **Hide Note Properties** protects it from ordinary editing. Saves, merges, and recovery drafts use the complete text. Editing and preview share 24 pt side margins and 16 pt of space at the top. On wide iPad layouts, the text column is centered and capped at 680 pt. The borderless keyboard bar starts with Bold, Italic, Heading 1–3, Todo, Bulleted List, Numbered List, and Link. All its buttons have at least a 44 × 44 pt target.
 
 ## Build on an Apple Silicon Mac
 
@@ -26,7 +26,7 @@ open Notepad.xcodeproj
 
 The shared script installs any missing Rust targets, generates the Swift bindings, and builds an ARM64 XCFramework for macOS, iOS devices, and the iOS Simulator.
 
-Select an Apple Silicon simulator in Xcode to run the app. CI run 49248074666 built `Notepad` with its embedded `NotepadWidget` extension and compiled `NotepadTests` for the simulator. Simulator tests have yet to run.
+Select an Apple Silicon simulator in Xcode to run the app.
 
 ## Install on an iPhone or iPad
 
@@ -38,7 +38,7 @@ Select an Apple Silicon simulator in Xcode to run the app. CI run 49248074666 bu
 
 App Store and TestFlight distribution require Apple Developer Program membership (US$99 per year). [Apple Developer Program](https://developer.apple.com/programs/)
 
-## Notebooks (M7)
+## Notebooks
 
 HamsterNut groups notes into notebooks. New notes are created at the root of `Documents/Notes`. When each device first opens a vault in the updated app, it migrates the old folders and leaves the note files in place.
 
@@ -46,14 +46,14 @@ HamsterNut groups notes into notebooks. New notes are created at the root of `Do
 
 1. Use the floating **New Note** button from **All Notes**, a notebook, and **Unfiled**. Check that each immediately opens `Untitled Note` in the correct notebook or **Unfiled**, with the keyboard open and the title selected. Enter a title, press Return, and check that typing continues at the start of the body. Change the title again and tap the body to verify that leaving the field saves it. Reopen an existing note and check that it does not focus automatically.
 2. Choose **New Notebook…** from the title menu, select the new notebook, and choose **Rename…** from the same menu. Check that a blank name disables **Save**. Enter the name of another notebook with different capitalization and check that saving shows an error.
-3. Touch and hold a note and choose **Move to Notebook…**, or swipe and choose **Move**. Check that the note appears in the destination. On iPad, move an open note and immediately type in it. Check that saving succeeds without a conflict.
+3. Use the note menu or swipe action to choose **Move to Notebook…**. Check that the note appears in the destination. On iPad, move an open note and immediately type in it. Check that saving succeeds without a conflict.
 4. Select a notebook containing notes and choose **Delete…** from the title menu. Check that the confirmation shows the note count and that confirming moves those notes to Trash and returns the list to **All Notes**.
 5. Sync with a Mac. Rename a notebook on one device while moving a note on the other. Check that both devices agree and that no conflict copy appears.
 6. Select a notebook and search for text from another notebook. Check that a title match appears ahead of a newer, pinned body match. Edit the query and check that results stay visible until the new results arrive. Submit the query to dismiss the keyboard, then clear it and check that the same notebook filter returns. Check pinned-first order, date and excerpt text, the **More → Kanban** filter, and Back navigation on iPhone. On iPad, check the sidebar toggle and switch notes while editing to verify that the draft is saved or recoverable. With Full Keyboard Access and VoiceOver, verify the menus, search field and clear button, note rows, and **New Note** button. Check that the button leaves room to scroll the last row fully into view.
 
-## Todo screen and widget (M9)
+## Todo screen and widget
 
-The English interface, Todo screen, and interactive WidgetKit widget passed CI compilation. Device verification is pending.
+
 
 **Todo** shows items from all Markdown notes with `todo: true`. Use `- [ ] text 📅 YYYY-MM-DD` to enter an item with a due date in Markdown. The widget reads open items from an App Group snapshot and queues completions there. The widget uses only the shared App Group files. HamsterNut applies pending changes to the vault on launch or return to the foreground, before starting sync. Tapping the widget outside a checkbox opens **Todo**.
 
@@ -70,11 +70,11 @@ The English interface, Todo screen, and interactive WidgetKit widget passed CI c
 
 ## Kanban, Calendar, links, and export
 
-The existing features passed CI compilation and await device verification. The Calendar additions below have not yet been built or tested.
+
 
 - Notes with `kanban: true` open as boards with warm column and card colors. Use **Edit as Text** to switch to Markdown. Touch and hold a card to edit, move, or delete it. Moving a card into the last column marks it complete, and moving it out reopens it.
 - **Calendar** opens a Monday-first month grid. Distinct shapes and accessibility hints mark a daily note, local note activity, and open todos due that day. Select a date to open or create its daily note, view open and completed todos due that day, toggle and undo their completion, open their source notes, and see notes created or modified on that date.
-- Type `[[` while editing to replace the row above the keyboard with matching note titles, then tap one to insert the link. This change has not been built or tested yet.
+- Type `[[` while editing to replace the row above the keyboard with matching note titles, then tap one to insert the link.
 - With note properties hidden, select all, type or paste, and undo. Toggle **Show Note Properties** to verify that the front matter survives. Add a first Markdown heading that matches the note title and verify that it is shown only once in the editor and preview.
 - In Preview, follow `[[wiki links]]`. While editing or previewing, open **More Actions → Linked from** to see notes that link to the current note. The menu appears when there are backlinks.
 - Choose **Export HTML** or **Export PDF** from **More Actions** to share the saved note. A progress indicator takes the place of the ellipsis while the file is prepared.

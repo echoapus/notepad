@@ -7,7 +7,7 @@
 macOS／iOS／Windows Markdown 筆記 App，Rust 核心＋SwiftUI（Apple）／Tauri 2 與 Leptos（Windows）。
 
 - 設計依據：`docs/ARCHITECTURE.md`（唯一真相來源）；需求：`docs/RFP.md`
-- 目前使用者已將後續開發與文件更新交由 Codex 處理；歷史分工見 `docs/WORKPLAN.md`
+- 目前使用者已將後續開發與文件更新交由 Codex 處理；開發與驗證規則見 `docs/WORKPLAN.md`
 - Rust workspace 在 `core/`：`cd core && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`
 - 文字一律 UTF-8＋LF；給介面的文字位置一律用 UTF-16 code unit
 - 不使用需要 C 函式庫的依賴（例如 syntect 用 `default-fancy`；rusqlite 用 `bundled` 可接受）
