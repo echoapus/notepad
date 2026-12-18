@@ -628,7 +628,7 @@ fn NotebookRow(
 
     view! {
         <div role="treeitem" id=id.get_value()
-            aria-level="1" aria-expanded=move || expanded().to_string()
+            aria-expanded=move || expanded().to_string()
             aria-selected=move || selected().to_string()
             aria-label=move || format!("{}, {} notes", title(), group.with(|group| group.as_ref().map_or(0, |group| group.notes.len())))
             tabindex=move || id.with_value(|id| nav.tabindex(id))
@@ -962,7 +962,6 @@ fn NoteRow(
         <div class:tree-note-item=tree_row.is_some()
             id=tree_row.map(|(_, row)| row.get_value())
             role=tree_row.map(|_| "treeitem")
-            aria-level=tree_row.map(|_| "2")
             aria-selected=move || tree_row.map(|_| selected().to_string())
             aria-label=move || tree_row.map(|_| {
                 let title = title();
