@@ -10,13 +10,15 @@ use notepad_windows_api::{
 use serde_json::json;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{FocusEvent, HtmlTextAreaElement, KeyboardEvent};
+use web_sys::{ClipboardEvent, FocusEvent, HtmlTextAreaElement, KeyboardEvent};
 
 use crate::bridge::{
     self, delay, invoke, io_error, print_preview, replace_merged_text, replace_text, reveal_offset,
     show_preview_heading,
 };
-use crate::editor_keys::{byte_offset, key_edit, link_edit, link_query, link_titles, pair_edit};
+use crate::editor_keys::{
+    byte_offset, key_edit, link_edit, link_paste, link_query, link_titles, pair_edit,
+};
 use crate::editor_text::{utf16_len, EditorText};
 use crate::sidebar::focus_left;
 use crate::state::{App, DiskChange, Mode, TitleDraft};
@@ -514,6 +516,111 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
         });
     };
 
+    let paste = move |event: ClipboardEvent| {
+        if untrack(|| app.editor_locked()) {
+            event.prevent_default();
+            return;
+        }
+        if composing.get_untracked() {
+            return;
+        }
+        let Some(editor) = textarea.get_untracked() else {
+            return;
+        };
+        let Some(clipboard) = event.clipboard_data() else {
+            return;
+        };
+        let plain = clipboard.get_data("text/plain").unwrap_or_default();
+        let visible = editor.value();
+        let (start, end) = selection(&editor);
+        let prefs = app.editor_prefs.get_untracked();
+        let link = prefs
+            .paste_urls_as_links
+            .then(|| link_paste(&visible, start, end, &plain))
+            .flatten();
+        let has_html = clipboard
+            .types()
+            .iter()
+            .any(|kind| kind.as_string().as_deref() == Some("text/html"));
+        if link.is_none() && !has_html {
+            return;
+        }
+        event.prevent_default();
+        let id = note_id.get_value();
+        let full = text.get_untracked();
+        let shown = editor.has_attribute("data-note-properties");
+        if EditorText::new(&full, shown).visible() != visible {
+            app.report(io_error(
+                "The editor changed while pasting. Please paste again.",
+            ));
+            return;
+        }
+        if let Some(edit) = link {
+            apply_edit(app, &id, &editor, edit);
+            update_cursor();
+            return;
+        }
+        let html = clipboard.get_data("text/html").unwrap_or_default();
+        let target = editor.clone();
+        let target_id = id.clone();
+        let finish = move |replacement: String| {
+            if replacement.is_empty() {
+                return;
+            }
+            let replacement = replacement.replace("\r\n", "\n").replace('\r', "\n");
+            let caret = start + utf16_len(&replacement);
+            apply_edit(
+                app,
+                &target_id,
+                &target,
+                TextEdit {
+                    start,
+                    end,
+                    new_text: replacement,
+                    sel_start: caret,
+                    sel_end: caret,
+                },
+            );
+            update_cursor();
+        };
+        if !prefs.paste_web_content_as_markdown || html.is_empty() {
+            finish(plain);
+            return;
+        }
+        // The conversion crosses IPC. Check that the original edit target is still current.
+        spawn_local(async move {
+            let converted = invoke::<String>("html_to_markdown", json!({ "html": html }))
+                .await
+                .unwrap_or_default();
+            if app.active.get_untracked().as_deref() == Some(id.as_str())
+                && !app.show_trash.get_untracked()
+                && !untrack(|| app.editor_locked())
+                && preview.try_get_untracked() == Some(false)
+                && composing.try_get_untracked() == Some(false)
+                && textarea.get_untracked().is_some_and(|current| {
+                    current.unchecked_ref::<web_sys::Element>()
+                        == editor.unchecked_ref::<web_sys::Element>()
+                })
+                && text.try_get_untracked().as_ref() == Some(&full)
+                && editor.has_attribute("data-note-properties") == shown
+                && document().active_element().as_ref()
+                    == Some(editor.unchecked_ref::<web_sys::Element>())
+                && editor.value() == visible
+                && selection(&editor) == (start, end)
+            {
+                finish(if converted.trim().is_empty() {
+                    plain
+                } else {
+                    converted
+                });
+            } else {
+                app.report(io_error(
+                    "The editor changed while pasting. Please paste again.",
+                ));
+            }
+        });
+    };
+
     let outline = RwSignal::new(Vec::<OutlineItem>::new());
     let outline_text = StoredValue::new(String::new());
     let show_outline = RwSignal::new(false);
@@ -803,6 +910,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                     spellcheck="false" wrap="soft"
                                     prop:value=EditorText::new(&text.get_untracked(), shown).visible().into_owned()
                                     readonly=move || app.editor_locked()
+                                    on:paste=paste
                                     on:compositionstart=move |_| {
                                         hide_format();
                                         composing.set(true);

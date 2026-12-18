@@ -147,6 +147,7 @@ fn main() {
             commands::delete_note,
             commands::read_note,
             commands::merge_note_text,
+            commands::html_to_markdown,
             commands::save_note_if_unchanged,
             commands::list_trash,
             commands::restore_note,

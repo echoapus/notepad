@@ -2,6 +2,19 @@ import XCTest
 @testable import Notepad
 
 final class TypingHelpersTests: XCTestCase {
+    func testLinkPasteWrapsOnlySingleLineNonURLSelections() {
+        XCTAssertEqual(
+            TypingHelpers.linkPaste(plainText: "  https://example.com/path\n", selection: "🐈 [貓]"),
+            "[🐈 \\[貓\\]](https://example.com/path)"
+        )
+        for selection in ["", "two\nlines", "https://example.org"] {
+            XCTAssertNil(TypingHelpers.linkPaste(plainText: "https://example.com", selection: selection))
+        }
+        for text in ["https://", "https://example.com other", "ftp://example.com"] {
+            XCTAssertNil(TypingHelpers.linkPaste(plainText: text, selection: "label"))
+        }
+    }
+
     func testPairingUsesUTF16AndProtectsBodyBoundary() {
         for (key, expected) in [("(", "()"), ("[", "[]"), ("{", "{}"), ("`", "``"), ("\"", "\"\"")] {
             let inserted = pair("", at: 0, input: key)

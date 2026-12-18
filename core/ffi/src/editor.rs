@@ -5,6 +5,21 @@ use notepad_theme::EditorColors;
 
 use crate::{count_u32, preview::theme_by_id};
 
+#[uniffi::export]
+pub fn html_to_markdown(html: String) -> String {
+    let options = htmd::options::Options {
+        bare_pre_as_code_block: true,
+        nesting_depth_limit: htmd::options::NestingDepthLimit::Error(256),
+        ..Default::default()
+    };
+    htmd::HtmlToMarkdown::builder()
+        .options(options)
+        .skip_tags(vec!["script", "style"])
+        .build()
+        .convert(html)
+        .unwrap_or_default()
+}
+
 #[derive(uniffi::Record)]
 pub struct NoteTextMerge {
     pub text: String,

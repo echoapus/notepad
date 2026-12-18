@@ -12,6 +12,8 @@ struct SettingsView: View {
 
     @AppStorage("autoPair") private var autoPair = true
     @AppStorage("continueLists") private var continueLists = true
+    @AppStorage("pasteURLsAsLinks") private var pasteURLsAsLinks = true
+    @AppStorage("pasteWebContentAsMarkdown") private var pasteWebContentAsMarkdown = true
     @AppStorage("typewriterMode") private var typewriterMode = false
 
     @State private var draft = SyncSettings.load()
@@ -228,6 +230,11 @@ struct SettingsView: View {
             Section {
                 Toggle("Auto-Pair Brackets and Quotes", isOn: $autoPair)
                 Toggle("Continue Lists on Return", isOn: $continueLists)
+                Toggle("Paste URLs as Links", isOn: $pasteURLsAsLinks)
+                Picker("Paste Web Content as", selection: $pasteWebContentAsMarkdown) {
+                    Text("Markdown").tag(true)
+                    Text("Plain Text").tag(false)
+                }
                 Toggle("Typewriter Mode", isOn: $typewriterMode)
                 Toggle("Smart Quotes", isOn: $appState.editorSmartQuotes)
                 Toggle("Smart Dashes", isOn: $appState.editorSmartDashes)

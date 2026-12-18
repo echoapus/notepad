@@ -237,7 +237,9 @@ fn main() {
 | `Editor` | Tab 寬度、自動儲存間隔、code box 預設程式語言、輸入輔助設定 |
 | `Notes Folder` | 目前位置、更換位置、清理未使用的圖片、清空垃圾桶 |
 
-三平台在 `Settings → Editor`（iOS 為 Editor 區段）提供三個持久化設定。`Auto-Pair Brackets and Quotes` 預設開啟，成對插入括號、雙引號與反引號，可包住選取文字、越過相同結尾字元或以 Backspace 刪除剛插入的空配對；組字期間及字母或數字後的引號、反引號不自動配對。`Continue Lists on Return` 預設開啟，延續清單、待辦與引用標記，關閉時 Return 插入一般換行。`Typewriter Mode` 預設關閉，開啟時於輸入及移動游標時將游標所在行維持在可視區中央附近。
+三平台在 `Settings → Editor`（iOS 為 Editor 區段）提供持久化設定。`Auto-Pair Brackets and Quotes` 預設開啟，成對插入括號、雙引號與反引號，可包住選取文字、越過相同結尾字元或以 Backspace 刪除剛插入的空配對；組字期間及字母或數字後的引號、反引號不自動配對。`Continue Lists on Return` 預設開啟，延續清單、待辦與引用標記，關閉時 Return 插入一般換行。`Typewriter Mode` 預設關閉，開啟時於輸入及移動游標時將游標所在行維持在可視區中央附近。
+
+`Paste URLs as Links` 預設開啟，貼上單一 HTTP／HTTPS 網址時，將單行且非網址的選取文字包成 Markdown 連結。`Paste Web Content as` 預設 Markdown，使用 Rust 核心的 htmd 轉換剪貼簿 HTML；Plain Text 或轉換失敗、結果為空時使用剪貼簿純文字。HTML 內圖片保留原始網址。macOS 若無可貼上的文字，且剪貼簿另有圖片資料，沿用圖片匯入流程。貼上沿用各平台的文字編輯、復原及隱藏 front matter 保護流程；Windows 在非同步轉換回傳後確認原編輯目標仍有效。
 
 - WebDAV：輸入伺服器網址、帳號、密碼；按 `Test Connection` 確認
 - 登出時一併刪除鑰匙圈裡的密碼或授權憑證
@@ -329,7 +331,7 @@ fn main() {
 | `format` | 浮動格式列及格式選單指令（切換式、最小替換範圍）；游標所在位置的格式狀態 | —（使用 `highlight` 的位置換算） | 14 |
 | `theme` | 6 個 TOML 主題（default／solarized／nord × 淺／深）：Markdown 上色顏色、`syntect` 主題、預覽 CSS 變數 | `serde`、`toml` | 5 |
 | `stats` | 字數統計（中文以字計、英文以詞計） | `unicode-segmentation` | 5 |
-| `ffi` | 對外 API（`NotepadCore` 物件與獨立函式），規格見 `docs/FFI.md`；`bindgen` 功能才編譯 `uniffi-bindgen`（只在 Mac 產生 Swift 綁定時用） | `uniffi` 0.33 | 26 |
+| `ffi` | 對外 API（`NotepadCore` 物件與獨立函式），規格見 `docs/FFI.md`；剪貼簿 HTML 轉 Markdown；`bindgen` 功能才編譯 `uniffi-bindgen`（只在 Mac 產生 Swift 綁定時用） | `uniffi` 0.33、`htmd` 0.8 | 35 |
 
 預覽資源（`resources/`）：`preview.html`（`data-theme="light"`、`/*THEME_VARS*/`、`<!--BODY-->` 三個替換點；CSP 以 SHA-256 允許內嵌腳本，改腳本必須更新雜湊）、`style.css`（含 `@media print`）、`mermaid.min.js`（Mermaid 11.17.2，版本與雜湊見 `resources/README.md`）、`themes/*.toml`。由 App 與 CLI 共用，打包在 App 裡。
 
@@ -759,6 +761,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-18 | macOS 與 Windows 的 Todo、Calendar、Kanban 移至左欄搜尋框下方的固定圖示捷徑列。 |
 | 2026-12-18 | Windows 合併外觀及同步設定至單一 `Settings` 對話框，以分頁切換並記住本次工作階段的選擇。 |
 | 2026-12-18 | 三平台新增自動成對括號與引號、Return 清單延續、打字機模式設定；Windows 顯示 Editor 分頁。 |
+| 2026-12-18 | 三平台新增貼上網址為 Markdown 連結及網頁內容轉 Markdown 的設定，共用 Rust HTML 轉換；macOS 保留無文字時的剪貼簿圖片匯入。 |
 
 ---
 

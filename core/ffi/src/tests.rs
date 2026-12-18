@@ -15,6 +15,43 @@ const DEFAULT_DELETION_LIMIT: DeletionLimit = DeletionLimit {
 };
 
 #[test]
+fn html_paste_converts_web_content_to_markdown() {
+    let markdown = |html: &str| html_to_markdown(html.into());
+    assert_eq!(markdown("<h2>標題</h2>"), "## 標題");
+    assert_eq!(markdown("<b>bold</b> <i>italic</i>"), "**bold** *italic*");
+    assert_eq!(
+        markdown(r#"<a href="https://example.com">連結</a>"#),
+        "[連結](https://example.com)"
+    );
+    assert_eq!(
+        markdown(r#"<img src="https://example.com/cat.png" alt="貓">"#),
+        "![貓](https://example.com/cat.png)"
+    );
+    let lists = markdown("<ul><li>outer<ul><li>inner</li></ul></li></ul><ol><li>first</li></ol>");
+    assert!(lists.contains("outer"));
+    assert!(lists
+        .lines()
+        .any(|line| { line.starts_with("    ") && line.contains('*') && line.contains("inner") }));
+    assert!(lists.contains("1.") && lists.contains("first"));
+    assert_eq!(markdown("<code>inline</code>"), "`inline`");
+    assert_eq!(markdown("<pre><code>block</code></pre>"), "```\nblock\n```");
+    assert_eq!(markdown("<blockquote>引用</blockquote>"), "> 引用");
+    let table = markdown("<table><tr><th>Name</th></tr><tr><td>貓</td></tr></table>");
+    assert!(table.contains("| Name") && table.contains("| 貓") && table.contains("---"));
+    let headerless = markdown("<table><tr><td>甲</td><td>乙</td></tr></table>");
+    assert!(
+        headerless.contains('甲') && headerless.contains('乙') && !headerless.contains("<table")
+    );
+    assert_eq!(
+        markdown("<script>bad()</script><style>bad{}</style><p>中文日本語</p>"),
+        "中文日本語"
+    );
+    assert!(markdown("<script>bad()</script>").is_empty());
+    let too_deep = format!("{}text{}", "<div>".repeat(257), "</div>".repeat(257));
+    assert!(html_to_markdown(too_deep).is_empty());
+}
+
+#[test]
 fn body_start_matches_front_matter_highlighting_in_utf16() {
     for (header, ending) in [
         ("---\ntitle: 甲😀\n---\n", "\n"),

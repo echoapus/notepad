@@ -29,6 +29,45 @@ fn insert(start: u32, end: u32, text: String) -> TextEdit {
     edit(start, end, text, cursor, cursor)
 }
 
+fn http_url(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+    let (scheme, rest) = trimmed.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_and_port = authority.rsplit('@').next()?;
+    (!host_and_port.is_empty() && !host_and_port.starts_with(':')).then_some(trimmed)
+}
+
+pub(crate) fn link_paste(text: &str, start: u32, end: u32, plain_text: &str) -> Option<TextEdit> {
+    let selected = text.get(byte_offset(text, start)?..byte_offset(text, end)?)?;
+    if selected.is_empty()
+        || selected.contains([
+            '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ])
+        || http_url(selected).is_some()
+    {
+        return None;
+    }
+    let url = http_url(plain_text)?;
+    let label = selected
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]");
+    let destination = url
+        .replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)");
+    Some(insert(start, end, format!("[{label}]({destination})")))
+}
+
 pub(crate) fn pair_edit(
     text: &str,
     start: u32,
@@ -300,8 +339,10 @@ fn list_prefix(line: &str) -> Option<(String, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{byte_offset, key_edit, link_edit, link_query, link_titles, pair_edit};
+    use super::{byte_offset, key_edit, link_edit, link_paste, link_query, link_titles, pair_edit};
     use notepad_windows_api::NoteSummary;
+
+    use crate::editor_text::utf16_len;
 
     #[test]
     fn list_continuation_keeps_utf16_offsets_and_resets_task_marker() {
@@ -312,6 +353,20 @@ mod tests {
         assert_eq!(edit.new_text, "\n- [ ] ");
         assert!(byte_offset(text, cursor - 1).is_none());
         assert!(key_edit(text, cursor, cursor, "Enter", false, false).is_none());
+    }
+
+    #[test]
+    fn link_paste_wraps_single_line_non_url_selections() {
+        let text = "🐈 [貓]";
+        let edit = link_paste(text, 0, utf16_len(text), " https://example.com/path\n").unwrap();
+        assert_eq!(edit.new_text, "[🐈 \\[貓\\]](https://example.com/path)");
+        assert_eq!(edit.sel_start, utf16_len(&edit.new_text));
+        for selected in ["", "two\nlines", "https://example.org"] {
+            assert!(link_paste(selected, 0, utf16_len(selected), "https://example.com").is_none());
+        }
+        for url in ["https://", "https://example.com other", "ftp://example.com"] {
+            assert!(link_paste("label", 0, 5, url).is_none());
+        }
     }
 
     #[test]

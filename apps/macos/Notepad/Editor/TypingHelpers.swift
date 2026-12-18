@@ -16,6 +16,45 @@ enum TypingHelpers {
         UserDefaults.standard.object(forKey: "continueLists") as? Bool ?? true
     }
 
+    static var pasteURLsAsLinks: Bool {
+        UserDefaults.standard.object(forKey: "pasteURLsAsLinks") as? Bool ?? true
+    }
+
+    static var pasteWebContentAsMarkdown: Bool {
+        UserDefaults.standard.object(forKey: "pasteWebContentAsMarkdown") as? Bool ?? true
+    }
+
+    static func linkPaste(plainText: String, selection: String) -> String? {
+        guard !selection.isEmpty, selection.rangeOfCharacter(from: .newlines) == nil,
+              httpURL(selection) == nil, let url = httpURL(plainText) else { return nil }
+        let label = selection.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+        let destination = url.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "(", with: "\\(")
+            .replacingOccurrences(of: ")", with: "\\)")
+        return "[\(label)](\(destination))"
+    }
+
+    private static func httpURL(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else { return nil }
+        return trimmed
+    }
+
+    static func webPaste(html: String, plainText: String) -> String {
+        if pasteWebContentAsMarkdown {
+            let markdown = htmlToMarkdown(html: html)
+            if !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return markdown
+            }
+        }
+        return plainText
+    }
+
     private static let pairs = ["(": ")", "[": "]", "{": "}", "`": "`", "\"": "\""]
 
     static func pairEdit(

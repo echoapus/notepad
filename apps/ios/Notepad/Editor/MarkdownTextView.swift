@@ -81,8 +81,35 @@ final class ReadingTextView: UITextView {
         clampCurrentSelection()
         bypassTypingHelpers = true
         defer { bypassTypingHelpers = false }
-        if needsSeparator(at: selectedRange.location),
-           let plainText = UIPasteboard.general.string, !plainText.isEmpty {
+        let pasteboard = UIPasteboard.general
+        let plainText = pasteboard.string ?? ""
+        if markedTextRange == nil {
+            let range = selectedRange
+            guard allowsEdit(in: range), range.location <= textStorage.length,
+                  range.length <= textStorage.length - range.location else { return }
+            let replacement: String?
+            if TypingHelpers.pasteURLsAsLinks,
+               let link = TypingHelpers.linkPaste(
+                   plainText: plainText.isEmpty ? (pasteboard.url?.absoluteString ?? "") : plainText,
+                   selection: (textStorage.string as NSString).substring(with: range)
+               ) {
+                replacement = link
+            } else if pasteboard.contains(pasteboardTypes: ["public.html"]) {
+                let html = pasteboard.value(forPasteboardType: "public.html") as? String
+                    ?? pasteboard.data(forPasteboardType: "public.html").flatMap { String(data: $0, encoding: .utf8) }
+                    ?? ""
+                replacement = TypingHelpers.webPaste(html: html, plainText: plainText)
+            } else {
+                replacement = nil
+            }
+            if let replacement {
+                guard !replacement.isEmpty else { return }
+                insertedPair = nil
+                insertText(replacement)
+                return
+            }
+        }
+        if needsSeparator(at: selectedRange.location), !plainText.isEmpty {
             insertText(plainText)
         } else {
             super.paste(sender)

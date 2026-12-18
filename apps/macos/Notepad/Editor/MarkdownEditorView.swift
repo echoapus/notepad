@@ -354,12 +354,45 @@ final class MarkdownNSTextView: NSTextView {
     // MARK: - Image Paste & Drag-and-Drop
 
     override func paste(_ sender: Any?) {
-        guard isEditable else {
+        guard isEditable else { return }
+        guard !hasMarkedText() else {
             super.paste(sender)
             return
         }
 
-        if let payload = EditorImagePasteboard.extractPayload(from: .general) {
+        let pasteboard = NSPasteboard.general
+        let plainText = pasteboard.string(forType: .string) ?? ""
+        let range = selectedRange()
+        let current = string as NSString
+        guard range.location >= hiddenBodyStart, range.location <= current.length,
+              range.length <= current.length - range.location else { return }
+        let replacement: String?
+        if TypingHelpers.pasteURLsAsLinks, selectedRanges.count == 1,
+           let link = TypingHelpers.linkPaste(
+               plainText: plainText.isEmpty ? (pasteboard.string(forType: .URL) ?? "") : plainText,
+               selection: current.substring(with: range)
+           ) {
+            replacement = link
+        } else if pasteboard.availableType(from: [.html]) != nil {
+            let html = pasteboard.string(forType: .html)
+                ?? pasteboard.data(forType: .html).flatMap { String(data: $0, encoding: .utf8) }
+                ?? ""
+            replacement = TypingHelpers.webPaste(html: html, plainText: plainText)
+        } else {
+            replacement = nil
+        }
+        if let replacement, !replacement.isEmpty {
+            clearInsertedPair()
+            breakUndoCoalescing()
+            applyUndoSafeEdit(
+                in: range, replacement: replacement,
+                newSelection: NSRange(location: range.location + replacement.utf16.count, length: 0)
+            )
+            breakUndoCoalescing()
+            return
+        }
+
+        if let payload = EditorImagePasteboard.extractPayload(from: pasteboard) {
             switch payload {
             case .fileURLs(let urls):
                 onImportImageFiles?(urls, nil)
@@ -369,6 +402,7 @@ final class MarkdownNSTextView: NSTextView {
             return
         }
 
+        guard replacement == nil else { return }
         super.paste(sender)
     }
 

@@ -236,6 +236,8 @@ pub(crate) struct EditorPrefs {
     pub auto_pair: bool,
     pub continue_lists: bool,
     pub typewriter_mode: bool,
+    pub paste_urls_as_links: bool,
+    pub paste_web_content_as_markdown: bool,
 }
 
 impl Default for EditorPrefs {
@@ -244,6 +246,8 @@ impl Default for EditorPrefs {
             auto_pair: true,
             continue_lists: true,
             typewriter_mode: false,
+            paste_urls_as_links: true,
+            paste_web_content_as_markdown: true,
         }
     }
 }

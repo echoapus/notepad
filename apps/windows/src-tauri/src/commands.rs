@@ -94,6 +94,11 @@ vault_command!(read_note(id: String) -> api::NoteDocument, |core| core
     .read_note(id)
     .map(Convert::convert));
 #[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn html_to_markdown(html: String) -> Result<String> {
+    background(move || Ok(ffi::html_to_markdown(html))).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub(crate) async fn merge_note_text(
     base: String,
     local: String,

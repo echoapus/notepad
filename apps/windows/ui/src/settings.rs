@@ -138,6 +138,17 @@ fn EditorSettings(app: App) -> impl IntoView {
             <input id="settings-continue-lists" type="checkbox"
                 prop:checked=move || app.editor_prefs.with(|prefs| prefs.continue_lists)
                 on:change=move |event| app.set_editor_prefs(|prefs| prefs.continue_lists = event_target_checked(&event))/>
+            <label for="settings-paste-urls">"Paste URLs as Links"</label>
+            <input id="settings-paste-urls" type="checkbox"
+                prop:checked=move || app.editor_prefs.with(|prefs| prefs.paste_urls_as_links)
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.paste_urls_as_links = event_target_checked(&event))/>
+            <label for="settings-paste-web">"Paste Web Content as"</label>
+            <select id="settings-paste-web"
+                prop:value=move || app.editor_prefs.with(|prefs| if prefs.paste_web_content_as_markdown { "markdown" } else { "plain" })
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.paste_web_content_as_markdown = event_target_value(&event) == "markdown")>
+                <option value="markdown">"Markdown"</option>
+                <option value="plain">"Plain Text"</option>
+            </select>
             <label for="settings-typewriter-mode">"Typewriter Mode"</label>
             <input id="settings-typewriter-mode" type="checkbox"
                 prop:checked=move || app.editor_prefs.with(|prefs| prefs.typewriter_mode)
