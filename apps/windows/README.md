@@ -35,7 +35,7 @@ cargo install tauri-cli --version "^2.13" --locked
 cargo tauri dev
 ```
 
-Run `cargo tauri build` to build the release UI and package an NSIS installer. Find the installer in `target\release\bundle\nsis`. The installer downloads the WebView2 bootstrapper when WebView2 is missing.
+Run `cargo tauri build` to build the release UI and package an NSIS installer. Find the installer in `target\release\bundle\nsis`. The installer downloads the WebView2 bootstrapper when WebView2 is missing. It installs for all users under `C:\Program Files\HamsterNut` and asks for administrator approval.
 
 ## Download the CI installer
 
