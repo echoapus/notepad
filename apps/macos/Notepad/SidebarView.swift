@@ -362,8 +362,10 @@ struct SidebarView: View {
             ForEach([TabMode.todo, .calendar], id: \.self) { mode in
                 shortcutButton(
                     mode.shortcutTitle ?? "", icon: mode.shortcutIcon ?? "",
-                    isSelected: appState.selectedTab?.mode == mode, showTitle: showTitles
+                    isSelected: appState.selectedTab?.mode == mode && !kanbanOnly, showTitle: showTitles
                 ) {
+                    // Kanban 是篩選，開 Todo／Calendar 時關掉，避免兩顆按鈕同時亮著。
+                    kanbanOnly = false
                     appState.openShortcut(mode)
                 }
             }
@@ -743,6 +745,28 @@ private struct SidebarGroupLabel: View {
 
 // MARK: - Note Row
 
+/// 搜尋結果列用點擊與鍵盤開啟。樹狀列交給 List 的選取開啟：
+/// 列上的點擊手勢會攔下 List 的滑鼠事件，使筆記無法拖曳。
+private struct NoteRowActivation: ViewModifier {
+    let enabled: Bool
+    let open: () -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .onTapGesture(perform: open)
+                // 開啟「鍵盤導覽」時可用 Tab 移到此列、空白鍵開啟（與原本 Button 相同）；平常點擊不會搶走列表焦點
+                .focusable(interactions: .activate)
+                .onKeyPress(.space) {
+                    open()
+                    return .handled
+                }
+        } else {
+            content
+        }
+    }
+}
+
 private struct NoteRowView: View {
     @EnvironmentObject private var appState: AppState
 
@@ -797,7 +821,7 @@ private struct NoteRowView: View {
         let detail = compact ? shortDate : self.detail
         let value = [notebookName ?? "", compact ? modifiedDate : detail].filter { !$0.isEmpty }.joined(separator: ", ")
 
-        // macOS 的 Button 會攔截拖曳手勢，筆記列用點擊與鍵盤事件開啟。
+        // macOS 的 Button 會攔截拖曳手勢：搜尋結果列用點擊與鍵盤開啟，樹狀列用 List 選取開啟。
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
                 if compact {
@@ -844,15 +868,7 @@ private struct NoteRowView: View {
             in: RoundedRectangle(cornerRadius: 9)
         )
         .contentShape(Rectangle())
-        .onTapGesture {
-            onOpenNote(note)
-        }
-        // 開啟「鍵盤導覽」時可用 Tab 移到此列、空白鍵開啟（與原本 Button 相同）；平常點擊不會搶走列表焦點
-        .focusable(interactions: .activate)
-        .onKeyPress(.space) {
-            onOpenNote(note)
-            return .handled
-        }
+        .modifier(NoteRowActivation(enabled: !compact) { onOpenNote(note) })
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(
             [displayTitle, compact && note.isKanban ? "Kanban board" : "",

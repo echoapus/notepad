@@ -10,8 +10,7 @@ struct TodoListView: View {
     @AppStorage("notepad.todo.hideCompleted") private var hideCompleted = false
     @AppStorage("notepad.todo.selectedList") private var selectedListID = ""
     @State private var entries: [TodoEntry] = []
-    @State private var isShowingListPrompt = false
-    @State private var listToRename: NoteSummary?
+    @State private var listPrompt: ListPrompt?
     @State private var newText = ""
     @State private var hasNewDueDate = false
     @State private var newDueDate = Date()
@@ -90,15 +89,14 @@ struct TodoListView: View {
             if let id { selectedListID = id }
             editingEntry = nil
         }
-        .sheet(isPresented: $isShowingListPrompt, onDismiss: { listToRename = nil }) {
-            SidebarTextPromptSheet(
-                fields: listToRename.map { SidebarTextPromptSheet.renameNoteFields(title: $0.title) }
-                    ?? ("New List", "List Name", "Untitled List", "Create", true)
-            ) { title in
+        // 與左欄相同，用 sheet(item:) 開啟對話框。
+        .sheet(item: $listPrompt) { prompt in
+            SidebarTextPromptSheet(fields: prompt.fields) { title in
                 guard !isReadOnly else { return }
-                if let listToRename {
-                    appState.renameNote(id: listToRename.id, newTitle: title)
-                } else {
+                switch prompt {
+                case .rename(let note):
+                    appState.renameNote(id: note.id, newTitle: title)
+                case .create:
                     appState.createTodoList(title: title) { selectedListID = $0 }
                 }
             }
@@ -142,8 +140,7 @@ struct TodoListView: View {
                     .contextMenu {
                         Button("Open as Note") { appState.openNote(note) }
                         Button("Rename…") {
-                            listToRename = note
-                            isShowingListPrompt = true
+                            listPrompt = .rename(note)
                         }
                         .disabled(isReadOnly)
                     }
@@ -152,14 +149,13 @@ struct TodoListView: View {
             .listStyle(.sidebar)
             .accessibilityLabel("Todo Lists")
             Divider()
+            // 標準按鈕，和 Add 一樣能清楚看出是否可按。
             Button {
-                listToRename = nil
-                isShowingListPrompt = true
+                listPrompt = .create
             } label: {
                 Label("New List", systemImage: "plus")
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.borderless)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
             .disabled(isReadOnly)
         }
@@ -242,6 +238,25 @@ struct TodoListView: View {
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\r", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private enum ListPrompt: Identifiable {
+    case create
+    case rename(NoteSummary)
+
+    var id: String {
+        switch self {
+        case .create: "create"
+        case .rename(let note): "rename:\(note.id)"
+        }
+    }
+
+    var fields: SidebarTextPromptSheet.Fields {
+        switch self {
+        case .create: ("New List", "List Name", "Untitled List", "Create", true)
+        case .rename(let note): SidebarTextPromptSheet.renameNoteFields(title: note.title)
+        }
     }
 }
 
