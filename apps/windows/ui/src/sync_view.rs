@@ -129,10 +129,8 @@ pub(crate) fn modal(show: RwSignal<bool>) -> NodeRef<Dialog> {
 }
 
 #[component]
-pub(crate) fn SyncSettingsButton(app: App) -> impl IntoView {
+pub(crate) fn SyncSettingsPanel(app: App, show: RwSignal<bool>) -> impl IntoView {
     let sync = app.sync;
-    let show = RwSignal::new(false);
-    let dialog = modal(show);
     let draft = RwSignal::new(sync.settings.get_untracked());
     let method = RwSignal::new("none");
     let url = RwSignal::new(String::new());
@@ -170,10 +168,13 @@ pub(crate) fn SyncSettingsButton(app: App) -> impl IntoView {
             .map(|input| input.value())
             .unwrap_or_default()
     };
-    let close = move || {
+    Effect::new(move |_| {
+        if show.get() {
+            load_draft();
+            message.set(None);
+        }
         clear_password();
-        show.set(false);
-    };
+    });
     let save = move || {
         let mut settings: SyncSettings = draft.get_untracked();
         settings.target = match method.get_untracked() {
@@ -239,109 +240,94 @@ pub(crate) fn SyncSettingsButton(app: App) -> impl IntoView {
     };
 
     view! {
-        <button type="button" disabled=move || !app.ready.get()
-            on:click=move |_| {
-                load_draft();
-                message.set(None);
-                show.set(true);
-            }>"Sync Settings"</button>
+        <fieldset disabled=move || !app.ready.get() || app.busy.get()>
+            <div class="sync-fields">
+                <label for="sync-method">"Sync Method"</label>
+                <select id="sync-method" prop:value=move || method.get()
+                    on:change=move |event| {
+                        clear_password();
+                        method.set(match event_target_value(&event).as_str() {
+                            "local_dir" => "local_dir",
+                            "web_dav" => "web_dav",
+                            _ => "none",
+                        });
+                    }>
+                    <option value="none">"Off"</option>
+                    <option value="web_dav">"WebDAV"</option>
+                    <option value="local_dir">"Local Folder"</option>
+                </select>
 
-        <dialog node_ref=dialog class="sync-dialog" aria-labelledby="sync-settings-title"
-            on:cancel=move |event: Event| {
-                event.prevent_default();
-                close();
-            }>
-            <h2 id="sync-settings-title">"Sync Settings"</h2>
-            <fieldset disabled=move || app.busy.get()>
-                <div class="sync-fields">
-                    <label for="sync-method">"Sync Method"</label>
-                    <select id="sync-method" prop:value=move || method.get()
-                        on:change=move |event| {
-                            clear_password();
-                            method.set(match event_target_value(&event).as_str() {
-                                "local_dir" => "local_dir",
-                                "web_dav" => "web_dav",
-                                _ => "none",
-                            });
-                        }>
-                        <option value="none">"Off"</option>
-                        <option value="web_dav">"WebDAV"</option>
-                        <option value="local_dir">"Local Folder"</option>
-                    </select>
+                <label for="sync-url" hidden=move || method.get() != "web_dav">"Server URL"</label>
+                <input id="sync-url" type="url" autocomplete="off"
+                    hidden=move || method.get() != "web_dav" prop:value=move || url.get()
+                    on:input=move |event| url.set(event_target_value(&event))/>
+                <label for="sync-user" hidden=move || method.get() != "web_dav">"Username"</label>
+                <input id="sync-user" autocomplete="off"
+                    hidden=move || method.get() != "web_dav" prop:value=move || username.get()
+                    on:input=move |event| username.set(event_target_value(&event))/>
+                <label for="sync-password" hidden=move || method.get() != "web_dav">"Password"</label>
+                <input id="sync-password" type="password" autocomplete="off" node_ref=password
+                    hidden=move || method.get() != "web_dav"
+                    placeholder="Leave blank to use the saved password"/>
 
-                    <label for="sync-url" hidden=move || method.get() != "web_dav">"Server URL"</label>
-                    <input id="sync-url" type="url" autocomplete="off"
-                        hidden=move || method.get() != "web_dav" prop:value=move || url.get()
-                        on:input=move |event| url.set(event_target_value(&event))/>
-                    <label for="sync-user" hidden=move || method.get() != "web_dav">"Username"</label>
-                    <input id="sync-user" autocomplete="off"
-                        hidden=move || method.get() != "web_dav" prop:value=move || username.get()
-                        on:input=move |event| username.set(event_target_value(&event))/>
-                    <label for="sync-password" hidden=move || method.get() != "web_dav">"Password"</label>
-                    <input id="sync-password" type="password" autocomplete="off" node_ref=password
-                        hidden=move || method.get() != "web_dav"
-                        placeholder="Leave blank to use the saved password"/>
+                <label for="sync-folder" hidden=move || method.get() != "local_dir">"Sync Folder Path"</label>
+                <input id="sync-folder" hidden=move || method.get() != "local_dir"
+                    prop:value=move || folder.get()
+                    on:input=move |event| folder.set(event_target_value(&event))/>
 
-                    <label for="sync-folder" hidden=move || method.get() != "local_dir">"Sync Folder Path"</label>
-                    <input id="sync-folder" hidden=move || method.get() != "local_dir"
-                        prop:value=move || folder.get()
-                        on:input=move |event| folder.set(event_target_value(&event))/>
-
-                    <label for="sync-automatic">"Automatic Sync"</label>
-                    <input id="sync-automatic" type="checkbox"
-                        prop:checked=move || draft.with(|draft| draft.automatic)
-                        on:change=move |event| draft.update(|draft| draft.automatic = event_target_checked(&event))/>
-                    <label for="sync-interval">"Sync Interval"</label>
-                    <select id="sync-interval" prop:value=move || draft.with(|draft| draft.interval.to_string())
-                        disabled=move || !draft.with(|draft| draft.automatic)
-                        on:change=move |event| {
-                            if let Ok(interval) = event_target_value(&event).parse() {
-                                draft.update(|draft| draft.interval = interval);
-                            }
-                        }>
-                        <option value="1">"Every 1 min"</option>
-                        <option value="5">"Every 5 min"</option>
-                        <option value="15">"Every 15 min"</option>
-                        <option value="30">"Every 30 min"</option>
-                        <option value="60">"Hourly"</option>
-                    </select>
-                    <label for="sync-ratio">"Deletion Warning Threshold"</label>
-                    <select id="sync-ratio" prop:value=move || draft.with(|draft| draft.safety.percent.to_string())
-                        on:change=move |event| {
-                            if let Ok(percent) = event_target_value(&event).parse() {
-                                draft.update(|draft| draft.safety.percent = percent);
-                            }
-                        }>
-                        <option value="20">"20%"</option>
-                        <option value="30">"30%"</option>
-                        <option value="50">"50%"</option>
-                    </select>
-                    <label for="sync-minimum">"Minimum Files for Deletion Warning"</label>
-                    <input id="sync-minimum" type="number" min="1" max="50" step="1"
-                        prop:value=move || draft.with(|draft| draft.safety.min_files.to_string())
-                        on:change=move |event| {
-                            let count = event_target_value(&event).parse::<u32>().unwrap_or(1);
-                            draft.update(|draft| draft.safety.min_files = count.clamp(1, 50));
-                        }/>
-                </div>
-                <div class="dialog-actions">
-                    <button type="button" hidden=move || method.get() != "web_dav"
-                        on:click=move |_| test()>"Test Connection"</button>
-                    <button type="button" on:click=move |_| save()>"Save"</button>
-                    <button type="button" hidden=move || sync.settings.with(|settings| settings.webdav_account.is_none())
-                        on:click=move |_| sign_out()>"Sign Out"</button>
-                </div>
-            </fieldset>
-            <p role="status">{move || message.get()}</p>
-            <p>
-                {move || sync.status()}
-                {move || sync.last_sync_text().map(|text| format!(" · {text}"))}
-            </p>
-            <div class="dialog-actions">
-                <button type="button" disabled=move || app.busy.get() || !sync.enabled()
-                    on:click=move |_| sync.request(app)>"Sync Now"</button>
-                <button type="button" on:click=move |_| close()>"Close"</button>
+                <label for="sync-automatic">"Automatic Sync"</label>
+                <input id="sync-automatic" type="checkbox"
+                    prop:checked=move || draft.with(|draft| draft.automatic)
+                    on:change=move |event| draft.update(|draft| draft.automatic = event_target_checked(&event))/>
+                <label for="sync-interval">"Sync Interval"</label>
+                <select id="sync-interval" prop:value=move || draft.with(|draft| draft.interval.to_string())
+                    disabled=move || !draft.with(|draft| draft.automatic)
+                    on:change=move |event| {
+                        if let Ok(interval) = event_target_value(&event).parse() {
+                            draft.update(|draft| draft.interval = interval);
+                        }
+                    }>
+                    <option value="1">"Every 1 min"</option>
+                    <option value="5">"Every 5 min"</option>
+                    <option value="15">"Every 15 min"</option>
+                    <option value="30">"Every 30 min"</option>
+                    <option value="60">"Hourly"</option>
+                </select>
+                <label for="sync-ratio">"Deletion Warning Threshold"</label>
+                <select id="sync-ratio" prop:value=move || draft.with(|draft| draft.safety.percent.to_string())
+                    on:change=move |event| {
+                        if let Ok(percent) = event_target_value(&event).parse() {
+                            draft.update(|draft| draft.safety.percent = percent);
+                        }
+                    }>
+                    <option value="20">"20%"</option>
+                    <option value="30">"30%"</option>
+                    <option value="50">"50%"</option>
+                </select>
+                <label for="sync-minimum">"Minimum Files for Deletion Warning"</label>
+                <input id="sync-minimum" type="number" min="1" max="50" step="1"
+                    prop:value=move || draft.with(|draft| draft.safety.min_files.to_string())
+                    on:change=move |event| {
+                        let count = event_target_value(&event).parse::<u32>().unwrap_or(1);
+                        draft.update(|draft| draft.safety.min_files = count.clamp(1, 50));
+                    }/>
             </div>
-        </dialog>
+            <div class="dialog-actions">
+                <button type="button" hidden=move || method.get() != "web_dav"
+                    on:click=move |_| test()>"Test Connection"</button>
+                <button type="button" on:click=move |_| save()>"Save"</button>
+                <button type="button" hidden=move || sync.settings.with(|settings| settings.webdav_account.is_none())
+                    on:click=move |_| sign_out()>"Sign Out"</button>
+            </div>
+        </fieldset>
+        <p role="status">{move || message.get()}</p>
+        <p>
+            {move || sync.status()}
+            {move || sync.last_sync_text().map(|text| format!(" · {text}"))}
+        </p>
+        <div class="dialog-actions">
+            <button type="button" disabled=move || !app.ready.get() || app.busy.get() || !sync.enabled()
+                on:click=move |_| sync.request(app)>"Sync Now"</button>
+        </div>
     }
 }

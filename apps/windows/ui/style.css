@@ -403,6 +403,11 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 }
 .sync-dialog::backdrop { background: #0006; }
 .sync-dialog h2 { margin: 0 0 12px; font-size: 18px; }
+.settings-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+.settings-tabs button[aria-selected="true"] { background: var(--selected); border-color: var(--accent); }
+@media (forced-colors: active) {
+    .settings-tabs button[aria-selected="true"] { border-color: Highlight; }
+}
 .quick-open { width: min(480px, calc(100vw - 32px)); }
 .quick-open input { width: 100%; }
 .quick-open-results { height: min(320px, 50vh); overflow: auto; list-style: none; padding: 0; margin: 12px 0; }

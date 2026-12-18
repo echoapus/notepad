@@ -1,13 +1,27 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::{Event, HtmlInputElement};
+use web_sys::{Event, HtmlElement, HtmlInputElement, KeyboardEvent};
 
 use crate::state::{App, Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
-use crate::sync_view::modal;
+use crate::sync_view::{modal, SyncSettingsPanel};
+
+// Only include tabs that have a corresponding settings panel.
+const TABS: &[(&str, &str)] = &[("appearance", "Appearance"), ("sync", "Sync")];
+
+fn next_tab(index: usize, key: &str) -> Option<usize> {
+    match key {
+        "ArrowLeft" => Some((index + TABS.len() - 1) % TABS.len()),
+        "ArrowRight" => Some((index + 1) % TABS.len()),
+        "Home" => Some(0),
+        "End" => Some(TABS.len() - 1),
+        _ => None,
+    }
+}
 
 #[component]
 pub(crate) fn SettingsButton(app: App) -> impl IntoView {
-    let show = RwSignal::new(false);
+    let show: RwSignal<bool> = RwSignal::new(false);
+    let selected: RwSignal<&'static str> = RwSignal::new(TABS[0].0);
     let dialog = modal(show);
     view! {
         <button type="button" on:click=move |_| show.set(true)>"Settings"</button>
@@ -17,55 +31,107 @@ pub(crate) fn SettingsButton(app: App) -> impl IntoView {
                 show.set(false);
             }>
             <h2 id="settings-title">"Settings"</h2>
-            <div class="sync-fields">
-                <label for="settings-theme">"Theme"</label>
-                <select id="settings-theme"
-                    prop:value=move || app.prefs.with(|prefs| prefs.family.clone())
-                    on:change=move |event| app.set_theme(|prefs| prefs.family = event_target_value(&event))>
-                    {move || app.themes.with(|themes| themes.iter().filter(|theme| !theme.dark)
-                        .map(|theme| {
-                            let family = theme.family.clone();
-                            let selected = family.clone();
-                            let label = theme.display_name.strip_suffix(" Light")
-                                .unwrap_or(&theme.display_name).to_owned();
-                            view! {
-                                <option value=family selected=move || app.prefs.with(|prefs| prefs.family == selected)>
-                                    {label}
-                                </option>
+            <div class="settings-tabs" role="tablist" aria-label="Settings">
+                {TABS.iter().copied().enumerate().map(|(index, (id, label))| view! {
+                    <button type="button" role="tab" id=format!("settings-tab-{id}")
+                        aria-controls=format!("settings-panel-{id}")
+                        aria-selected=move || (selected.get() == id).to_string()
+                        tabindex=move || if selected.get() == id { "0" } else { "-1" }
+                        autofocus=move || selected.get() == id
+                        on:click=move |_| selected.set(id)
+                        on:keydown=move |event: KeyboardEvent| {
+                            if let Some(next) = next_tab(index, &event.key()) {
+                                event.prevent_default();
+                                let id = TABS[next].0;
+                                selected.set(id);
+                                if let Some(button) = document().get_element_by_id(&format!("settings-tab-{id}")) {
+                                    let _ = button.unchecked_into::<HtmlElement>().focus();
+                                }
                             }
-                        }).collect_view())}
-                </select>
-                <label for="settings-appearance">"Appearance"</label>
-                <select id="settings-appearance"
-                    prop:value=move || app.prefs.with(|prefs| prefs.appearance.as_str())
-                    on:change=move |event| app.set_theme(|prefs| {
-                        prefs.appearance = match event_target_value(&event).as_str() {
-                            "light" => Appearance::Light,
-                            "dark" => Appearance::Dark,
-                            _ => Appearance::System,
-                        };
-                    })>
-                    <option value="system">"System"</option>
-                    <option value="light">"Light"</option>
-                    <option value="dark">"Dark"</option>
-                </select>
-                <label for="settings-font-size">"Editor Font Size"</label>
-                <input id="settings-font-size" type="number" step="1"
-                    min=MIN_FONT_SIZE.to_string() max=MAX_FONT_SIZE.to_string()
-                    prop:value=move || app.font_size.get().to_string()
-                    on:change=move |event: Event| {
-                        if let Ok(size) = event_target_value(&event).parse() {
-                            app.set_font_size(size);
-                        }
-                        // 超出範圍或無法解析時，把欄位改回實際大小
-                        if let Some(input) = event.target().and_then(|target| target.dyn_into::<HtmlInputElement>().ok()) {
-                            input.set_value(&app.font_size.get_untracked().to_string());
-                        }
-                    }/>
+                        }>{label}</button>
+                }).collect_view()}
+            </div>
+            <div id="settings-panel-appearance" role="tabpanel" aria-labelledby="settings-tab-appearance"
+                tabindex="0" hidden=move || selected.get() != "appearance">
+                <AppearanceSettings app=app/>
+            </div>
+            <div id="settings-panel-sync" role="tabpanel" aria-labelledby="settings-tab-sync"
+                tabindex="0" hidden=move || selected.get() != "sync">
+                <SyncSettingsPanel app=app show=show/>
             </div>
             <div class="dialog-actions">
                 <button type="button" on:click=move |_| show.set(false)>"Close"</button>
             </div>
         </dialog>
+    }
+}
+
+#[component]
+fn AppearanceSettings(app: App) -> impl IntoView {
+    view! {
+        <div class="sync-fields">
+            <label for="settings-theme">"Theme"</label>
+            <select id="settings-theme"
+                prop:value=move || app.prefs.with(|prefs| prefs.family.clone())
+                on:change=move |event| app.set_theme(|prefs| prefs.family = event_target_value(&event))>
+                {move || app.themes.with(|themes| themes.iter().filter(|theme| !theme.dark)
+                    .map(|theme| {
+                        let family = theme.family.clone();
+                        let selected = family.clone();
+                        let label = theme.display_name.strip_suffix(" Light")
+                            .unwrap_or(&theme.display_name).to_owned();
+                        view! {
+                            <option value=family selected=move || app.prefs.with(|prefs| prefs.family == selected)>
+                                {label}
+                            </option>
+                        }
+                    }).collect_view())}
+            </select>
+            <label for="settings-appearance">"Appearance"</label>
+            <select id="settings-appearance"
+                prop:value=move || app.prefs.with(|prefs| prefs.appearance.as_str())
+                on:change=move |event| app.set_theme(|prefs| {
+                    prefs.appearance = match event_target_value(&event).as_str() {
+                        "light" => Appearance::Light,
+                        "dark" => Appearance::Dark,
+                        _ => Appearance::System,
+                    };
+                })>
+                <option value="system">"System"</option>
+                <option value="light">"Light"</option>
+                <option value="dark">"Dark"</option>
+            </select>
+            <label for="settings-font-size">"Editor Font Size"</label>
+            <input id="settings-font-size" type="number" step="1"
+                min=MIN_FONT_SIZE.to_string() max=MAX_FONT_SIZE.to_string()
+                prop:value=move || app.font_size.get().to_string()
+                on:change=move |event: Event| {
+                    if let Ok(size) = event_target_value(&event).parse() {
+                        app.set_font_size(size);
+                    }
+                    // 超出範圍或無法解析時，把欄位改回實際大小
+                    if let Some(input) = event.target().and_then(|target| target.dyn_into::<HtmlInputElement>().ok()) {
+                        input.set_value(&app.font_size.get_untracked().to_string());
+                    }
+                }/>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_tab, TABS};
+
+    #[test]
+    fn settings_navigation_wraps_between_available_tabs() {
+        assert_eq!(TABS[0].0, "appearance");
+        assert_eq!(TABS[1].0, "sync");
+        assert_eq!(next_tab(0, "ArrowLeft"), Some(1));
+        assert_eq!(next_tab(1, "ArrowRight"), Some(0));
+        assert_eq!(next_tab(0, "ArrowRight"), Some(1));
+        assert_eq!(next_tab(1, "ArrowLeft"), Some(0));
+        assert_eq!(next_tab(1, "Home"), Some(0));
+        assert_eq!(next_tab(0, "End"), Some(1));
+        assert_eq!(next_tab(0, "Tab"), None);
     }
 }

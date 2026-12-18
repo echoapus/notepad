@@ -12,7 +12,6 @@ use crate::bridge::{delay, focus_note_title, invoke, load, purge_trashed_note, s
 use crate::kanban::new_board;
 use crate::settings::SettingsButton;
 use crate::state::{App, SidebarList, CALENDAR_TAB, TODO_TAB};
-use crate::sync_view::SyncSettingsButton;
 
 const LIST_MENU: &str = "note-list";
 const MORE_KEY: &str = "notepad.sidebar.moreExpanded";
@@ -213,7 +212,6 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                             app.refresh();
                         }>"Trash"</button>
                     <SettingsButton app=app/>
-                    <SyncSettingsButton app=app/>
                     <button type="button" title="Sync Now (Ctrl+Shift+S)" aria-keyshortcuts="Control+Shift+S"
                         disabled=move || !app.ready.get() || app.busy.get() || !app.sync.enabled()
                         on:click=move |_| app.sync.request(app)>"Sync Now"</button>
