@@ -23,12 +23,6 @@ private enum PreviewHTMLBuilder {
         return BundleTemplate(html: html, baseURL: folderURL)
     }()
 
-    /// 預覽沿用編輯器字級：預設 17 點對應預覽的 17px
-    static func fontCSS(size: Double) -> String {
-        let pixels = (size * 10).rounded() / 10
-        return "\n@media screen { body { font-size: \(pixels)px; } }"
-    }
-
     static func buildPage(
         content: PreviewContent, fontCSS: String, displayTitle: String
     ) -> (html: String, baseURL: URL?) {
@@ -44,13 +38,11 @@ private enum PreviewHTMLBuilder {
             """
         let bodyHTML = titleHTML + content.bodyHtml
         let margin = NoteReadingLayout.horizontalMargin
-        let columnWidth = NoteReadingLayout.maxTextWidth + 2 * margin
         let screenCSS = fontCSS + """
 
         @media screen {
           main#content {
             box-sizing: border-box;
-            max-width: \(columnWidth)px;
             padding-inline: \(margin)px;
             padding-top: \(NoteReadingLayout.topMargin)px;
           }
@@ -141,12 +133,12 @@ struct PreviewView: UIViewRepresentable {
     let themeID: String
     let vaultPath: String
     let vaultRevision: Int
-    let editorFontSize: Double
+    let previewPreferences: PreviewPreferences
     let headingJump: PreviewHeadingJump?
     var onOpenNoteLink: (@MainActor (String) -> Void)?
 
     private var fontCSS: String {
-        PreviewHTMLBuilder.fontCSS(size: editorFontSize)
+        previewStyleCss(style: previewPreferences.style)
     }
 
     func makeCoordinator() -> Coordinator {

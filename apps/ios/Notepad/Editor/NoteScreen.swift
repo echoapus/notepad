@@ -99,7 +99,7 @@ struct NoteScreen: View {
                     themeID: resolvedThemeID,
                     vaultPath: model.vaultPath,
                     vaultRevision: model.vaultRevision,
-                    editorFontSize: model.editorFontSize,
+                    previewPreferences: model.previewPreferences,
                     headingJump: headingJump,
                     onOpenNoteLink: { href in
                         model.openNoteLink(href, from: controller)
@@ -522,10 +522,11 @@ struct NoteScreen: View {
         let id = noteID
         let theme = resolvedThemeID
         let title = controller.summary?.title ?? noteTitle
+        let style = model.previewPreferences.style
 
         do {
             let html = try await Task.detached(priority: .userInitiated) {
-                try core.exportHtml(id: id, themeId: theme)
+                try core.exportHtmlWithStyle(id: id, themeId: theme, style: style)
             }.value
             try Task.checkCancellation()
 

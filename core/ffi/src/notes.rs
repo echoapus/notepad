@@ -7,7 +7,9 @@ use notepad_index::{Entry, Index, SyncState};
 use notepad_sync::Scheduler;
 use notepad_vault::{canonical_id, note_id, portable_path, Note, NoteId, Notebook, Vault};
 
-use crate::preview::{render_export, render_with_theme, PreviewContent};
+use crate::preview::{
+    preview_style_css, render_export, render_with_theme, PreviewContent, PreviewStyle,
+};
 use crate::watch::VaultWatch;
 use crate::{count_u32, CoreError};
 
@@ -416,21 +418,16 @@ impl NotepadCore {
     }
 
     pub fn export_html(&self, id: String, theme_id: String) -> Result<String, CoreError> {
-        let id = parse_id(&id)?;
-        let mut state = self.lock()?;
-        let _guard = state.vault.lock()?;
-        let (entries, known) = state.wiki_entries()?;
-        let source = wiki_source(&entries, id)?;
-        let note = state.vault.read_path(&source.path)?;
-        let resolve = |title: &str| {
-            resolve_wiki_title(&entries, &known, source, title).map(|id| id.to_string())
-        };
-        Ok(render_export(
-            &note,
-            &theme_id,
-            state.vault.root(),
-            &resolve,
-        ))
+        self.export_html_styled(id, theme_id, "")
+    }
+
+    pub fn export_html_with_style(
+        &self,
+        id: String,
+        theme_id: String,
+        style: PreviewStyle,
+    ) -> Result<String, CoreError> {
+        self.export_html_styled(id, theme_id, &preview_style_css(style))
     }
 
     pub fn add_asset(
@@ -583,6 +580,30 @@ impl NotepadCore {
 }
 
 impl NotepadCore {
+    fn export_html_styled(
+        &self,
+        id: String,
+        theme_id: String,
+        style_css: &str,
+    ) -> Result<String, CoreError> {
+        let id = parse_id(&id)?;
+        let mut state = self.lock()?;
+        let _guard = state.vault.lock()?;
+        let (entries, known) = state.wiki_entries()?;
+        let source = wiki_source(&entries, id)?;
+        let note = state.vault.read_path(&source.path)?;
+        let resolve = |title: &str| {
+            resolve_wiki_title(&entries, &known, source, title).map(|id| id.to_string())
+        };
+        Ok(render_export(
+            &note,
+            &theme_id,
+            state.vault.root(),
+            &resolve,
+            style_css,
+        ))
+    }
+
     pub(crate) fn create_note_with_text(
         &self,
         title: String,

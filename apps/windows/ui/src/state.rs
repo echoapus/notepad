@@ -5,7 +5,7 @@ use js_sys::{Date, Promise};
 use leptos::prelude::*;
 use notepad_windows_api::{
     DeletionPolicy, EditorPalette, Error, ErrorKind, NoteDocument, NoteSummary, NoteTextMerge,
-    ThemeInfo, TodoUndo, TrashEntry, TreeOrder, VaultListing,
+    PreviewStyle, ThemeInfo, TodoUndo, TrashEntry, TreeOrder, VaultListing,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,10 +25,12 @@ const THEME_KEY: &str = "notepad.theme";
 const SORT_KEY: &str = "notepad.sort";
 const EDITOR_PREFS_KEY: &str = "notepad.editor";
 const FONT_SIZE_KEY: &str = "notepad.font-size";
+const PREVIEW_STYLE_KEY: &str = "notepad.preview-style";
 const SIDEBAR_KEY: &str = "notepad.sidebar-collapsed";
 
 pub(crate) const MIN_FONT_SIZE: u32 = 10;
 pub(crate) const MAX_FONT_SIZE: u32 = 32;
+pub(crate) const MAX_PREVIEW_FONT_SIZE: u32 = 34;
 const DEFAULT_FONT_SIZE: u32 = 16;
 
 pub(crate) const TODO_TAB: &str = "shortcut:todo";
@@ -272,6 +274,7 @@ pub(crate) struct App {
     pub quick_open: RwSignal<bool>,
     pub prompt: RwSignal<Option<Prompt>>,
     pub font_size: RwSignal<u32>,
+    pub preview_style: RwSignal<PreviewStyle>,
     pub editor_prefs: RwSignal<EditorPrefs>,
     pub sidebar_collapsed: RwSignal<bool>,
     pub sidebar_list: RwSignal<SidebarList>,
@@ -312,6 +315,10 @@ impl App {
         let working = RwSignal::new(false);
         let sync_working = RwSignal::new(false);
         let closing = RwSignal::new(false);
+        let mut preview_style: PreviewStyle = load(PREVIEW_STYLE_KEY).unwrap_or_default();
+        preview_style.font_size = preview_style
+            .font_size
+            .clamp(MIN_FONT_SIZE, MAX_PREVIEW_FONT_SIZE);
         Self {
             listing: RwSignal::new(VaultListing::default()),
             listing_revision: RwSignal::new(0),
@@ -324,6 +331,7 @@ impl App {
                     .unwrap_or(DEFAULT_FONT_SIZE)
                     .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
             ),
+            preview_style: RwSignal::new(preview_style),
             editor_prefs: RwSignal::new(load(EDITOR_PREFS_KEY).unwrap_or_default()),
             sidebar_collapsed: RwSignal::new(load(SIDEBAR_KEY).unwrap_or(false)),
             sidebar_list: RwSignal::new(SidebarList::default()),
@@ -595,6 +603,16 @@ impl App {
     pub fn set_editor_prefs(self, update: impl FnOnce(&mut EditorPrefs)) {
         self.editor_prefs.update(update);
         if let Err(error) = store(EDITOR_PREFS_KEY, &self.editor_prefs.get_untracked()) {
+            self.report(error);
+        }
+    }
+
+    pub fn set_preview_style(self, update: impl FnOnce(&mut PreviewStyle)) {
+        self.preview_style.update(|style| {
+            update(style);
+            style.font_size = style.font_size.clamp(MIN_FONT_SIZE, MAX_PREVIEW_FONT_SIZE);
+        });
+        if let Err(error) = store(PREVIEW_STYLE_KEY, &self.preview_style.get_untracked()) {
             self.report(error);
         }
     }
@@ -910,7 +928,12 @@ impl App {
         self.run(move || async move {
             self.exported_path.set(None);
             if self.flush(vec![id.clone()]).await {
-                let path = export_html_to_downloads(id, self.theme_id.get_untracked()).await?;
+                let path = export_html_to_downloads(
+                    id,
+                    self.theme_id.get_untracked(),
+                    self.preview_style.get_untracked(),
+                )
+                .await?;
                 self.exported_path.set(Some(path));
             }
             Ok(())

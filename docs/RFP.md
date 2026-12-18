@@ -13,7 +13,7 @@ HamsterNut 是支援 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。
 | Vault 與筆記整理 | ULID 筆記檔、front matter、平面列表、筆記本、搜尋、釘選、大綱、wiki 連結、反向連結與垃圾桶 |
 | 同步 | WebDAV 自動三方合併；macOS 與 Windows 另支援本機資料夾。同步中保留編輯草稿、採條件儲存並保護衝突；大量刪除會先要求確認 |
 | 筆記工具 | 看板、待辦清單、每日筆記與行事曆；iOS／iPadOS 提供互動待辦 Widget |
-| 外觀與介面 | 英文介面；支援系統、淺色及深色外觀與多種主題 |
+| 外觀與介面 | 英文介面；支援系統、淺色及深色外觀與多種主題；獨立設定預覽字型、字級及行寬，並套用至 HTML／PDF 匯出 |
 | 不在範圍 | OneDrive、Dropbox、Google Drive 整合；端對端加密；Android、Linux App |
 
 ## 交付

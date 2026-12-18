@@ -24,6 +24,16 @@ pub(crate) trait Convert<T> {
     fn convert(self) -> T;
 }
 
+impl Convert<ffi::PreviewStyle> for api::PreviewStyle {
+    fn convert(self) -> ffi::PreviewStyle {
+        ffi::PreviewStyle {
+            font: self.font,
+            font_size: f64::from(self.font_size),
+            width: self.width,
+        }
+    }
+}
+
 macro_rules! record {
     ($source:ident => $target:ident, $name:ident { $($field:ident),+ $(,)? }) => {
         impl Convert<$target::$name> for $source::$name {

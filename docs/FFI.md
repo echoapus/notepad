@@ -71,6 +71,7 @@ impl NotepadCore {
     pub fn search_notes(&self, query: String, limit: u32) -> Result<Vec<SearchHit>, CoreError>; // 搜尋標題與正文（排除 front matter），標題命中優先、再依修改時間排序；Swift：searchNotes(query:limit:)
     pub fn resolve_wiki_link(&self, from_id: String, title: String) -> Result<Option<String>, CoreError>; // 回傳目標筆記的 ULID；找不到目標時為 None
     pub fn export_html(&self, id: String, theme_id: String) -> Result<String, CoreError>;        // 將已儲存的筆記匯出為含樣式與可內嵌圖片的完整 HTML 文件
+    pub fn export_html_with_style(&self, id: String, theme_id: String, style: PreviewStyle) -> Result<String, CoreError>; // 同上，套用預覽字型、字級與行寬；Swift：exportHtmlWithStyle(id:themeId:style:)
 
     // 圖片
     pub fn add_asset(&self, note_id: String, bytes: Vec<u8>, ext: String) -> Result<String, CoreError>;        // 回傳 Markdown 用的相對路徑
@@ -224,6 +225,8 @@ WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_
 ```rust
 #[uniffi::export] pub fn render_preview(markdown: String, theme_id: String) -> PreviewContent;
 #[derive(uniffi::Record)] pub struct PreviewContent { pub body_html: String, pub theme_css: String, pub data_theme: String }   // data_theme："light" / "dark"
+#[derive(uniffi::Record)] pub struct PreviewStyle { pub font: String, pub font_size: f64, pub width: String }
+#[uniffi::export] pub fn preview_style_css(style: PreviewStyle) -> String; // Swift：previewStyleCss(style:)，搭配 PreviewStyle(font:fontSize:width:)
 
 #[uniffi::export] pub fn list_themes() -> Vec<ThemeInfo>;
 #[derive(uniffi::Record)] pub struct ThemeInfo { pub id: String, pub family: String, pub display_name: String, pub dark: bool }
@@ -234,7 +237,9 @@ WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_
 
 Swift 端組預覽頁：讀 App bundle 內的 `preview.html`，把 `/*THEME_VARS*/` 換成 `theme_css`、`<!--BODY-->` 換成可見筆記標題與 `body_html`、`<html data-theme>` 設成 `data_theme`；`style.css`、`mermaid.min.js` 以相對路徑從 bundle 載入（`mermaid.min.js` 只在頁面有 `pre.mermaid` 時由內嵌腳本動態載入）（不改動內嵌腳本，CSP 雜湊才有效）。`vault://` 由 `WKURLSchemeHandler` 對應到 Vault 資料夾。
 
-`render_note_preview`、`backlinks`、`resolve_wiki_link` 與 `export_html` 都要求傳入仍在 Vault 內的筆記 ID。ID 格式錯誤時回傳 `InvalidInput`，找不到筆記時回傳 `NotFound`。`render_note_preview` 把已解析的 wiki 連結輸出為 `notepad-note:<ULID>`。獨立的 `render_preview` 將 wiki 連結顯示為未解析的文字標籤。
+`PreviewStyle` 的 `font` 為 `system`／`serif`／`monospace`，`font_size` 為 CSS px（10–34，預設 17），`width` 為 `narrow`／`medium`／`wide`／`full`，iOS 的 Medium 傳入 `medium-ios`（728 px 含邊距）。核心將設定轉為固定 CSS 規則；未知選項回到 System／Medium，非有限字級回到 17。App 將 `preview_style_css` 接在主題 CSS 後，HTML 匯出及列印也使用同一組規則。
+
+`render_note_preview`、`backlinks`、`resolve_wiki_link`、`export_html` 與 `export_html_with_style` 都要求傳入仍在 Vault 內的筆記 ID。ID 格式錯誤時回傳 `InvalidInput`，找不到筆記時回傳 `NotFound`。`render_note_preview` 把已解析的 wiki 連結輸出為 `notepad-note:<ULID>`。獨立的 `render_preview` 將 wiki 連結顯示為未解析的文字標籤。
 
 ## 6. 執行緒
 

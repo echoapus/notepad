@@ -24,6 +24,8 @@ targets:
         group: Shared/Sync
       - path: ../macos/Notepad/Preview/VaultSchemeHandler.swift
         group: Shared/Preview
+      - path: ../macos/Notepad/Preview/PreviewPreferences.swift
+        group: Shared/Preview
       - path: ../macos/Notepad/QuickOpenRanking.swift
         group: Shared/Editor
       - path: ../macos/Notepad/Editor/TypingHelpers.swift

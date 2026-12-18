@@ -32,6 +32,7 @@ struct SettingsView: View {
                     Stepper(value: $model.editorFontSize, in: 12...32, step: 1) {
                         Text("Editor font size: \(Int(model.editorFontSize)) pt")
                     }
+                    PreviewAppearanceSettings(preferences: $model.previewPreferences)
                 }
                 Section("Editor") {
                     Toggle("Auto-Pair Brackets and Quotes", isOn: $autoPair)

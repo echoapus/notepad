@@ -1138,6 +1138,61 @@ fn search_notes_handles_cjk_terms_front_matter_snippets_limits_and_trash() {
 }
 
 #[test]
+fn preview_style_is_validated_and_applied_to_export() {
+    let style = || PreviewStyle {
+        font: "serif".into(),
+        font_size: 21.5,
+        width: "wide".into(),
+    };
+    let css = preview_style_css(style());
+    assert!(css.contains("Georgia"));
+    assert!(css.contains("font-size: 21.5px"));
+    assert!(css.contains("max-width: 60em"));
+
+    for (width, expected) in [
+        ("narrow", "36em"),
+        ("medium", "80ch"),
+        ("medium-ios", "728px"),
+        ("full", "none"),
+    ] {
+        let css = preview_style_css(PreviewStyle {
+            font: "monospace".into(),
+            width: width.into(),
+            ..style()
+        });
+        assert!(css.contains("var(--font-mono"));
+        assert!(css.contains(&format!("max-width: {expected};")));
+    }
+    let fallback = preview_style_css(PreviewStyle {
+        font: "</style>".into(),
+        font_size: f64::NAN,
+        width: "</style>".into(),
+    });
+    assert!(fallback.contains("var(--font-sans"));
+    assert!(fallback.contains("font-size: 17.0px"));
+    assert!(fallback.contains("max-width: 80ch"));
+    assert!(!fallback.contains("</style>"));
+    for (size, expected) in [(1.0, "10.0px"), (100.0, "34.0px")] {
+        let css = preview_style_css(PreviewStyle {
+            font_size: size,
+            ..style()
+        });
+        assert!(css.contains(&format!("font-size: {expected};")));
+    }
+
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let note = core.create_note("Styled".into(), String::new()).unwrap();
+    core.save_note(note.id.clone(), "Sample text".into())
+        .unwrap();
+    let html = core
+        .export_html_with_style(note.id, "default-light".into(), style())
+        .unwrap();
+    assert!(html.contains(&format!("{css}</style>")));
+    assert!(html.contains("<p>Sample text</p>"));
+}
+
+#[test]
 fn html_export_inlines_contained_images_and_omits_scripts_and_app_links() {
     let scratch = Scratch::new();
     let core = scratch.open();

@@ -443,6 +443,7 @@ private struct PreviewTabContentView: View {
                         showsNoteTitle: !controller.titleIsFirstHeading(tab.title),
                         markdown: controller.text,
                         themeID: appState.themeID,
+                        previewPreferences: appState.previewPreferences,
                         vaultPath: vaultPath,
                         vaultRevision: appState.vaultRevision,
                         initialScrollPosition: tab.scrollPosition,

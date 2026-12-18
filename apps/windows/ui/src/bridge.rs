@@ -1,6 +1,6 @@
 use js_sys::{Promise, JSON};
 use leptos::prelude::window;
-use notepad_windows_api::{Error, ErrorKind, NoteSummary, SyncFailure};
+use notepad_windows_api::{Error, ErrorKind, NoteSummary, PreviewStyle, SyncFailure};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
@@ -353,10 +353,11 @@ pub(crate) async fn render_preview(
     markdown: String,
     theme_id: String,
     title: String,
+    style: PreviewStyle,
 ) -> Result<String, Error> {
     invoke(
         "render_preview",
-        json!({ "id": id, "markdown": markdown, "theme_id": theme_id, "title": title }),
+        json!({ "id": id, "markdown": markdown, "theme_id": theme_id, "title": title, "style": style }),
     )
     .await
 }
@@ -368,10 +369,11 @@ pub(crate) async fn backlinks(id: String) -> Result<Vec<NoteSummary>, Error> {
 pub(crate) async fn export_html_to_downloads(
     id: String,
     theme_id: String,
+    style: PreviewStyle,
 ) -> Result<String, Error> {
     invoke(
         "export_html_to_downloads",
-        json!({ "id": id, "theme_id": theme_id }),
+        json!({ "id": id, "theme_id": theme_id, "style": style }),
     )
     .await
 }

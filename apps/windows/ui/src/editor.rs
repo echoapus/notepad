@@ -5,7 +5,7 @@ use leptos::html::{self, Textarea};
 use leptos::prelude::*;
 use notepad_windows_api::{
     FormatCommand, FormatStateInfo, HighlightResult, ListType, NoteSummary, OutlineItem,
-    StyledSpan, TextEdit, WordStats,
+    PreviewStyle, StyledSpan, TextEdit, WordStats,
 };
 use serde_json::json;
 use wasm_bindgen::{JsCast, JsValue};
@@ -56,7 +56,8 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     let pending_selection = StoredValue::new(None::<(bool, u32, u32)>);
     let overlay = NodeRef::<html::Pre>::new();
     let spans = RwSignal::new(None::<(String, String, Vec<StyledSpan>)>);
-    let preview_url = RwSignal::new(None::<String>);
+    let preview_page: RwSignal<Option<(String, PreviewStyle)>> = RwSignal::new(None);
+    let preview_ready = RwSignal::new(false);
     let backlinks = RwSignal::new(Vec::<NoteSummary>::new());
     let cursor = RwSignal::new((0_u32, 0_u32));
     let format = RwSignal::new(FormatStateInfo::default());
@@ -261,11 +262,13 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     Effect::new(move |_| {
         if !preview.get() {
             print_on_load.set(false);
-            preview_url.set(None);
+            preview_ready.set(false);
+            preview_page.set(None);
             return;
         }
         let value = text.get();
         let theme_id = app.theme_id.get();
+        let style = app.preview_style.get();
         let display_title = title.get();
         let revision = app.listing_revision.get();
         let is_deleted = deleted.get();
@@ -276,6 +279,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                     && deleted.try_get_untracked() == Some(is_deleted)
                     && text.try_get_untracked().as_deref() == Some(value.as_str())
                     && app.theme_id.get_untracked() == theme_id
+                    && app.preview_style.get_untracked() == style
                     && title.try_get_untracked().as_ref() == Some(&display_title)
                     && app.listing_revision.get_untracked() == revision
             };
@@ -283,17 +287,23 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             if !current() {
                 return;
             }
-            let result =
-                bridge::render_preview(id, value.clone(), theme_id.clone(), display_title.clone())
-                    .await;
+            let result = bridge::render_preview(
+                id,
+                value.clone(),
+                theme_id.clone(),
+                display_title.clone(),
+                style.clone(),
+            )
+            .await;
             if current() {
                 match result {
-                    Ok(url)
-                        if preview_url.with_untracked(|current| current.as_ref() != Some(&url)) =>
-                    {
-                        preview_url.set(Some(url));
+                    Ok(url) => {
+                        let page = (url, style);
+                        if preview_page.with_untracked(|current| current.as_ref() != Some(&page)) {
+                            preview_ready.set(false);
+                            preview_page.set(Some(page));
+                        }
                     }
-                    Ok(_) => {}
                     Err(error) => app.report(error),
                 }
             }
@@ -812,7 +822,10 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                     </details>
                     <button type="button"
                         hidden=move || tab().is_some_and(|tab| tab.summary.is_kanban && !preview.get())
-                        disabled=move || app.busy.get() || composing.get() || (preview.get() && preview_url.with(Option::is_none))
+                        disabled=move || app.busy.get() || composing.get() || (preview.get() && (
+                            !preview_ready.get() || preview_page.with(|page| page.as_ref()
+                                .is_none_or(|(_, style)| *style != app.preview_style.get()))
+                        ))
                         on:click=move |_| {
                             if preview.get_untracked() {
                                 print_preview();
@@ -1128,15 +1141,21 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                 </div>
             </div>
             <Show when=move || preview.get()>
-                {move || preview_url.get().map(|url| view! {
-                    <iframe class="preview" title="Markdown preview" src=url
-                        sandbox="allow-scripts allow-same-origin allow-modals" allow="clipboard-write"
-                        on:load=move |_| {
-                            if print_on_load.get_untracked() {
-                                print_on_load.set(false);
-                                print_preview();
-                            }
-                        }/>
+                {move || preview_page.get().map(|page| {
+                    let url = page.0.clone();
+                    view! {
+                        <iframe class="preview" title="Markdown preview" src=url
+                            sandbox="allow-scripts allow-same-origin allow-modals" allow="clipboard-write"
+                            on:load=move |_| {
+                                if preview_page.with_untracked(|current| current.as_ref() == Some(&page)) {
+                                    preview_ready.set(true);
+                                    if page.1 == app.preview_style.get_untracked() && print_on_load.get_untracked() {
+                                        print_on_load.set(false);
+                                        print_preview();
+                                    }
+                                }
+                            }/>
+                    }
                 })}
             </Show>
             <Show when=move || !backlinks.with(Vec::is_empty)>

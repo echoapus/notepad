@@ -16,6 +16,38 @@ pub struct PreviewContent {
 }
 
 #[derive(uniffi::Record)]
+pub struct PreviewStyle {
+    pub font: String,
+    pub font_size: f64,
+    pub width: String,
+}
+
+#[uniffi::export]
+pub fn preview_style_css(style: PreviewStyle) -> String {
+    let family = match style.font.as_str() {
+        "serif" => "Georgia, 'Times New Roman', serif",
+        "monospace" => "var(--font-mono, monospace)",
+        _ => "var(--font-sans, -apple-system, BlinkMacSystemFont, 'PingFang TC', sans-serif)",
+    };
+    let size = if style.font_size.is_finite() {
+        style.font_size.clamp(10.0, 34.0)
+    } else {
+        17.0
+    };
+    let width = match style.width.as_str() {
+        "narrow" => "36em",
+        "wide" => "60em",
+        "full" => "none",
+        "medium-ios" => "728px", // 680px reading column + 2 × 24px margins
+        _ => "80ch",
+    };
+    // Inject after the shared stylesheet so print uses the same typography and width.
+    format!(
+        "\nbody {{ font-family: {family}; font-size: {size:.1}px; }}\nmain#content {{ max-width: {width}; }}\n"
+    )
+}
+
+#[derive(uniffi::Record)]
 pub struct ThemeInfo {
     pub id: String,
     pub family: String,
@@ -59,6 +91,7 @@ pub(crate) fn render_export(
     theme_id: &str,
     root: &Path,
     resolve: &dyn Fn(&str) -> Option<String>,
+    style_css: &str,
 ) -> String {
     let inline = |url: &str| inline_image(root, url);
     let preview = render_with_theme(
@@ -82,7 +115,7 @@ pub(crate) fn render_export(
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"{data_theme}\">\n<head>\n\
          <meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>{title}</title>\n<style>\n{css}\n{theme_css}</style>\n</head>\n\
+         <title>{title}</title>\n<style>\n{css}\n{theme_css}{style_css}</style>\n</head>\n\
          <body><main id=\"content\">{body_html}</main></body>\n</html>\n"
     )
 }

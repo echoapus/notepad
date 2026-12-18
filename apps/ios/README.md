@@ -4,6 +4,8 @@ HamsterNut runs on iOS and iPadOS 17 or later. Notes live in the app’s `Docume
 
 The Default theme uses hazel brown in light mode and hamster orange in dark mode. Rename and Move swipe actions use the app accent. The 17 pt editor uses a body line height of about 1.8 times the font size, and Markdown preview defaults to 17 px with a 1.85 line height.
 
+In **Settings → Appearance**, set **Preview Font** (System, Serif, Monospace), **Preview Font Size**, and **Preview Width** (Narrow, Medium, Wide, Full) independently of the editor. Medium retains the existing reading column on iPad. The first launch after upgrade preserves the previous preview size. Preview preferences persist and apply to HTML and PDF exports.
+
 **Settings → Editor** offers Auto-Pair Brackets and Quotes and Continue Lists on Return (both on by default), plus Typewriter Mode (off by default), which keeps the caret line near the vertical centre while editing.
 Paste URLs as Links (on by default) links selected single-line text. Paste Web Content as offers Markdown (default) or Plain Text. Web images retain their original URLs.
 

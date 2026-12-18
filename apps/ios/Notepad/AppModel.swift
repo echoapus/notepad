@@ -29,6 +29,11 @@ final class AppModel: ObservableObject {
     @Published var editorFontSize: Double = UserDefaults.standard.object(forKey: "editorFontSize") as? Double ?? 17 {
         didSet { UserDefaults.standard.set(editorFontSize, forKey: "editorFontSize") }
     }
+    @Published var previewPreferences: PreviewPreferences = PreviewPreferences.load(
+        legacySize: UserDefaults.standard.object(forKey: "editorFontSize") as? Double ?? 17
+    ) {
+        didSet { previewPreferences.save() }
+    }
     @Published private(set) var vaultRevision = 0
     @Published private(set) var isOpeningVault = false
     @Published private(set) var todos: [TodoEntry] = []

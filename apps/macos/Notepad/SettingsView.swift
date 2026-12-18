@@ -202,6 +202,7 @@ struct SettingsView: View {
                 step: AppState.editorMaxLineWidthStep
             )
             .disabled(!appState.limitLineWidth)
+            PreviewAppearanceSettings(preferences: $appState.previewPreferences)
         }
         .formStyle(.grouped)
     }

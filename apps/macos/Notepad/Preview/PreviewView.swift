@@ -50,15 +50,6 @@ private enum PreviewHTMLBuilder {
         return BundleTemplate(html: html, baseURL: folderURL)
     }()
 
-    /// 預覽沿用編輯器字型與字級：預設 16 點對應預覽的 17px
-    static func fontCSS(family: String, size: Double) -> String {
-        let pixels = (17 * size / AppState.defaultEditorFontSize * 10).rounded() / 10
-        let name = family.filter { !"\"\\<>;{}".contains($0) }
-        let stack = name.isEmpty ? "" : "font-family: \"\(name)\", var(--font-sans);"
-        // 字級只套用在螢幕上，列印沿用 style.css 的列印字級
-        return "\nbody { \(stack) }\n@media screen { body { font-size: \(pixels)px; } }"
-    }
-
     static func buildPage(
         content: PreviewContent, fontCSS: String, displayTitle: String
     ) -> (html: String, baseURL: URL?) {
@@ -73,7 +64,7 @@ private enum PreviewHTMLBuilder {
         let bodyHTML = titleHTML + content.bodyHtml
 
         guard let template = cachedTemplate else {
-            return (fallbackHTML(content: content, dataTheme: safeDataTheme, bodyHTML: bodyHTML), nil)
+            return (fallbackHTML(content: content, dataTheme: safeDataTheme, fontCSS: fontCSS, bodyHTML: bodyHTML), nil)
         }
 
         var page = template.html
@@ -98,7 +89,9 @@ private enum PreviewHTMLBuilder {
         return (page, template.baseURL)
     }
 
-    private static func fallbackHTML(content: PreviewContent, dataTheme: String, bodyHTML: String) -> String {
+    private static func fallbackHTML(
+        content: PreviewContent, dataTheme: String, fontCSS: String, bodyHTML: String
+    ) -> String {
         """
         <!DOCTYPE html>
         <html lang="en" data-theme="\(dataTheme)">
@@ -121,6 +114,7 @@ private enum PreviewHTMLBuilder {
               max-width: 80ch;
               margin: 0 auto;
             }
+            \(fontCSS)
           </style>
         </head>
         <body>
@@ -148,6 +142,7 @@ struct PreviewView: NSViewRepresentable {
     let showsNoteTitle: Bool
     let markdown: String
     let themeID: String
+    let previewPreferences: PreviewPreferences
     let vaultPath: String
     let vaultRevision: Int
     let initialScrollPosition: Double
@@ -158,7 +153,7 @@ struct PreviewView: NSViewRepresentable {
     var onOpenNoteLink: (@MainActor (String) -> Void)?
 
     @MainActor private var fontCSS: String {
-        PreviewHTMLBuilder.fontCSS(family: appState.editorFontFamily, size: appState.editorFontSize)
+        previewStyleCss(style: previewPreferences.style)
     }
 
     func makeCoordinator() -> Coordinator {
@@ -526,11 +521,16 @@ struct PreviewView: NSViewRepresentable {
         }
 
         private func triggerPrintIfReady() -> Bool {
-            guard isPageReady, renderTask == nil, webView != nil else { return false }
+            guard isPrintReady else { return false }
             delayedPrintTask?.cancel()
             delayedPrintTask = nil
             performPrint()
             return true
+        }
+
+        private var isPrintReady: Bool {
+            guard isPageReady, renderTask == nil, webView != nil, let appState else { return false }
+            return lastRenderedFontCSS == previewStyleCss(style: appState.previewPreferences.style)
         }
 
         private func schedulePrintAfterLoad() {
@@ -545,7 +545,7 @@ struct PreviewView: NSViewRepresentable {
                 }
                 guard let self, !Task.isCancelled else { return }
                 self.delayedPrintTask = nil
-                guard self.isPageReady, self.renderTask == nil, self.webView != nil,
+                guard self.isPrintReady,
                       self.appState?.consumePendingPrint(for: self.tabID) == true
                 else { return }
                 self.performPrint()

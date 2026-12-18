@@ -122,7 +122,7 @@ Prepare two local folders such as `~/Desktop/TestVaultA` and `~/Desktop/TestRemo
    - Press `⌘P` in preview and editing modes. In the system print dialog or PDF preview, check that **Copy** buttons are hidden and long lines of code wrap.
    - Return to editing with `⌘⇧P` and check that editing and the scroll position are restored.
 8. **Settings (`⌘,`)**
-   - In **Appearance**, switch among Default, Solarized, and Nord themes and Light, Dark, and System appearances. Check that the editor and preview update together. Change the font and size and toggle **Limit Line Width**. Check that changes take effect immediately.
+   - In **Appearance**, switch among Default, Solarized, and Nord themes and Light, Dark, and System appearances. Check that the editor and preview update together. Change the editor font and size and toggle **Limit Line Width**. Set **Preview Font** (System, Serif, Monospace), **Preview Font Size** (17 px by default), and **Preview Width** (Narrow, Medium, Wide, Full) independently. Confirm that Medium retains the 80ch reading width, and that the preview, HTML export, and print/PDF use the chosen settings. Relaunch to check persistence. On upgrade, the old preview size is preserved using the previous editor size.
    - In **Editor**, change the tab width, autosave delay, and default code block language and verify each in the editor or a code block.
    - In **Notes Folder**, check the path, changing folders, cleaning up unused images, and emptying Trash.
 9. **Local Folder and WebDAV sync**

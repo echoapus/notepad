@@ -209,6 +209,7 @@ pub(crate) async fn render_preview(
     markdown: String,
     theme_id: String,
     title: String,
+    style: api::PreviewStyle,
 ) -> Result<String> {
     let previews = state.previews.clone();
     let vault = state.vault.clone();
@@ -223,7 +224,11 @@ pub(crate) async fn render_preview(
             }
             None => ffi::render_preview(markdown, theme_id),
         };
-        previews.render(content, if duplicates_heading { "" } else { &title })
+        previews.render(
+            content,
+            if duplicates_heading { "" } else { &title },
+            style.convert(),
+        )
     })
     .await
 }
@@ -245,11 +250,15 @@ pub(crate) async fn export_html_to_downloads(
     state: State<'_, AppState>,
     id: String,
     theme_id: String,
+    style: api::PreviewStyle,
 ) -> Result<String> {
     let vault = state.vault.clone()?;
     background(move || {
         let note = vault.core.read_note(id.clone()).map_err(core_error)?;
-        let html = vault.core.export_html(id, theme_id).map_err(core_error)?;
+        let html = vault
+            .core
+            .export_html_with_style(id, theme_id, style.convert())
+            .map_err(core_error)?;
         let profile = std::env::var_os("USERPROFILE")
             .filter(|value| !value.is_empty())
             .ok_or_else(|| io_error("Could not find the Windows user profile folder."))?;

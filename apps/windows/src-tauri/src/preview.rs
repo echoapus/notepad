@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use notepad_ffi::PreviewContent;
+use notepad_ffi::{preview_style_css, PreviewContent, PreviewStyle};
 use notepad_windows_api::Error;
 use percent_encoding::percent_decode_str;
 use tauri::http::{Method, Request, Response, StatusCode};
@@ -24,7 +24,12 @@ pub(crate) struct Previews {
 }
 
 impl Previews {
-    pub(crate) fn render(&self, content: PreviewContent, title: &str) -> Result<String, Error> {
+    pub(crate) fn render(
+        &self,
+        content: PreviewContent,
+        title: &str,
+        style: PreviewStyle,
+    ) -> Result<String, Error> {
         let body = content
             .body_html
             .replace("src=\"vault://", "src=\"/vault/")
@@ -35,7 +40,10 @@ impl Previews {
                 "data-theme=\"light\"",
                 &format!("data-theme=\"{}\"", content.data_theme),
             )
-            .replace("/*THEME_VARS*/", &content.theme_css)
+            .replace(
+                "/*THEME_VARS*/",
+                &(content.theme_css + &preview_style_css(style)),
+            )
             .replace(
                 "</head>",
                 "<script defer src=\"/preview-shortcut.js\"></script></head>",
@@ -215,7 +223,34 @@ fn opened_path(_file: &File, path: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{preview_title, relative_path};
+    use super::{preview_title, relative_path, Previews};
+    use crate::convert::Convert;
+
+    #[test]
+    fn preview_preferences_change_cached_html() {
+        let previews = Previews::default();
+        let content = || notepad_ffi::render_preview("Hello".into(), "default-light".into());
+        let default = notepad_windows_api::PreviewStyle::default();
+        assert_eq!(default.font_size, 17);
+        let first = previews.render(content(), "", default.convert()).unwrap();
+        let custom = notepad_windows_api::PreviewStyle {
+            font: "serif".into(),
+            font_size: 22,
+            width: "full".into(),
+        };
+        let second = previews
+            .render(content(), "", custom.clone().convert())
+            .unwrap();
+        assert_ne!(first, second);
+        let path = second.strip_prefix("http://notepad.localhost").unwrap();
+        let html = String::from_utf8(previews.page(path).unwrap()).unwrap();
+        assert!(html.contains("font-size: 22.0px"));
+        assert!(html.contains("max-width: none"));
+        assert_eq!(
+            second,
+            previews.render(content(), "", custom.convert()).unwrap()
+        );
+    }
 
     #[test]
     fn preview_title_is_escaped_and_keeps_markdown_heading_indices() {

@@ -277,6 +277,11 @@ final class AppState: ObservableObject {
             }
         }
     }
+    @Published var previewPreferences = PreviewPreferences(font: "system", size: 17, width: "medium") {
+        didSet {
+            if oldValue != previewPreferences { previewPreferences.save() }
+        }
+    }
     @Published var editorLineSpacing: Double = defaultEditorLineSpacing {
         didSet {
             let normalized = Self.normalizedEditorLineSpacing(editorLineSpacing)
@@ -479,6 +484,9 @@ final class AppState: ObservableObject {
         let storedFontSize = (UserDefaults.standard.object(forKey: DefaultsKey.editorFontSize) as? NSNumber)?.doubleValue
             ?? Self.defaultEditorFontSize
         self.editorFontSize = Self.clampedEditorFontSize(storedFontSize)
+        self.previewPreferences = PreviewPreferences.load(
+            legacySize: 17 * Self.clampedEditorFontSize(storedFontSize) / Self.defaultEditorFontSize
+        )
         let storedLineSpacing = (UserDefaults.standard.object(forKey: DefaultsKey.editorLineSpacing) as? NSNumber)?.doubleValue
             ?? Self.defaultEditorLineSpacing
         self.editorLineSpacing = Self.normalizedEditorLineSpacing(storedLineSpacing)
@@ -853,6 +861,11 @@ final class AppState: ObservableObject {
             editorFontSize = clampedSize
         }
 
+        let storedPreview = PreviewPreferences.load(legacySize: previewPreferences.size)
+        if previewPreferences != storedPreview {
+            previewPreferences = storedPreview
+        }
+
         let storedLineSpacing = (UserDefaults.standard.object(forKey: DefaultsKey.editorLineSpacing) as? NSNumber)?.doubleValue
             ?? Self.defaultEditorLineSpacing
         let normalizedLineSpacing = Self.normalizedEditorLineSpacing(storedLineSpacing)
@@ -1214,10 +1227,11 @@ final class AppState: ObservableObject {
 
         let id = tab.noteID
         let theme = themeID
+        let style = previewPreferences.style
         Task {
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    let html = try core.exportHtml(id: id, themeId: theme)
+                    let html = try core.exportHtmlWithStyle(id: id, themeId: theme, style: style)
                     try html.write(to: url, atomically: true, encoding: .utf8)
                 }.value
             } catch {

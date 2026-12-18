@@ -2,7 +2,9 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Event, HtmlElement, HtmlInputElement, KeyboardEvent};
 
-use crate::state::{App, Appearance, ImageFileNames, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::state::{
+    App, Appearance, ImageFileNames, MAX_FONT_SIZE, MAX_PREVIEW_FONT_SIZE, MIN_FONT_SIZE,
+};
 use crate::sync_view::{modal, SyncSettingsPanel};
 
 // Only include tabs that have a corresponding settings panel.
@@ -122,6 +124,35 @@ fn AppearanceSettings(app: App) -> impl IntoView {
                         input.set_value(&app.font_size.get_untracked().to_string());
                     }
                 }/>
+            <label for="settings-preview-font">"Preview Font"</label>
+            <select id="settings-preview-font"
+                prop:value=move || app.preview_style.with(|style| style.font.clone())
+                on:change=move |event| app.set_preview_style(|style| style.font = event_target_value(&event))>
+                <option value="system">"System"</option>
+                <option value="serif">"Serif"</option>
+                <option value="monospace">"Monospace"</option>
+            </select>
+            <label for="settings-preview-size">"Preview Font Size"</label>
+            <input id="settings-preview-size" type="number" step="1"
+                min=MIN_FONT_SIZE.to_string() max=MAX_PREVIEW_FONT_SIZE.to_string()
+                prop:value=move || app.preview_style.with(|style| style.font_size.to_string())
+                on:change=move |event: Event| {
+                    if let Ok(size) = event_target_value(&event).parse() {
+                        app.set_preview_style(|style| style.font_size = size);
+                    }
+                    if let Some(input) = event.target().and_then(|target| target.dyn_into::<HtmlInputElement>().ok()) {
+                        input.set_value(&app.preview_style.with_untracked(|style| style.font_size.to_string()));
+                    }
+                }/>
+            <label for="settings-preview-width">"Preview Width"</label>
+            <select id="settings-preview-width"
+                prop:value=move || app.preview_style.with(|style| style.width.clone())
+                on:change=move |event| app.set_preview_style(|style| style.width = event_target_value(&event))>
+                <option value="narrow">"Narrow"</option>
+                <option value="medium">"Medium"</option>
+                <option value="wide">"Wide"</option>
+                <option value="full">"Full"</option>
+            </select>
         </div>
     }
 }

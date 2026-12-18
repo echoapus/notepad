@@ -1,5 +1,23 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct PreviewStyle {
+    pub font: String,
+    pub font_size: u32,
+    pub width: String,
+}
+
+impl Default for PreviewStyle {
+    fn default() -> Self {
+        Self {
+            font: "system".into(),
+            font_size: 17,
+            width: "medium".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Error {
     pub kind: ErrorKind,
