@@ -14,6 +14,13 @@ final class VaultSchemeHandler: NSObject, WKURLSchemeHandler {
         "jpeg": "image/jpeg",
         "gif": "image/gif",
         "webp": "image/webp",
+        "heic": "image/heic",
+        "heif": "image/heif",
+        "tif": "image/tiff",
+        "tiff": "image/tiff",
+        "bmp": "image/bmp",
+        "avif": "image/avif",
+        "ico": "image/x-icon",
         "svg": "image/svg+xml",
         "pdf": "application/pdf",
     ]

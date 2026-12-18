@@ -75,6 +75,8 @@ impl NotepadCore {
     // 圖片
     pub fn add_asset(&self, note_id: String, bytes: Vec<u8>, ext: String) -> Result<String, CoreError>;        // 回傳 Markdown 用的相對路徑
     pub fn add_asset_from_path(&self, note_id: String, path: String) -> Result<String, CoreError>;
+    pub fn add_asset_named(&self, note_id: String, bytes: Vec<u8>, ext: String, preferred_base: Option<String>) -> Result<String, CoreError>; // Swift：addAssetNamed(noteId:bytes:ext:preferredBase:)
+    // preferred_base 為無副檔名的建議檔名；核心清理非法字元與保留名稱、限制 80 字元、避免重名；None 或空值使用 ULID。回傳未編碼的 Vault 相對路徑，介面插入 Markdown 時需百分比編碼。
     pub fn unused_images(&self) -> Result<Vec<String>, CoreError>;                               // 相對路徑
     pub fn trash_unused_images(&self, paths: Vec<String>) -> Result<(), CoreError>;
 

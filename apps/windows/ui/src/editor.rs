@@ -21,7 +21,7 @@ use crate::editor_keys::{
 };
 use crate::editor_text::{utf16_len, EditorText};
 use crate::sidebar::focus_left;
-use crate::state::{App, DiskChange, Mode, TitleDraft};
+use crate::state::{App, DiskChange, ImageFileNames, Mode, TitleDraft};
 use crate::sync_view::modal;
 
 #[derive(Clone, PartialEq)]
@@ -542,6 +542,16 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             .types()
             .iter()
             .any(|kind| kind.as_string().as_deref() == Some("text/html"));
+        if link.is_none() && plain.is_empty() && !has_html {
+            let files = image_files(&clipboard);
+            if !files.is_empty() {
+                event.prevent_default();
+                if !app.busy.get_untracked() {
+                    insert_image_files(app, note_id.get_value(), &editor, files);
+                }
+                return;
+            }
+        }
         if link.is_none() && !has_html {
             return;
         }
@@ -561,6 +571,11 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             return;
         }
         let html = clipboard.get_data("text/html").unwrap_or_default();
+        let files = if plain.is_empty() {
+            image_files(&clipboard)
+        } else {
+            Vec::new()
+        };
         let target = editor.clone();
         let target_id = id.clone();
         let finish = move |replacement: String| {
@@ -584,6 +599,10 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             update_cursor();
         };
         if !prefs.paste_web_content_as_markdown || html.is_empty() {
+            if plain.is_empty() && !files.is_empty() && !app.busy.get_untracked() {
+                insert_image_files(app, id, &editor, files);
+                return;
+            }
             finish(plain);
             return;
         }
@@ -608,6 +627,14 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                 && editor.value() == visible
                 && selection(&editor) == (start, end)
             {
+                if converted.trim().is_empty()
+                    && plain.is_empty()
+                    && !files.is_empty()
+                    && !app.busy.get_untracked()
+                {
+                    insert_image_files(app, id, &editor, files);
+                    return;
+                }
                 finish(if converted.trim().is_empty() {
                     plain
                 } else {
@@ -773,7 +800,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                         <span>"Insert"</span>
                         <label class="image-picker">
                             "Image"
-                            <input type="file" accept=".png,.apng,.jpg,.jpeg,.gif,.webp,.svg,.avif,.bmp,.ico" aria-label="Insert image"
+                            <input type="file" accept="image/*,.svg,.apng,.heic,.heif" aria-label="Insert image"
                                 disabled=move || app.busy.get() || composing.get()
                                 on:change=move |event| insert_image(app, note_id.get_value(), textarea, &event)/>
                         </label>
@@ -911,6 +938,28 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                     prop:value=EditorText::new(&text.get_untracked(), shown).visible().into_owned()
                                     readonly=move || app.editor_locked()
                                     on:paste=paste
+                                    on:dragover=move |event: web_sys::DragEvent| {
+                                        if !app.busy.get_untracked() && !composing.get_untracked()
+                                            && event.data_transfer().is_some_and(|data| {
+                                                data.types().iter().any(|kind| kind.as_string().as_deref() == Some("Files"))
+                                            })
+                                        {
+                                            event.prevent_default();
+                                        }
+                                    }
+                                    on:drop=move |event: web_sys::DragEvent| {
+                                        let Some(data) = event.data_transfer() else { return; };
+                                        if data.files().is_some_and(|list| list.length() > 0) {
+                                            event.prevent_default();
+                                        }
+                                        let files = image_files(&data);
+                                        if files.is_empty() { return; }
+                                        if !app.busy.get_untracked() && !composing.get_untracked() {
+                                            if let Some(editor) = textarea.get_untracked() {
+                                                insert_image_files(app, note_id.get_value(), &editor, files);
+                                            }
+                                        }
+                                    }
                                     on:compositionstart=move |_| {
                                         hide_format();
                                         composing.set(true);
@@ -1306,33 +1355,133 @@ fn insert_image(app: App, id: String, textarea: NodeRef<Textarea>, event: &web_s
     let Some(editor) = textarea.get_untracked() else {
         return;
     };
+    insert_image_files(app, id, &editor, vec![file]);
+}
+
+fn image_extension(file: &web_sys::File) -> Option<String> {
+    let name = file.name();
+    if let Some((_, ext)) = name.rsplit_once('.') {
+        let ext = ext.to_ascii_lowercase();
+        if matches!(
+            ext.as_str(),
+            "png"
+                | "apng"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "svg"
+                | "svgz"
+                | "avif"
+                | "bmp"
+                | "ico"
+                | "heic"
+                | "heif"
+                | "tif"
+                | "tiff"
+                | "jxl"
+        ) {
+            return Some(ext);
+        }
+    }
+    let mime = file.type_();
+    let ext = match mime.as_str() {
+        "image/jpeg" => "jpg",
+        "image/svg+xml" => "svg",
+        "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
+        _ => mime.strip_prefix("image/")?,
+    };
+    (!ext.is_empty() && ext.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .then(|| ext.to_owned())
+}
+
+fn image_files(data: &web_sys::DataTransfer) -> Vec<web_sys::File> {
+    let Some(files) = data.files() else {
+        return Vec::new();
+    };
+    (0..files.length())
+        .filter_map(|index| files.get(index))
+        .filter(|file| image_extension(file).is_some())
+        .collect()
+}
+
+fn image_markdown(path: &str) -> String {
+    use std::fmt::Write;
+    let mut encoded = String::new();
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    format!("![Image]({encoded})")
+}
+
+fn insert_image_files(
+    app: App,
+    id: String,
+    editor: &HtmlTextAreaElement,
+    files: Vec<web_sys::File>,
+) {
     let value = editor.value();
     let shown = editor.has_attribute("data-note-properties");
-    let (start, end) = selection(&editor);
+    let (start, end) = selection(editor);
+    let prefs = app.editor_prefs.get_untracked();
+    let title = app.tab(&id).map(|tab| tab.summary.title);
     app.run(move || async move {
-        let name = file.name();
-        let (_, ext) = name
-            .rsplit_once('.')
-            .ok_or_else(|| io_error("The image needs a file extension."))?;
         let start =
             byte_offset(&value, start).ok_or_else(|| io_error("Invalid text selection."))?;
         let end = byte_offset(&value, end).ok_or_else(|| io_error("Invalid text selection."))?;
-        let buffer = JsFuture::from(file.array_buffer())
+        let mut links = Vec::new();
+        for file in files {
+            let ext = image_extension(&file)
+                .ok_or_else(|| io_error("The image needs a supported file extension."))?;
+            let resized = JsFuture::from(bridge::resize_image(
+                &file,
+                &ext,
+                prefs.resize_large_images,
+            ))
             .await
-            .map_err(|_| io_error("Could not read the selected image."))?;
-        let bytes = Uint8Array::new(&buffer).to_vec();
-        let asset: String = invoke(
-            "add_asset",
-            json!({ "note_id": id, "bytes": bytes, "ext": ext }),
-        )
-        .await?;
+            .ok()
+            .and_then(|value| value.dyn_into::<web_sys::File>().ok())
+            .unwrap_or(file);
+            let ext = image_extension(&resized).unwrap_or(ext);
+            let buffer = JsFuture::from(resized.array_buffer())
+                .await
+                .map_err(|_| io_error("Could not read the selected image."))?;
+            let bytes = Uint8Array::new(&buffer).to_vec();
+            let preferred_base = match prefs.image_file_names {
+                ImageFileNames::Random => None,
+                ImageFileNames::NoteTitle => title.clone(),
+                ImageFileNames::DateAndTime => {
+                    let now = Date::new_0();
+                    Some(format!(
+                        "{:04}-{:02}-{:02} {:02}-{:02}-{:02}",
+                        now.get_full_year(),
+                        now.get_month() + 1,
+                        now.get_date(),
+                        now.get_hours(),
+                        now.get_minutes(),
+                        now.get_seconds(),
+                    ))
+                }
+            };
+            let asset: String = invoke(
+                "add_asset_named",
+                json!({ "note_id": id, "bytes": bytes, "ext": ext, "preferred_base": preferred_base }),
+            )
+            .await?;
+            links.push(image_markdown(&asset));
+        }
         if let Some(tab) = app.tab(&id) {
             let mapping = EditorText::new(&tab.text, shown);
             let current = mapping.visible();
+            let markdown = links.join("\n");
             let value = if current == value {
-                format!("{}![Image]({asset}){}", &value[..start], &value[end..])
+                format!("{}{markdown}{}", &value[..start], &value[end..])
             } else {
-                format!("{current}\n\n![Image]({asset})\n")
+                format!("{current}\n\n{markdown}\n")
             };
             app.edit_visible(id, &value, shown);
         }
@@ -1451,7 +1600,15 @@ fn span_style<'a>(spans: impl Iterator<Item = &'a StyledSpan>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::selection_key;
+    use super::{image_markdown, selection_key};
+
+    #[test]
+    fn image_markdown_encodes_file_names() {
+        assert_eq!(
+            image_markdown("assets/id/圖片 (🐹)#%.png"),
+            "![Image](assets/id/%E5%9C%96%E7%89%87%20%28%F0%9F%90%B9%29%23%25.png)"
+        );
+    }
 
     #[test]
     fn typing_does_not_reopen_selection_formatting() {

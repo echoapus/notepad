@@ -401,8 +401,8 @@ final class EditorController: ObservableObject {
         textView.onImportImageFiles = { [weak self] urls, dropOffset in
             self?.insertImages(fromURLs: urls, at: dropOffset)
         }
-        textView.onImportImageData = { [weak self] pngData, dropOffset in
-            self?.insertImage(pngData: pngData, ext: "png", at: dropOffset)
+        textView.onImportImageData = { [weak self] image, dropOffset in
+            self?.insertImage(pngData: image.data, ext: image.ext, at: dropOffset)
         }
         if let storage = textView.textStorage {
             let token = NotificationCenter.default.addObserver(
@@ -847,6 +847,8 @@ final class EditorController: ObservableObject {
         guard isLoaded, !Self.isSyncLocked, !isNotebookChangeLocked, !paths.isEmpty else { return }
         let id = noteID
         let coreRef = core
+        let originalText = text
+        let originalSelection = selection
 
         Task { [weak self] in
             do {
@@ -854,38 +856,57 @@ final class EditorController: ObservableObject {
                     var results: [String] = []
                     results.reserveCapacity(paths.count)
                     for path in paths {
-                        let relativePath = try coreRef.addAssetFromPath(noteId: id, path: path)
+                        let url = URL(fileURLWithPath: path)
+                        let image = ImportedImage(data: try Data(contentsOf: url), ext: url.pathExtension)
+                        let relativePath = try image.store(core: coreRef, noteID: id)
                         results.append(relativePath)
                     }
                     return results
                 }.value
 
-                guard let self, self.isLoaded, !relativePaths.isEmpty else { return }
-                let markdown = relativePaths.map { "![](\($0))" }.joined(separator: "\n")
-                self.insertMarkdown(markdown, at: utf16Offset)
+                guard let self, !relativePaths.isEmpty else { return }
+                try await self.finishImageImport(relativePaths, originalText: originalText,
+                                                 originalSelection: originalSelection, at: utf16Offset)
             } catch {
                 self?.onError?(error)
             }
         }
     }
 
-    /// 透過核心將剪貼簿或拖放的點陣圖 PNG 位元組寫入 Vault 的 assets 目錄，並插入 `![](path)`
+    /// 透過核心將剪貼簿或拖放的圖片位元組寫入 Vault 的 assets 目錄，並插入 `![](path)`
     func insertImage(pngData: Data, ext: String = "png", at utf16Offset: Int? = nil) {
         guard isLoaded, !Self.isSyncLocked, !isNotebookChangeLocked, !pngData.isEmpty else { return }
         let id = noteID
         let coreRef = core
+        let originalText = text
+        let originalSelection = selection
 
         Task { [weak self] in
             do {
                 let relativePath = try await Task.detached(priority: .userInitiated) {
-                    try coreRef.addAsset(noteId: id, bytes: pngData, ext: ext)
+                    try ImportedImage(data: pngData, ext: ext).store(core: coreRef, noteID: id)
                 }.value
 
-                guard let self, self.isLoaded else { return }
-                self.insertMarkdown("![](\(relativePath))", at: utf16Offset)
+                guard let self else { return }
+                try await self.finishImageImport([relativePath], originalText: originalText,
+                                                 originalSelection: originalSelection, at: utf16Offset)
             } catch {
                 self?.onError?(error)
             }
+        }
+    }
+
+    private func finishImageImport(_ paths: [String], originalText: String,
+                                   originalSelection: NSRange, at utf16Offset: Int?) async throws {
+        while Self.isSyncLocked || isNotebookChangeLocked || isReconcilingSync || textView?.hasMarkedText() == true {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard isLoaded else { return }
+        let markdown = paths.map { ImportedImage.markdown(path: $0) }.joined(separator: "\n")
+        if text.utf8.elementsEqual(originalText.utf8), selection == originalSelection {
+            insertMarkdown(markdown, at: utf16Offset)
+        } else {
+            insertMarkdown("\n\n" + markdown + "\n", at: text.utf16.count)
         }
     }
 

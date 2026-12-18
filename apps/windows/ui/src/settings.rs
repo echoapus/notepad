@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Event, HtmlElement, HtmlInputElement, KeyboardEvent};
 
-use crate::state::{App, Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::state::{App, Appearance, ImageFileNames, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::sync_view::{modal, SyncSettingsPanel};
 
 // Only include tabs that have a corresponding settings panel.
@@ -153,6 +153,37 @@ fn EditorSettings(app: App) -> impl IntoView {
             <input id="settings-typewriter-mode" type="checkbox"
                 prop:checked=move || app.editor_prefs.with(|prefs| prefs.typewriter_mode)
                 on:change=move |event| app.set_editor_prefs(|prefs| prefs.typewriter_mode = event_target_checked(&event))/>
+        </div>
+        <h3>"Images"</h3>
+        <div class="sync-fields">
+            <label for="settings-image-size">"Resize Large Images"</label>
+            <select id="settings-image-size"
+                prop:value=move || app.editor_prefs.with(|prefs| prefs.resize_large_images.to_string())
+                on:change=move |event| app.set_editor_prefs(|prefs| {
+                    prefs.resize_large_images = event_target_value(&event).parse().unwrap_or(2400);
+                })>
+                <option value="0">"Off"</option>
+                <option value="1600">"1600 px"</option>
+                <option value="2400">"2400 px"</option>
+            </select>
+            <label for="settings-image-names">"Image File Names"</label>
+            <select id="settings-image-names"
+                prop:value=move || app.editor_prefs.with(|prefs| match prefs.image_file_names {
+                    ImageFileNames::Random => "random",
+                    ImageFileNames::DateAndTime => "date",
+                    ImageFileNames::NoteTitle => "title",
+                })
+                on:change=move |event| app.set_editor_prefs(|prefs| {
+                    prefs.image_file_names = match event_target_value(&event).as_str() {
+                        "date" => ImageFileNames::DateAndTime,
+                        "title" => ImageFileNames::NoteTitle,
+                        _ => ImageFileNames::Random,
+                    };
+                })>
+                <option value="random">"Random"</option>
+                <option value="date">"Date and Time"</option>
+                <option value="title">"Note Title"</option>
+            </select>
         </div>
     }
 }

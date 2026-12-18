@@ -30,12 +30,12 @@ pub(crate) fn vault_warning(state: State<'_, AppState>) -> Result<Option<String>
 }
 
 macro_rules! vault_command {
-    ($name:ident($($arg:ident: $ty:ty),*) -> $out:ty, edit |$core:ident| $body:expr) => {
+    ($name:ident($($arg:ident: $ty:ty),* $(,)?) -> $out:ty, edit |$core:ident| $body:expr) => {
         vault_command!($name($($arg: $ty),*) -> $out, |$core|
             ($body).inspect(|_| $core.notify_edited())
         );
     };
-    ($name:ident($($arg:ident: $ty:ty),*) -> $out:ty, |$core:ident| $body:expr) => {
+    ($name:ident($($arg:ident: $ty:ty),* $(,)?) -> $out:ty, |$core:ident| $body:expr) => {
         #[tauri::command(rename_all = "snake_case")]
         pub(crate) async fn $name(state: State<'_, AppState>, $($arg: $ty),*) -> Result<$out> {
             let vault = state.vault.clone()?;
@@ -169,6 +169,16 @@ vault_command!(
 vault_command!(
     add_asset(note_id: String, bytes: Vec<u8>, ext: String) -> String,
     edit | core | core.add_asset(note_id, bytes, ext)
+);
+
+vault_command!(
+    add_asset_named(
+        note_id: String,
+        bytes: Vec<u8>,
+        ext: String,
+        preferred_base: Option<String>,
+    ) -> String,
+    edit | core | core.add_asset_named(note_id, bytes, ext, preferred_base)
 );
 
 #[tauri::command(rename_all = "snake_case")]

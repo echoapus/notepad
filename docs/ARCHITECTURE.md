@@ -70,7 +70,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 | 筆記本 | App 內的分類，不對應實體資料夾：新筆記建在 Vault 根目錄，舊筆記可留在原資料夾，位置不影響分組；front matter 的 `notebook` 記筆記本 ULID；每個筆記本是 `.notebooks/<ULID>.md` 一個小檔（見 5.3） | 改名只改一個檔案；搬移只改一篇筆記的一行；同步衝突最少（參考 Joplin） |
 | 標籤 | 暫不做；之後在 front matter 加 `tags`，不需移轉 | 先解決筆記本 |
 | 換行與編碼 | 一律 UTF-8（不加 BOM）＋LF；讀到 CRLF 或 BOM 時自動轉換 | 避免三方合併把每一行都當成有修改 |
-| 圖片存放 | `assets/<筆記ULID>/<圖片ULID>.<副檔名>` | 圖片歸屬清楚；刪除筆記時可一起處理 |
+| 圖片存放 | `assets/<筆記ULID>/<檔名>.<副檔名>` | 預設使用 ULID，亦可用日期時間或筆記標題；刪除筆記時可一起處理 |
 | 未使用的圖片 | 設定中的 `Clean Up Unused Images…` 列出清單，確認後移到垃圾桶 | 不會在編輯途中誤刪 |
 | 刪除與救回 | Vault 內建 `.trash/` 並參與同步。macOS 與 Windows 可救回或逐筆永久刪除，超過 30 天的項目啟動時自動清理 | 防止誤刪經同步擴散 |
 
@@ -124,7 +124,7 @@ Markdown 符號保留在畫面上，只用顏色和字型樣式凸顯結構：
 | 段落 | 項目清單／編號清單／待辦清單 | 在每行行首加上或移除 `- `／`1. `／`- [ ] ` | — |
 | 段落 | 引用 | 在每行行首加上或移除 `> ` | — |
 | 插入 | 連結 | 插入 `[選取文字](網址)`，游標停在網址 | ⌘＋K |
-| 插入 | 圖片 | 選檔、貼上或拖入 → 複製到 `assets/<筆記ULID>/<圖片ULID>.png` → 插入 `![](assets/…)` | — |
+| 插入 | 圖片 | 選檔、貼上、拖入或選取照片 → 視設定縮圖、寫入 `assets/<筆記ULID>/` → 插入百分比編碼的相對 Markdown 圖片路徑 | — |
 | 插入 | 表格 | 插入 N×M 表格範本 | — |
 | 插入 | Code box | 選擇程式語言（可搜尋，記住上次的選擇）→ 用 ` ```語言 ` 包住選取範圍 | ⌘＋⇧C |
 | 插入 | Mermaid 流程圖 | 插入 ` ```mermaid ` 流程圖範本 | — |
@@ -234,12 +234,14 @@ fn main() {
 |---|---|
 | `Sync` | 選擇 Off／WebDAV／Local Folder、登入／登出、立即同步、上次同步時間 |
 | `Appearance` | 配色主題、淺色／深色／跟隨系統、編輯器字型、字級、行寬限制開關 |
-| `Editor` | Tab 寬度、自動儲存間隔、code box 預設程式語言、輸入輔助設定 |
+| `Editor` | Tab 寬度、自動儲存間隔、code box 預設程式語言、輸入輔助設定、Images |
 | `Notes Folder` | 目前位置、更換位置、清理未使用的圖片、清空垃圾桶 |
 
 三平台在 `Settings → Editor`（iOS 為 Editor 區段）提供持久化設定。`Auto-Pair Brackets and Quotes` 預設開啟，成對插入括號、雙引號與反引號，可包住選取文字、越過相同結尾字元或以 Backspace 刪除剛插入的空配對；組字期間及字母或數字後的引號、反引號不自動配對。`Continue Lists on Return` 預設開啟，延續清單、待辦與引用標記，關閉時 Return 插入一般換行。`Typewriter Mode` 預設關閉，開啟時於輸入及移動游標時將游標所在行維持在可視區中央附近。
 
-`Paste URLs as Links` 預設開啟，貼上單一 HTTP／HTTPS 網址時，將單行且非網址的選取文字包成 Markdown 連結。`Paste Web Content as` 預設 Markdown，使用 Rust 核心的 htmd 轉換剪貼簿 HTML；Plain Text 或轉換失敗、結果為空時使用剪貼簿純文字。HTML 內圖片保留原始網址。macOS 若無可貼上的文字，且剪貼簿另有圖片資料，沿用圖片匯入流程。貼上沿用各平台的文字編輯、復原及隱藏 front matter 保護流程；Windows 在非同步轉換回傳後確認原編輯目標仍有效。
+`Paste URLs as Links` 預設開啟，貼上單一 HTTP／HTTPS 網址時，將單行且非網址的選取文字包成 Markdown 連結。`Paste Web Content as` 預設 Markdown，使用 Rust 核心的 htmd 轉換剪貼簿 HTML；Plain Text 或轉換失敗、結果為空時使用剪貼簿純文字。HTML 內圖片保留原始網址。若無可貼上的文字，且剪貼簿另有圖片資料，沿用圖片匯入流程。貼上沿用各平台的文字編輯、復原及隱藏 front matter 保護流程；Windows 在非同步轉換回傳後確認原編輯目標仍有效。
+
+三平台的 `Images` 區段提供 `Resize Large Images`（Off／1600 px／2400 px，預設 2400 px），以最長邊為上限，只縮小圖片。Apple 使用 ImageIO，Windows 在 WASM 介面使用 WebView 的 ImageBitmap 與 Canvas；PNG 保留透明度，縮小的照片以 JPEG（品質 0.85）儲存，套用原始方向並移除位置資訊。GIF、SVG、WebP 及動畫保留原檔，縮小失敗亦使用原檔。`Image File Names` 提供 Random（ULID，預設）、Date and Time（本地時間 `yyyy-MM-dd HH-mm-ss`）、Note Title；核心在 Vault 鎖內清理建議檔名、限制長度並以數字尾碼去重。圖片路徑以百分比編碼插入 Markdown。 `Clean Up Unused Images…` 與單張圖片移入垃圾桶僅處理檔名為 ULID 的圖片。Date and Time／Note Title 命名的圖片仍會隨筆記移入垃圾桶並正常同步。
 
 - WebDAV：輸入伺服器網址、帳號、密碼；按 `Test Connection` 確認
 - 登出時一併刪除鑰匙圈裡的密碼或授權憑證
@@ -378,7 +380,7 @@ MyNotes/                                   ← Vault（使用者自選位置；�
 │   └── 01JE7X…….md
 ├── assets/                                ← 圖片／附件
 │   ├── 01JE8Z3KXQ7M2T5V9B4N6R8WCD/         ← 依筆記 ULID 分資料夾
-│   │   └── 01JE8Z5P…….png                  ← 圖片也用 ULID 命名
+│   │   └── 01JE8Z5P…….png                  ← 圖片預設用 ULID 命名
 │   └── 01JE9A0B1C2D3E4F5G6H7J8K9M/
 ├── .trash/                                ← 垃圾桶（會同步；30 天自動清空）
 │   ├── 01JE7Y…….md                         ← 被刪除的筆記
@@ -459,7 +461,7 @@ created: 2026-12-12T10:00:00+08:00
 
 ### 5.6 清理未使用的圖片
 
-- 設定中的 `Clean Up Unused Images…` 會掃描每則筆記的 `assets/<筆記ULID>/`，列出沒有被引用的圖片
+- 設定中的 `Clean Up Unused Images…` 會掃描每則筆記的 `assets/<筆記ULID>/`，列出沒有被引用且檔名為 ULID 的圖片
 - 使用者確認後移到 `.trash/`（仍可救回）
 
 ### 5.7 待辦清單筆記
@@ -620,7 +622,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 - `More Actions → Show Note Properties`／`Hide Note Properties` 切換原文屬性。UITextView 保留含前置資料的完整文字，依 UTF-16 正文起點限制選取與編輯。載入、存檔、合併與復原草稿皆使用完整原文。
 - 編輯和預覽的內文左右各留 24 pt，上方留 16 pt。寬版 iPad 將內文置中，寬度上限為 680 pt。鍵盤格式列採無分隔線的主題配色，所有按鈕至少 44 × 44 pt，依序顯示粗體、斜體、H1 至 H3、待辦、項目符號、編號、連結及其餘指令，並保留 wiki 連結建議和收起鍵盤按鈕。
 - 筆記列表的 `More → Calendar` 以週一為首日，按本機日期顯示建立或修改的筆記、未完成到期待辦及每日筆記標記，三種標記有不同形狀及輔助使用說明。選定日期可開啟既有每日筆記，或在 `Unfiled` 建立；同日多篇時選建立時間最早的一篇。`Todos Due` 同時列出未完成與已完成項目，可勾選、復原變更或開啟來源筆記。建立與勾選遵守同步及 Vault 操作鎖定，待辦沿用條件儲存與衝突處理。
-- 採單篇筆記畫面。圖片可在預覽中顯示；目前 iOS 介面沒有垃圾桶管理、插入圖片或直接列印功能。
+- 採單篇筆記畫面。圖片可在預覽中顯示；編輯時可貼上、拖入、選檔或從照片圖庫插入圖片。目前 iOS 介面沒有垃圾桶管理或直接列印功能。
 
 ### 10.3 iOS 平台差異
 
@@ -762,6 +764,8 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-18 | Windows 合併外觀及同步設定至單一 `Settings` 對話框，以分頁切換並記住本次工作階段的選擇。 |
 | 2026-12-18 | 三平台新增自動成對括號與引號、Return 清單延續、打字機模式設定；Windows 顯示 Editor 分頁。 |
 | 2026-12-18 | 三平台新增貼上網址為 Markdown 連結及網頁內容轉 Markdown 的設定，共用 Rust HTML 轉換；macOS 保留無文字時的剪貼簿圖片匯入。 |
+| 2026-12-18 | 三平台新增圖片縮小及檔名設定，共用核心的安全檔名與去重邏輯；iOS 新增圖片選檔、照片圖庫、貼上和拖入，Windows 新增圖片貼上與拖入。 |
+| 2026-12-18 | Apple 預覽新增原始圖片格式的 MIME 類型，iOS 改善圖片選檔及拖入的格式辨識，Windows 防止非圖片檔案拖入編輯器時觸發頁面導覽。 |
 
 ---
 

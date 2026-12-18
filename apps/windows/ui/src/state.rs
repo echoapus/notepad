@@ -231,6 +231,13 @@ impl Default for ThemePrefs {
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
+pub(crate) enum ImageFileNames {
+    Random,
+    DateAndTime,
+    NoteTitle,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct EditorPrefs {
     pub auto_pair: bool,
@@ -238,6 +245,8 @@ pub(crate) struct EditorPrefs {
     pub typewriter_mode: bool,
     pub paste_urls_as_links: bool,
     pub paste_web_content_as_markdown: bool,
+    pub resize_large_images: u32,
+    pub image_file_names: ImageFileNames,
 }
 
 impl Default for EditorPrefs {
@@ -248,6 +257,8 @@ impl Default for EditorPrefs {
             typewriter_mode: false,
             paste_urls_as_links: true,
             paste_web_content_as_markdown: true,
+            resize_large_images: 2400,
+            image_file_names: ImageFileNames::Random,
         }
     }
 }
@@ -1407,8 +1418,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{
-        shortcut_title, DiskChange, Mode, NoteDocument, NoteSummary, Session, Tab, TitleDraft,
-        TODO_TAB,
+        shortcut_title, DiskChange, EditorPrefs, ImageFileNames, Mode, NoteDocument, NoteSummary,
+        Session, Tab, TitleDraft, TODO_TAB,
     };
 
     fn note(text: &str) -> NoteDocument {
@@ -1428,6 +1439,14 @@ mod tests {
             },
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn existing_editor_preferences_get_default_image_settings() {
+        let prefs: EditorPrefs = serde_json::from_str(r#"{"auto_pair":false}"#).unwrap();
+        assert!(!prefs.auto_pair);
+        assert_eq!(prefs.resize_large_images, 2400);
+        assert!(matches!(prefs.image_file_names, ImageFileNames::Random));
     }
 
     #[test]

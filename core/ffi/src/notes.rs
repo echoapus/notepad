@@ -445,6 +445,21 @@ impl NotepadCore {
             .add_asset(parse_id(&note_id)?, &bytes, &ext)?)
     }
 
+    pub fn add_asset_named(
+        &self,
+        note_id: String,
+        bytes: Vec<u8>,
+        ext: String,
+        preferred_base: Option<String>,
+    ) -> Result<String, CoreError> {
+        Ok(self.lock()?.vault.add_asset_named(
+            parse_id(&note_id)?,
+            &bytes,
+            &ext,
+            preferred_base.as_deref(),
+        )?)
+    }
+
     pub fn add_asset_from_path(&self, note_id: String, path: String) -> Result<String, CoreError> {
         let source = Path::new(&path);
         let ext = source

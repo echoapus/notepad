@@ -43,6 +43,7 @@ struct SettingsView: View {
                     }
                     Toggle("Typewriter Mode", isOn: $typewriterMode)
                 }
+                ImageImportSettings()
                 Section("Sync") {
                     LabeledContent("Status", value: sync.statusText)
                     if !sync.conflicts.isEmpty {

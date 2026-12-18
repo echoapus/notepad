@@ -349,6 +349,40 @@ fn failed_atomic_write_cleans_up_its_temporary_file() -> Result<()> {
 }
 
 #[test]
+fn named_assets_are_sanitized_and_deduplicated() -> Result<()> {
+    let scratch = Scratch::new()?;
+    let vault = Vault::open(&scratch.0)?;
+    let id = vault.create_note("圖片 🐹", None)?;
+    let first = vault.add_asset_named(id, b"first", ".png", Some("  ...圖片 🐹  "))?;
+    let second = vault.add_asset_named(id, b"second", "png", Some("圖片 🐹"))?;
+    assert_eq!(first, format!("assets/{id}/圖片 🐹.png"));
+    assert_eq!(second, format!("assets/{id}/圖片 🐹 2.png"));
+    assert_eq!(disk::read(vault.root().join(&first))?.as_slice(), b"first");
+    assert_eq!(
+        disk::read(vault.root().join(&second))?.as_slice(),
+        b"second"
+    );
+
+    let sanitized = vault.add_asset_named(id, b"image", "jpg", Some(" ../a\\b:c*?\u{0000} "))?;
+    assert_eq!(sanitized, format!("assets/{id}/a b c.jpg"));
+    let reserved = vault.add_asset_named(id, b"image", "jpg", Some("con.txt"))?;
+    assert_eq!(reserved, format!("assets/{id}/_con.txt.jpg"));
+    let reserved = vault.add_asset_named(id, b"image", "jpg", Some("LPT¹"))?;
+    assert_eq!(reserved, format!("assets/{id}/_LPT¹.jpg"));
+    for empty in ["", " .. / "] {
+        let random = vault.add_asset_named(id, b"image", "png", Some(empty))?;
+        assert!(canonical_id(stem(Path::new(&random))).is_some());
+    }
+    let long = vault.add_asset_named(id, b"image", "png", Some(&"a".repeat(100)))?;
+    assert_eq!(stem(Path::new(&long)).chars().count(), 80);
+    let case = vault.add_asset_named(id, b"image", "png", Some("A"))?;
+    let duplicate = vault.add_asset_named(id, b"image", "PNG", Some("a"))?;
+    assert_eq!(case, format!("assets/{id}/A.png"));
+    assert_eq!(duplicate, format!("assets/{id}/a 2.PNG"));
+    Ok(())
+}
+
+#[test]
 fn trash_persists_deletion_time_restores_and_purges_on_open() -> Result<()> {
     let scratch = Scratch::new()?;
     let deleted_at = UNIX_EPOCH - Duration::from_millis(500);

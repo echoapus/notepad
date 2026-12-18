@@ -731,6 +731,49 @@ fn watching_reports_relative_paths_and_ignores_vault_state() {
 }
 
 #[test]
+fn named_asset_links_keep_their_vault_relative_paths() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let note = core.create_note("圖片".into(), String::new()).unwrap();
+    let path = core
+        .add_asset_named(
+            note.id.clone(),
+            vec![1, 2, 3],
+            "png".into(),
+            Some("圖片 (🐹)".into()),
+        )
+        .unwrap();
+    assert_eq!(path, format!("assets/{}/圖片 (🐹).png", note.id));
+    let duplicate = core
+        .add_asset_named(
+            note.id.clone(),
+            vec![4],
+            "png".into(),
+            Some("圖片 (🐹)".into()),
+        )
+        .unwrap();
+    assert_eq!(duplicate, format!("assets/{}/圖片 (🐹) 2.png", note.id));
+    let encoded = format!(
+        "assets/{}/%E5%9C%96%E7%89%87%20%28%F0%9F%90%B9%29.png",
+        note.id
+    );
+    let markdown = format!("![]({encoded})");
+    core.save_note(note.id.clone(), markdown.clone()).unwrap();
+    let preview = core
+        .render_note_preview(note.id, markdown, "nord-dark".into())
+        .unwrap();
+    assert!(preview.body_html.contains(&format!("vault://{encoded}")));
+    assert_eq!(
+        fs::read(PathBuf::from(core.vault_path()).join(path)).unwrap(),
+        vec![1, 2, 3]
+    );
+    assert_eq!(
+        fs::read(PathBuf::from(core.vault_path()).join(duplicate)).unwrap(),
+        vec![4]
+    );
+}
+
+#[test]
 fn image_cleanup_checks_references_and_trash_counts_expired_items() {
     let scratch = Scratch::new();
     let core = scratch.open();

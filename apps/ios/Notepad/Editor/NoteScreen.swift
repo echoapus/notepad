@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
 
 /// 單一筆記畫面：負責載入／自動儲存、編輯與預覽切換、筆記操作、衝突處理與背景存檔
 @MainActor
@@ -17,6 +19,9 @@ struct NoteScreen: View {
     @State private var exportFormat: NoteExportFormat?
     @State private var exportedNote: ExportedNote?
     @State private var isRenaming = false
+    @State private var isChoosingImage = false
+    @State private var isChoosingPhoto = false
+    @State private var selectedPhoto: PhotosPickerItem?
     @State private var newName = ""
     @State private var renameOriginalTitle = ""
     @State private var outline: [OutlineItem] = []
@@ -198,6 +203,8 @@ struct NoteScreen: View {
             toggleNoteProperties: toggleNoteProperties,
             canEdit: !controller.isEditingLocked,
             canRename: !titleIsLocked && !isSubmittingTitle,
+            chooseImage: mode == .text && controller.canImportImages ? { isChoosingImage = true } : nil,
+            choosePhoto: mode == .text && controller.canImportImages ? { isChoosingPhoto = true } : nil,
             rename: {
                 if mode == .text {
                     wantsTitleFocus = true
@@ -215,6 +222,27 @@ struct NoteScreen: View {
 
     private var noteWithDialogs: some View {
         noteWithToolbar
+        .fileImporter(isPresented: $isChoosingImage, allowedContentTypes: [.image]) { result in
+            controller.importImages {
+                let url = try result.get()
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                return [ImportedImage.detected(data: try Data(contentsOf: url), fallbackExtension: url.pathExtension)]
+            }
+        }
+        .photosPicker(isPresented: $isChoosingPhoto, selection: $selectedPhoto,
+                      matching: .images, preferredItemEncoding: .current)
+        .onChange(of: selectedPhoto) { _, item in
+            guard let item else { return }
+            selectedPhoto = nil
+            controller.importImages {
+                guard let data = try await item.loadTransferable(type: Data.self),
+                      let ext = item.supportedContentTypes.filter({ $0.conforms(to: .image) })
+                        .compactMap(\.preferredFilenameExtension).first
+                else { throw CocoaError(.fileReadCorruptFile) }
+                return [ImportedImage.detected(data: data, fallbackExtension: ext)]
+            }
+        }
         .sheet(item: $exportedNote) { note in
             NoteShareSheet(url: note.url) { exportedNote = nil }
         }
@@ -324,6 +352,38 @@ struct NoteScreen: View {
             MarkdownTextView(controller: controller, linkableNotes: model.notes, palette: palette) {
                 wantsTitleFocus = false
                 wantsBodyFocusAfterRename = false
+            }
+            .onDrop(of: [.image], isTargeted: nil) { providers in
+                guard controller.canImportImages else { return false }
+                // Begin item-provider reads during the drop callback, while the providers are valid.
+                let images = AsyncThrowingStream<ImportedImage, Error> { continuation in
+                    let group = DispatchGroup()
+                    for provider in providers {
+                        let imageIdentifiers = provider.registeredTypeIdentifiers.filter {
+                            UTType($0)?.conforms(to: .image) == true
+                        }
+                        guard let identifier = imageIdentifiers.first(where: {
+                            UTType($0)?.preferredFilenameExtension != nil
+                        }) ?? imageIdentifiers.first else { continue }
+                        let ext = UTType(identifier)?.preferredFilenameExtension ?? "png"
+                        group.enter()
+                        provider.loadDataRepresentation(forTypeIdentifier: identifier) { data, error in
+                            defer { group.leave() }
+                            if let data {
+                                continuation.yield(ImportedImage.detected(data: data, fallbackExtension: ext))
+                            } else {
+                                continuation.finish(throwing: error ?? CocoaError(.fileReadCorruptFile))
+                            }
+                        }
+                    }
+                    group.notify(queue: .main) { continuation.finish() }
+                }
+                controller.importImages {
+                    var results: [ImportedImage] = []
+                    for try await image in images { results.append(image) }
+                    return results
+                }
+                return true
             }
         }
     }
@@ -666,6 +726,8 @@ private struct NoteMoreMenu: View {
     let toggleNoteProperties: (() -> Void)?
     let canEdit: Bool
     let canRename: Bool
+    let chooseImage: (() -> Void)?
+    let choosePhoto: (() -> Void)?
     let rename: () -> Void
     let setPinned: (Bool) -> Void
     let export: (NoteExportFormat) -> Void
@@ -704,6 +766,19 @@ private struct NoteMoreMenu: View {
                     Label("Outline", systemImage: "list.bullet.indent")
                 }
                 .disabled(!isLoaded)
+            }
+
+            if let chooseImage, let choosePhoto {
+                Button(action: chooseImage) {
+                    Label("Insert Image…", systemImage: "photo")
+                }
+                .accessibilityLabel("Insert Image")
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+                Button(action: choosePhoto) {
+                    Label("Choose Photo…", systemImage: "photo.on.rectangle")
+                }
+                .accessibilityLabel("Choose Photo")
+                .keyboardShortcut("i", modifiers: [.command, .option])
             }
 
             ShareLink(item: shareText, subject: Text(noteTitle)) {

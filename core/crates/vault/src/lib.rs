@@ -301,19 +301,60 @@ impl Vault {
     }
 
     pub fn add_asset(&self, note: NoteId, bytes: &[u8], ext: &str) -> Result<String> {
+        self.add_asset_named(note, bytes, ext, None)
+    }
+
+    pub fn add_asset_named(
+        &self,
+        note: NoteId,
+        bytes: &[u8],
+        ext: &str,
+        preferred_base: Option<&str>,
+    ) -> Result<String> {
         let _guard = self.lock()?;
         self.locate(note)?;
         let ext = ext.strip_prefix('.').unwrap_or(ext);
         if !asset_extension(ext) {
             return Err(Error::InvalidPath(PathBuf::from(ext)));
         }
-        let path = format!("assets/{note}/{}.{ext}", NoteId::generate());
-        let destination = self.path(Path::new(&path))?;
-        if destination.try_exists()? {
-            return Err(Error::Exists(destination));
+        let directory = format!("assets/{note}");
+        let Some(base) = preferred_base.and_then(sanitize_asset_base) else {
+            let path = format!("{directory}/{}.{ext}", NoteId::generate());
+            let destination = self.path(Path::new(&path))?;
+            if destination.try_exists()? {
+                return Err(Error::Exists(destination));
+            }
+            fs::atomic_write(&destination, bytes)?;
+            return Ok(path);
+        };
+        let parent = self.path(Path::new(&directory))?;
+        let mut existing = BTreeSet::new();
+        match disk::read_dir(&parent) {
+            Ok(entries) => {
+                for entry in entries {
+                    existing.insert(entry?.file_name().to_string_lossy().to_lowercase());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
-        fs::atomic_write(&destination, bytes)?;
-        Ok(path)
+        let mut number = 1_u64;
+        loop {
+            let name = if number == 1 {
+                format!("{base}.{ext}")
+            } else {
+                format!("{base} {number}.{ext}")
+            };
+            if !existing.contains(&name.to_lowercase()) {
+                let path = format!("{directory}/{name}");
+                let destination = self.path(Path::new(&path))?;
+                if !destination.try_exists()? {
+                    fs::atomic_write(&destination, bytes)?;
+                    return Ok(path);
+                }
+            }
+            number += 1;
+        }
     }
 
     pub fn add_asset_from_path(
@@ -447,6 +488,55 @@ fn is_image(file: &Path) -> bool {
                     | "webp"
             )
         })
+}
+
+fn sanitize_asset_base(preferred: &str) -> Option<String> {
+    let cleaned: String = preferred
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .map(|ch| match ch {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => ' ',
+            _ => ch,
+        })
+        .collect();
+    let mut base = String::new();
+    for ch in cleaned
+        .trim_matches(|ch: char| ch.is_whitespace() || ch == '.')
+        .chars()
+        .take(80)
+    {
+        // Leave room for the extension and a duplicate suffix on byte-limited filesystems.
+        if base.len() + ch.len_utf8() > 200 {
+            break;
+        }
+        base.push(ch);
+    }
+    let base = base.trim_end_matches(|ch: char| ch.is_whitespace() || ch == '.');
+    if base.is_empty() {
+        return None;
+    }
+    let device = base
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        device.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        device.strip_prefix(*prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    });
+    Some(if reserved {
+        format!("_{}", base.chars().take(79).collect::<String>())
+    } else {
+        base.to_owned()
+    })
 }
 
 fn asset_extension(ext: &str) -> bool {

@@ -17,7 +17,7 @@ final class MarkdownNSTextView: NSTextView {
     var onEffectiveAppearanceChanged: ((Bool) -> Void)?
     var onSelectCodeBoxLanguage: ((CodeBoxRange, String) -> Void)?
     var onImportImageFiles: (([URL], Int?) -> Void)?
-    var onImportImageData: ((Data, Int?) -> Void)?
+    var onImportImageData: ((ImportedImage, Int?) -> Void)?
     var hiddenBodyStart = 0
     private var isReplacingDocument = false
     private var insertedPair: (caret: Int, text: String)?
@@ -396,7 +396,7 @@ final class MarkdownNSTextView: NSTextView {
             switch payload {
             case .fileURLs(let urls):
                 onImportImageFiles?(urls, nil)
-            case .pngData(let data):
+            case .image(let data):
                 onImportImageData?(data, nil)
             }
             return
@@ -467,7 +467,7 @@ final class MarkdownNSTextView: NSTextView {
             switch payload {
             case .fileURLs(let urls):
                 onImportImageFiles?(urls, dropIndex)
-            case .pngData(let data):
+            case .image(let data):
                 onImportImageData?(data, dropIndex)
             }
             return true

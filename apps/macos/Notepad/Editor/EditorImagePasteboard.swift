@@ -6,24 +6,15 @@ import UniformTypeIdentifiers
 enum EditorImagePayload {
     /// 一或多個本機圖片檔案網址
     case fileURLs([URL])
-    /// 已轉換為 PNG 格式的點陣圖資料
-    case pngData(Data)
+    /// 圖片資料及原始格式
+    case image(ImportedImage)
 }
 
-/// 負責辨識剪貼簿／拖放中的圖片檔案與點陣圖資料，並透過 `NSBitmapImageRep` 轉換為 PNG
+/// 負責辨識剪貼簿／拖放中的圖片檔案與點陣圖資料，並保留原始格式
 enum EditorImagePasteboard {
     private static let rasterPasteboardTypes: [NSPasteboard.PasteboardType] = [
+        NSPasteboard.PasteboardType("public.svg-image"),
         .png,
-        .tiff,
-        NSPasteboard.PasteboardType("public.jpeg"),
-        NSPasteboard.PasteboardType("com.compuserve.gif"),
-        NSPasteboard.PasteboardType("org.webmproject.webp"),
-        NSPasteboard.PasteboardType("public.heic"),
-        NSPasteboard.PasteboardType("public.heif"),
-        NSPasteboard.PasteboardType("com.microsoft.bmp"),
-    ]
-
-    private static let nonPNGConversionTypes: [NSPasteboard.PasteboardType] = [
         .tiff,
         NSPasteboard.PasteboardType("public.jpeg"),
         NSPasteboard.PasteboardType("com.compuserve.gif"),
@@ -66,8 +57,8 @@ enum EditorImagePasteboard {
             return nil
         }
 
-        if let pngData = extractPNGData(from: pasteboard) {
-            return .pngData(pngData)
+        if let image = extractImage(from: pasteboard) {
+            return .image(image)
         }
 
         return nil
@@ -91,46 +82,25 @@ enum EditorImagePasteboard {
         return type.conforms(to: .image)
     }
 
-    /// 從剪貼簿擷取點陣圖資料並透過 `NSBitmapImageRep` 轉成 PNG
-    static func extractPNGData(from pasteboard: NSPasteboard) -> Data? {
-        if let rawPNG = pasteboard.data(forType: .png),
-           !rawPNG.isEmpty,
-           NSBitmapImageRep(data: rawPNG) != nil
-        {
-            return rawPNG
-        }
-
-        for type in nonPNGConversionTypes {
-            if let data = pasteboard.data(forType: type),
-               !data.isEmpty,
-               let png = pngData(fromImageData: data)
-            {
-                return png
+    /// 優先保留原始圖片格式，避免將動畫和照片轉為 PNG。
+    static func extractImage(from pasteboard: NSPasteboard) -> ImportedImage? {
+        let types = [
+            "com.compuserve.gif", "org.webmproject.webp", "public.svg-image",
+            "public.heic", "public.heif", "public.png", "public.jpeg", "public.tiff",
+            "com.microsoft.bmp"
+        ]
+        for identifier in types {
+            if let ext = UTType(identifier)?.preferredFilenameExtension,
+               let data = pasteboard.data(forType: NSPasteboard.PasteboardType(identifier)),
+               !data.isEmpty {
+                return ImportedImage(data: data, ext: ext)
             }
         }
-
-        // 若剪貼簿沒有純文字或文件格式（避免誤將 PDF 文字轉成圖片），嘗試透過 NSImage 轉為 PNG
         if pasteboard.availableType(from: [.string, .rtf, .rtfd, .html, .pdf]) == nil,
-           let image = NSImage(pasteboard: pasteboard),
-           let png = pngData(from: image)
-        {
-            return png
+           let image = NSImage(pasteboard: pasteboard), let png = pngData(from: image) {
+            return ImportedImage(data: png, ext: "png")
         }
-
         return nil
-    }
-
-    /// 透過 `NSBitmapImageRep` 將任意支援的圖片位元組資料轉成 PNG
-    static func pngData(fromImageData data: Data) -> Data? {
-        if let bitmap = NSBitmapImageRep(data: data),
-           let png = bitmap.representation(using: .png, properties: [:])
-        {
-            return png
-        }
-        guard let image = NSImage(data: data) else {
-            return nil
-        }
-        return pngData(from: image)
     }
 
     /// 透過 `NSBitmapImageRep` 將 `NSImage` 轉成 PNG

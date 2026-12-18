@@ -212,6 +212,60 @@ export function replaceText(editor, start, end, text) {
         editor.setRangeText(text);
     }
 }
+export async function resizeImage(file, ext, maxPixels) {
+    if (!maxPixels || !['png', 'jpg', 'jpeg', 'bmp', 'avif', 'heic', 'heif'].includes(ext.toLowerCase())) return file;
+    let bitmap;
+    try {
+        // Check the actual format, since clipboard names or file extensions can be misleading.
+        const header = new DataView(await file.slice(0, 8).arrayBuffer());
+        const png = header.byteLength === 8 && header.getUint32(0) === 0x89504e47
+            && header.getUint32(4) === 0x0d0a1a0a;
+        const jpeg = header.byteLength >= 2 && header.getUint16(0) === 0xffd8;
+        const bmp = header.byteLength >= 2 && header.getUint16(0) === 0x424d;
+        let stillPhoto = false;
+        if (header.byteLength === 8 && header.getUint32(4) === 0x66747970) { // ftyp
+            const length = header.getUint32(0);
+            if (length >= 16 && length <= file.size) {
+                const brands = new DataView(await file.slice(8, length).arrayBuffer());
+                const major = brands.getUint32(0);
+                const supported = [0x61766966, 0x68656963, 0x68656978]; // avif, heic, heix
+                const sequences = [0x61766973, 0x68657663, 0x68657678, 0x6d736631]; // avis, hevc, hevx, msf1
+                stillPhoto = supported.includes(major);
+                for (let offset = 8; offset + 4 <= brands.byteLength; offset += 4) {
+                    const brand = brands.getUint32(offset);
+                    if (sequences.includes(brand)) {
+                        stillPhoto = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!png && !jpeg && !bmp && !stillPhoto) return file;
+        if (png) {
+            const bytes = new DataView(await file.arrayBuffer());
+            for (let offset = 8; offset + 12 <= bytes.byteLength;) {
+                const length = bytes.getUint32(offset);
+                if (bytes.getUint32(offset + 4) === 0x6163544c) return file; // acTL
+                offset += length + 12;
+            }
+        }
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+        const longest = Math.max(bitmap.width, bitmap.height);
+        if (longest <= maxPixels) return file;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(bitmap.width * maxPixels / longest));
+        canvas.height = Math.max(1, Math.round(bitmap.height * maxPixels / longest));
+        canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const type = png ? 'image/png' : 'image/jpeg';
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, type, 0.85));
+        if (!blob || blob.type !== type) return file;
+        return new File([blob], type === 'image/png' ? 'image.png' : 'image.jpg', { type });
+    } catch (_) {
+        return file;
+    } finally {
+        bitmap?.close();
+    }
+}
 export function replaceMergedText(editor, end, text) {
     if (document.activeElement === editor) {
         const readOnly = editor.readOnly;
@@ -270,6 +324,8 @@ extern "C" {
     fn js_delay(ms: u32) -> Promise;
     #[wasm_bindgen(js_name = replaceText)]
     pub(crate) fn replace_text(editor: &HtmlTextAreaElement, start: u32, end: u32, text: &str);
+    #[wasm_bindgen(js_name = resizeImage)]
+    pub(crate) fn resize_image(file: &web_sys::File, ext: &str, max_pixels: u32) -> Promise;
     #[wasm_bindgen(js_name = replaceMergedText)]
     pub(crate) fn replace_merged_text(editor: &HtmlTextAreaElement, end: u32, text: &str);
 }

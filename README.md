@@ -9,6 +9,7 @@ HamsterNut 是跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。筆
 ## 功能
 
 - Markdown 編輯、語法上色、格式快捷鍵、預覽、Mermaid、程式碼區塊及圖片。
+- 插入圖片時可設定最長邊縮小上限及隨機、日期時間、筆記標題檔名。
 - 可設定括號與引號自動配對、Return 延續清單及打字機模式。
 - 貼上網址可將選取文字轉為 Markdown 連結，網頁內容可貼為 Markdown 或純文字。
 - 平面筆記列表、筆記本分類、全文搜尋、釘選、快速切換、大綱、`[[wiki links]]` 與反向連結。

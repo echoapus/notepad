@@ -636,6 +636,43 @@ final class NoteEditorController: ObservableObject {
 
     // MARK: - Formatting & UITextViewDelegate Hooks
 
+    var canImportImages: Bool {
+        isLoaded && !isEditingLocked && !Self.isSyncLocked && !isReconcilingSync && !hasSaveConflict
+    }
+
+    func importImages(_ load: @escaping () async throws -> [ImportedImage]) {
+        guard canImportImages, let core else { return }
+        let originalText = textView?.text ?? text
+        let originalSelection = clampedRange(textView?.selectedRange ?? selection, in: originalText)
+        let id = noteID
+        Task {
+            do {
+                let images = try await load()
+                guard canImportImages, self.core === core, !images.isEmpty else { return }
+                let paths = try await Task.detached(priority: .userInitiated) {
+                    try images.map { try $0.store(core: core, noteID: id) }
+                }.value
+                // A sync or disk reconciliation may start while the image is being written.
+                while Self.isSyncLocked || isEditingLocked || isReconcilingSync || textView?.markedTextRange != nil {
+                    try await Task.sleep(nanoseconds: 50_000_000)
+                }
+                guard isLoaded, self.core === core else { return }
+                let currentText = textView?.text ?? text
+                let currentSelection = clampedRange(textView?.selectedRange ?? selection, in: currentText)
+                let unchanged = currentText.utf8.elementsEqual(originalText.utf8)
+                    && currentSelection == originalSelection
+                let range = unchanged ? currentSelection : NSRange(location: currentText.utf16.count, length: 0)
+                let links = paths.map { ImportedImage.markdown(path: $0) }.joined(separator: "\n")
+                let markdown = unchanged ? links : "\n\n" + links + "\n"
+                let caret = UInt32(clamping: range.location + markdown.utf16.count)
+                apply(TextEdit(start: UInt32(clamping: range.location), end: UInt32(clamping: NSMaxRange(range)),
+                               newText: markdown, selStart: caret, selEnd: caret))
+            } catch {
+                onError?(error)
+            }
+        }
+    }
+
     func applyFormatCommand(_ command: FormatCommand) {
         guard isLoaded, !isEditingLocked else { return }
         if let textView, textView.markedTextRange != nil {

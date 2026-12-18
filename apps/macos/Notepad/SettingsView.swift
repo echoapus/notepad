@@ -240,6 +240,7 @@ struct SettingsView: View {
                 Toggle("Smart Dashes", isOn: $appState.editorSmartDashes)
                 Toggle("Check Spelling", isOn: $appState.editorSpellCheck)
             }
+            ImageImportSettings()
             Section("Kanban") {
                 Toggle("Mark cards complete in the last column", isOn: $appState.kanbanAutoDone)
                 TextField(

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 enum NoteReadingLayout {
     static let horizontalMargin: CGFloat = 24
@@ -76,6 +77,14 @@ final class ReadingTextView: UITextView {
         editor?.handleTextDidChange()
     }
 
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), isEditable, editor?.canImportImages == true,
+           UIPasteboard.general.hasImages {
+            return true
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
     override func paste(_ sender: Any?) {
         guard isEditable else { return }
         clampCurrentSelection()
@@ -102,12 +111,18 @@ final class ReadingTextView: UITextView {
             } else {
                 replacement = nil
             }
-            if let replacement {
-                guard !replacement.isEmpty else { return }
+            if let replacement, !replacement.isEmpty {
                 insertedPair = nil
                 insertText(replacement)
                 return
             }
+            if plainText.isEmpty, let editor,
+               let image = Self.pasteImage(from: pasteboard) {
+                guard editor.canImportImages else { return }
+                editor.importImages { [image] in [image] }
+                return
+            }
+            if replacement != nil { return }
         }
         if needsSeparator(at: selectedRange.location), !plainText.isEmpty {
             insertText(plainText)
@@ -115,6 +130,22 @@ final class ReadingTextView: UITextView {
             super.paste(sender)
             editor?.handleTextDidChange()
         }
+    }
+
+    private static func pasteImage(from pasteboard: UIPasteboard) -> ImportedImage? {
+        let identifiers = ["com.compuserve.gif", "org.webmproject.webp", "public.svg-image",
+                           "public.heic", "public.heif", "public.png", "public.jpeg", "public.tiff",
+                           "com.microsoft.bmp"]
+        for identifier in identifiers {
+            if let ext = UTType(identifier)?.preferredFilenameExtension,
+               let data = pasteboard.data(forPasteboardType: identifier), !data.isEmpty {
+                return ImportedImage(data: data, ext: ext)
+            }
+        }
+        if let data = pasteboard.image?.pngData() {
+            return ImportedImage(data: data, ext: "png")
+        }
+        return nil
     }
 
     override func deleteBackward() {

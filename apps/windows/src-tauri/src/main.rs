@@ -155,6 +155,7 @@ fn main() {
             commands::empty_trash,
             commands::purge_trash,
             commands::add_asset,
+            commands::add_asset_named,
             commands::highlight,
             commands::apply_format,
             commands::format_state,
