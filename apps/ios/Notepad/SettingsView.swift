@@ -6,6 +6,10 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var sync: SyncController
+    @AppStorage("autoPair") private var autoPair = true
+    @AppStorage("continueLists") private var continueLists = true
+    @AppStorage("typewriterMode") private var typewriterMode = false
+
     @State private var draft = SyncSettings.load()
     @State private var password = ""
     @State private var hasStoredPassword = false
@@ -26,6 +30,11 @@ struct SettingsView: View {
                     Stepper(value: $model.editorFontSize, in: 12...32, step: 1) {
                         Text("Editor font size: \(Int(model.editorFontSize)) pt")
                     }
+                }
+                Section("Editor") {
+                    Toggle("Auto-Pair Brackets and Quotes", isOn: $autoPair)
+                    Toggle("Continue Lists on Return", isOn: $continueLists)
+                    Toggle("Typewriter Mode", isOn: $typewriterMode)
                 }
                 Section("Sync") {
                     LabeledContent("Status", value: sync.statusText)

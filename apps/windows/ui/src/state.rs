@@ -23,6 +23,7 @@ use crate::sync::Sync;
 const SESSION_KEY: &str = "notepad.tabs";
 const THEME_KEY: &str = "notepad.theme";
 const SORT_KEY: &str = "notepad.sort";
+const EDITOR_PREFS_KEY: &str = "notepad.editor";
 const FONT_SIZE_KEY: &str = "notepad.font-size";
 const SIDEBAR_KEY: &str = "notepad.sidebar-collapsed";
 
@@ -229,6 +230,24 @@ impl Default for ThemePrefs {
     }
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct EditorPrefs {
+    pub auto_pair: bool,
+    pub continue_lists: bool,
+    pub typewriter_mode: bool,
+}
+
+impl Default for EditorPrefs {
+    fn default() -> Self {
+        Self {
+            auto_pair: true,
+            continue_lists: true,
+            typewriter_mode: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct App {
     pub listing: RwSignal<VaultListing>,
@@ -238,6 +257,7 @@ pub(crate) struct App {
     pub quick_open: RwSignal<bool>,
     pub prompt: RwSignal<Option<Prompt>>,
     pub font_size: RwSignal<u32>,
+    pub editor_prefs: RwSignal<EditorPrefs>,
     pub sidebar_collapsed: RwSignal<bool>,
     pub sidebar_list: RwSignal<SidebarList>,
     closed_tabs: RwSignal<Vec<String>>,
@@ -289,6 +309,7 @@ impl App {
                     .unwrap_or(DEFAULT_FONT_SIZE)
                     .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
             ),
+            editor_prefs: RwSignal::new(load(EDITOR_PREFS_KEY).unwrap_or_default()),
             sidebar_collapsed: RwSignal::new(load(SIDEBAR_KEY).unwrap_or(false)),
             sidebar_list: RwSignal::new(SidebarList::default()),
             closed_tabs: RwSignal::new(Vec::new()),
@@ -552,6 +573,13 @@ impl App {
         let size = size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         self.font_size.set(size);
         if let Err(error) = store(FONT_SIZE_KEY, &size) {
+            self.report(error);
+        }
+    }
+
+    pub fn set_editor_prefs(self, update: impl FnOnce(&mut EditorPrefs)) {
+        self.editor_prefs.update(update);
+        if let Err(error) = store(EDITOR_PREFS_KEY, &self.editor_prefs.get_untracked()) {
             self.report(error);
         }
     }

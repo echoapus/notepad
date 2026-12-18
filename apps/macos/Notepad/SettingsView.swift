@@ -10,6 +10,10 @@ struct SettingsView: View {
     @AppStorage("autosaveDelay") private var autosaveDelay = 1.0
     @AppStorage("lastCodeLanguage") private var lastCodeLanguage = ""
 
+    @AppStorage("autoPair") private var autoPair = true
+    @AppStorage("continueLists") private var continueLists = true
+    @AppStorage("typewriterMode") private var typewriterMode = false
+
     @State private var draft = SyncSettings.load()
     @State private var savedSettings = SyncSettings.load()
     @State private var password = ""
@@ -222,6 +226,9 @@ struct SettingsView: View {
                 }
             }
             Section {
+                Toggle("Auto-Pair Brackets and Quotes", isOn: $autoPair)
+                Toggle("Continue Lists on Return", isOn: $continueLists)
+                Toggle("Typewriter Mode", isOn: $typewriterMode)
                 Toggle("Smart Quotes", isOn: $appState.editorSmartQuotes)
                 Toggle("Smart Dashes", isOn: $appState.editorSmartDashes)
                 Toggle("Check Spelling", isOn: $appState.editorSpellCheck)

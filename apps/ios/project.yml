@@ -26,6 +26,8 @@ targets:
         group: Shared/Preview
       - path: ../macos/Notepad/QuickOpenRanking.swift
         group: Shared/Editor
+      - path: ../macos/Notepad/Editor/TypingHelpers.swift
+        group: Shared/Editor
       - path: ../macos/Notepad/Editor/WikiLinkCompletion.swift
         group: Shared/Editor
       - path: ../macos/Notepad/Shortcuts/TodoEntry.swift

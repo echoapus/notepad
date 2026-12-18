@@ -24,6 +24,23 @@ final class WikiLinkCompletionTests: XCTestCase {
         XCTAssertEqual(inserting("目標", into: "🐈 [[^"), "🐈 [[目標]]^")
     }
 
+    func testCompletionAfterAutoPairingTwoOpeningBrackets() throws {
+        var text = "🐈 " as NSString
+        var selection = NSRange(location: text.length, length: 0)
+        for _ in 0..<2 {
+            let edit = try XCTUnwrap(TypingHelpers.pairEdit(
+                in: text, selection: selection, bodyStart: 0, input: "["
+            ))
+            text = text.replacingCharacters(in: edit.replaceRange, with: edit.replacement) as NSString
+            selection = edit.newSelection
+        }
+        XCTAssertEqual(text as String, "🐈 [[]]")
+        for query in ["", "Ta"] {
+            let marked = text.replacingCharacters(in: selection, with: query + "^")
+            XCTAssertEqual(inserting("Target", into: marked), "🐈 [[Target]]^")
+        }
+    }
+
     func testTitlesLeaveOutUnlinkableAndRepeatedNames() {
         let notes = ["Plan", "Plan", "Plan | B", "Plan ]] C", "", "Other"].enumerated().map { index, title in
             NoteSummary(

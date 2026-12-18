@@ -16,7 +16,7 @@ use crate::bridge::{
     self, delay, invoke, io_error, print_preview, replace_merged_text, replace_text, reveal_offset,
     show_preview_heading,
 };
-use crate::editor_keys::{byte_offset, key_edit, link_edit, link_query, link_titles};
+use crate::editor_keys::{byte_offset, key_edit, link_edit, link_query, link_titles, pair_edit};
 use crate::editor_text::{utf16_len, EditorText};
 use crate::sidebar::focus_left;
 use crate::state::{App, DiskChange, Mode, TitleDraft};
@@ -60,6 +60,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     let format = RwSignal::new(FormatStateInfo::default());
     let leave_editor = RwSignal::new(false);
     let composing = RwSignal::new(false);
+    let inserted_pair = StoredValue::new(None::<(u32, String)>);
     let links = RwSignal::new(None::<LinkCompletion>);
     let print_on_load = RwSignal::new(false);
     let floating_format = RwSignal::new(false);
@@ -137,6 +138,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
         if old_value == value && pending.is_none() {
             return;
         }
+        inserted_pair.set_value(None);
         hide_format();
         links.set(None);
         dismissed_link.set(None);
@@ -359,9 +361,27 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             layer.set_scroll_left(editor.scroll_left());
         }
     };
+    let center_caret = move || {
+        if app
+            .editor_prefs
+            .with_untracked(|prefs| prefs.typewriter_mode)
+            && !composing.get_untracked()
+        {
+            if let (Some(editor), Some(layer)) = (textarea.get_untracked(), overlay.get_untracked())
+            {
+                bridge::center_caret(&editor, &layer);
+            }
+        }
+    };
+    Effect::new(move |_| {
+        if app.editor_prefs.with(|prefs| prefs.typewriter_mode) {
+            center_caret();
+        }
+    });
     let update_cursor = move || {
         if let Some(editor) = textarea.get_untracked() {
             cursor.set(selection(&editor));
+            center_caret();
         }
     };
     // `opening`：剛改了文字；只移動游標時更新或關閉已開啟的清單，不會新開
@@ -758,7 +778,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                 let _ = editor.focus();
                             }
                         }/>
-                    <div class="editor-stack">
+                    <div class="editor-stack" class:typewriter=move || app.editor_prefs.with(|prefs| prefs.typewriter_mode)>
                         <pre aria-hidden="true" node_ref=overlay>
                             {move || {
                                 let value = text.get();
@@ -786,6 +806,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                     on:compositionstart=move |_| {
                                         hide_format();
                                         composing.set(true);
+                                        inserted_pair.set_value(None);
                                         links.set(None);
                                         app.start_composition(note_id.get_value());
                                     }
@@ -795,6 +816,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                         }
                                         composing.set(false);
                                         app.end_composition(&note_id.get_value());
+                                        update_cursor();
                                         update_links(true);
                                     }
                                     on:scroll=move |_| { hide_format(); sync_scroll(); }
@@ -812,6 +834,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                     on:mouseup=move |_| { update_links(false); settle_selection(); }
                                     aria-controls="link-completions"
                                     aria-activedescendant=move || links.with(|links| links.as_ref().map(|links| format!("link-{}", links.selected)))
+                                    on:focus=move |_| update_cursor()
                                     on:blur=move |_| links.set(None)
                                     on:click=move |_| { update_cursor(); update_links(false); }
                                     on:keyup=move |event: KeyboardEvent| {
@@ -831,6 +854,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                             return;
                                         }
                                         hide_format();
+                                        inserted_pair.set_value(None);
                                         let value = event_target_value(&event);
                                         note_id.with_value(|id| app.edit_visible(id.clone(), &value, shown));
                                         update_cursor();
@@ -838,7 +862,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                         sync_scroll();
                                     }
                                     on:keydown=move |event: KeyboardEvent| {
-                                        if event.is_composing() || composing.get_untracked() || untrack(|| app.editor_locked()) {
+                                        if event.is_composing() || event.key_code() == 229 || composing.get_untracked() || untrack(|| app.editor_locked()) {
                                             return;
                                         }
                                         let key = event.key();
@@ -885,13 +909,31 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                         if let Some(command) = shortcut(&event) {
                                             event.prevent_default();
                                             apply(command);
-                                        } else if !event.ctrl_key() && !event.alt_key() {
+                                        } else if !event.meta_key() && ((!event.ctrl_key() && !event.alt_key()) || event.get_modifier_state("AltGraph")) {
                                             if let Some(editor) = textarea.get_untracked() {
                                                 let (start, end) = selection(&editor);
-                                                if let Some(edit) = key_edit(&editor.value(), start, end, &key, event.shift_key()) {
+                                                let value = editor.value();
+                                                let prefs = app.editor_prefs.get_untracked();
+                                                let pair = if prefs.auto_pair {
+                                                    let caret = inserted_pair.with_value(|pair| {
+                                                        pair.as_ref().filter(|(_, text)| text == &value).map(|(caret, _)| *caret)
+                                                    });
+                                                    pair_edit(&value, start, end, &key, caret)
+                                                } else {
+                                                    None
+                                                };
+                                                let inserted = pair.as_ref().is_some_and(|edit| {
+                                                    edit.start == edit.end && edit.new_text.len() == 2
+                                                });
+                                                if let Some(edit) = pair.or_else(|| key_edit(&value, start, end, &key, event.shift_key(), prefs.continue_lists)) {
                                                     event.prevent_default();
+                                                    inserted_pair.set_value(None);
                                                     note_id.with_value(|id| apply_edit(app, id, &editor, edit));
+                                                    if inserted {
+                                                        inserted_pair.set_value(Some((selection(&editor).0, editor.value())));
+                                                    }
                                                     update_cursor();
+                                                    update_links(true);
                                                 }
                                             }
                                         }

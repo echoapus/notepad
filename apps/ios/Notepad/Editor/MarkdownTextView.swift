@@ -14,6 +14,16 @@ enum NoteReadingLayout {
 final class ReadingTextView: UITextView {
     var hiddenBodyStart = 0
     weak var editor: NoteEditorController?
+    private var insertedPair: (caret: Int, text: String)?
+    private var bypassTypingHelpers = false
+    private var centeringScheduled = false
+    var typewriterMode = false {
+        didSet {
+            guard oldValue != typewriterMode else { return }
+            setNeedsLayout()
+            centerCaretIfNeeded()
+        }
+    }
 
     private var isUndoingOrRedoing: Bool {
         undoManager?.isUndoing == true || undoManager?.isRedoing == true
@@ -69,6 +79,8 @@ final class ReadingTextView: UITextView {
     override func paste(_ sender: Any?) {
         guard isEditable else { return }
         clampCurrentSelection()
+        bypassTypingHelpers = true
+        defer { bypassTypingHelpers = false }
         if needsSeparator(at: selectedRange.location),
            let plainText = UIPasteboard.general.string, !plainText.isEmpty {
             insertText(plainText)
@@ -84,6 +96,7 @@ final class ReadingTextView: UITextView {
            selectedRange == NSRange(location: hiddenBodyStart, length: 0) {
             return
         }
+        if applyTypingHelper(input: "", range: selectedRange) { return }
         super.deleteBackward()
         editor?.handleTextDidChange()
     }
@@ -91,9 +104,49 @@ final class ReadingTextView: UITextView {
     override func insertText(_ text: String) {
         let range = markedTextRange.map { offsets(of: $0) } ?? selectedRange
         guard allowsEdit(in: range) else { return }
+        if applyTypingHelper(input: text, range: range) { return }
         prepareBodyTyping(at: range.location)
+        let previousBypass = bypassTypingHelpers
+        bypassTypingHelpers = true
+        defer { bypassTypingHelpers = previousBypass }
         super.insertText(separator(before: text, at: range.location) + text)
         editor?.handleTextDidChange()
+    }
+
+    private func applyTypingHelper(input: String, range: NSRange) -> Bool {
+        guard !bypassTypingHelpers, !isUndoingOrRedoing, markedTextRange == nil,
+              isEditable, let editor, editor.isLoaded, !editor.isEditingLocked,
+              !editor.isApplyingProgrammaticText, range.location >= hiddenBodyStart else { return false }
+        let current = textStorage.string as NSString
+        let edit: EditorKeyEdit?
+        if input == "\n", TypingHelpers.continueLists, !needsSeparator(at: range.location) {
+            let line = current.lineRange(for: NSRange(location: range.location, length: 0))
+            let preceding = NSRange(location: hiddenBodyStart, length: max(0, line.location - hiddenBodyStart))
+            guard !WikiLinkCompletion.isInFence(current.substring(with: preceding)) else { return false }
+            edit = TypingHelpers.listContinuation(in: current, selection: range)
+        } else if TypingHelpers.autoPair {
+            let caret = insertedPair.flatMap { $0.text.utf8.elementsEqual((current as String).utf8) ? $0.caret : nil }
+            edit = TypingHelpers.pairEdit(in: current, selection: range, bodyStart: hiddenBodyStart,
+                                          input: input, insertedPairCaret: caret)
+        } else {
+            edit = nil
+        }
+        guard let edit, edit.replaceRange.location >= hiddenBodyStart else { return false }
+        bypassTypingHelpers = true
+        defer { bypassTypingHelpers = false }
+        insertedPair = nil
+        editor.apply(TextEdit(
+            start: UInt32(edit.replaceRange.location), end: UInt32(NSMaxRange(edit.replaceRange)),
+            newText: edit.replacement, selStart: UInt32(edit.newSelection.location),
+            selEnd: UInt32(NSMaxRange(edit.newSelection))
+        ))
+        if edit.replaceRange.length == 0, edit.replacement.utf16.count == 2, input.utf16.count == 1,
+           input != "\n" {
+            insertedPair = (selectedRange.location, textStorage.string)
+        }
+        (delegate as? MarkdownTextView.Coordinator)?.updateLinkCompletion(opening: true)
+        centerCaretIfNeeded()
+        return true
     }
 
     override func replace(_ range: UITextRange, withText text: String) {
@@ -104,14 +157,21 @@ final class ReadingTextView: UITextView {
         let rangeOffsets = offsets(of: range)
         guard allowsEdit(in: rangeOffsets) else { return }
         prepareBodyTyping(at: rangeOffsets.location)
+        let previousBypass = bypassTypingHelpers
+        bypassTypingHelpers = true
+        defer { bypassTypingHelpers = previousBypass }
         super.replace(range, withText: separator(before: text, at: rangeOffsets.location) + text)
         editor?.handleTextDidChange()
     }
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        insertedPair = nil
         let range = markedTextRange.map { offsets(of: $0) } ?? self.selectedRange
         guard allowsEdit(in: range) else { return }
         prepareBodyTyping(at: range.location)
+        let previousBypass = bypassTypingHelpers
+        bypassTypingHelpers = true
+        defer { bypassTypingHelpers = previousBypass }
         if let markedText, !markedText.isEmpty, needsSeparator(at: range.location) {
             // 提交分隔換行後，輸入法的組字範圍才不會包含它。
             super.insertText("\n")
@@ -129,6 +189,11 @@ final class ReadingTextView: UITextView {
     func shouldChangeText(in range: NSRange, replacement: String) -> Bool {
         guard allowsEdit(in: range) else { return false }
         guard !isUndoingOrRedoing, editor?.isApplyingProgrammaticText != true else { return true }
+        if range == selectedRange, !replacement.isEmpty,
+           applyTypingHelper(input: replacement, range: range) { return false }
+        if replacement.isEmpty, range.length == 1, selectedRange.length == 0,
+           NSMaxRange(range) == selectedRange.location,
+           applyTypingHelper(input: "", range: selectedRange) { return false }
         prepareBodyTyping(at: range.location)
         if !separator(before: replacement, at: range.location).isEmpty, let input = inputRange(for: range) {
             // 聽寫或系統替換可直接透過 delegate 送出文字。
@@ -180,12 +245,39 @@ final class ReadingTextView: UITextView {
         if selectedRange != clamped { selectedRange = clamped }
     }
 
+    func textDidChange() {
+        insertedPair = nil
+        centerCaretIfNeeded()
+    }
+
+    func centerCaretIfNeeded() {
+        guard typewriterMode, isEditable, isFirstResponder, markedTextRange == nil,
+              !centeringScheduled else { return }
+        centeringScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.centeringScheduled = false
+            guard self.typewriterMode, self.isEditable, self.isFirstResponder,
+                  self.markedTextRange == nil, let position = self.selectedTextRange?.end else { return }
+            self.layoutIfNeeded()
+            let caret = self.caretRect(for: position)
+            let inset = self.adjustedContentInset
+            let visibleHeight = self.bounds.height - inset.top - inset.bottom
+            let target = caret.midY - visibleHeight / 2 - inset.top
+            let maximum = max(-inset.top, self.contentSize.height - self.bounds.height + inset.bottom)
+            self.setContentOffset(CGPoint(x: self.contentOffset.x, y: min(maximum, max(-inset.top, target))), animated: false)
+        }
+    }
+
     override func layoutSubviews() {
         // 調整文字容器的邊距，讓捲動區維持完整寬度。
         let margin = NoteReadingLayout.horizontalInset(for: bounds.width)
-        let insets = UIEdgeInsets(top: NoteReadingLayout.topMargin, left: margin, bottom: 24, right: margin)
+        let halfHeight = typewriterMode ? max(0, bounds.height - adjustedContentInset.top - adjustedContentInset.bottom) / 2 : 0
+        let insets = UIEdgeInsets(top: max(NoteReadingLayout.topMargin, halfHeight),
+                                  left: margin, bottom: max(24, halfHeight), right: margin)
         if textContainerInset != insets {
             textContainerInset = insets
+            centerCaretIfNeeded()
         }
         super.layoutSubviews()
     }
@@ -194,6 +286,7 @@ final class ReadingTextView: UITextView {
 /// 將 `UITextView` 與鍵盤上方的格式輔助列包裝為 SwiftUI 檢視
 struct MarkdownTextView: UIViewRepresentable {
     @ObservedObject var controller: NoteEditorController
+    @AppStorage("typewriterMode") private var typewriterMode = false
     let linkableNotes: [NoteSummary]
     let palette: EditorPalette
     var onBeginEditing: (() -> Void)? = nil
@@ -205,6 +298,7 @@ struct MarkdownTextView: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let textView = ReadingTextView()
         configurePlainTextEditor(textView)
+        textView.typewriterMode = typewriterMode
         textView.delegate = context.coordinator
 
         let coordinator = context.coordinator
@@ -229,10 +323,12 @@ struct MarkdownTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
+        (textView as? ReadingTextView)?.typewriterMode = typewriterMode
         (textView.inputAccessoryView as? FormatAccessoryView)?.applyPalette(palette)
         context.coordinator.linkableNotes = linkableNotes
         context.coordinator.onBeginEditing = onBeginEditing
         if context.coordinator.controller !== controller {
+            (textView as? ReadingTextView)?.textDidChange()
             context.coordinator.detach()
             context.coordinator.attach(textView: textView, to: controller)
         }
@@ -296,20 +392,23 @@ struct MarkdownTextView: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             controller?.handleTextDidChange()
+            (textView as? ReadingTextView)?.textDidChange()
             updateLinkCompletion(opening: true)
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
+            (textView as? ReadingTextView)?.centerCaretIfNeeded()
             onBeginEditing?()
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             controller?.handleSelectionDidChange()
+            (textView as? ReadingTextView)?.centerCaretIfNeeded()
             updateLinkCompletion(opening: false)
         }
 
         /// 輸入 `[[` 後以候選標題取代鍵盤上方的格式列；只移動游標時不會新開
-        private func updateLinkCompletion(opening: Bool) {
+        fileprivate func updateLinkCompletion(opening: Bool) {
             guard opening || linkQuery != nil, let textView else { return }
             var titles: [String] = []
             linkQuery = nil

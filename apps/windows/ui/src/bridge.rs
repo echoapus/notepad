@@ -162,25 +162,41 @@ export function showPreviewHeading(index) {
         { showHeading: index }, 'http://notepad.localhost'
     );
 }
-export function revealOffset(editor, layer, offset) {
-    const start = Math.min(offset, editor.value.length);
-    editor.focus({ preventScroll: true });
-    editor.setSelectionRange(start, start);
-    // 底層的 <pre> 與輸入區排版相同，用它量出該字的高度
+// 底層的 <pre> 與輸入區排版相同，用它量出該字的高度。
+function offsetRect(layer, offset) {
     const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
-    let rest = start;
+    let rest = offset;
     while (walker.nextNode()) {
         const node = walker.currentNode;
         if (rest < node.length) {
             const range = document.createRange();
             range.setStart(node, rest);
             range.setEnd(node, rest + 1);
-            const top = range.getBoundingClientRect().top - layer.getBoundingClientRect().top;
-            editor.scrollTop = Math.max(0, top + layer.scrollTop - 20);
-            return;
+            return range.getBoundingClientRect();
         }
         rest -= node.length;
     }
+    return null;
+}
+export function revealOffset(editor, layer, offset) {
+    const start = Math.min(offset, editor.value.length);
+    editor.focus({ preventScroll: true });
+    editor.setSelectionRange(start, start);
+    const rect = offsetRect(layer, start);
+    if (rect) {
+        editor.scrollTop = Math.max(0, rect.top - layer.getBoundingClientRect().top + layer.scrollTop - 20);
+    }
+}
+export function centerCaret(editor, layer) {
+    requestAnimationFrame(() => {
+        if (document.activeElement !== editor || !editor.closest('.typewriter')) return;
+        const offset = editor.selectionDirection === 'backward' ? editor.selectionStart : editor.selectionEnd;
+        const rect = offsetRect(layer, offset);
+        if (!rect) return;
+        const middle = rect.top + rect.height / 2 - layer.getBoundingClientRect().top + layer.scrollTop;
+        editor.scrollTop = Math.max(0, middle - editor.clientHeight / 2);
+        layer.scrollTop = editor.scrollTop;
+    });
 }
 export function delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -248,6 +264,8 @@ extern "C" {
     pub(crate) fn show_preview_heading(index: u32);
     #[wasm_bindgen(js_name = revealOffset)]
     pub(crate) fn reveal_offset(editor: &HtmlTextAreaElement, layer: &HtmlPreElement, offset: u32);
+    #[wasm_bindgen(js_name = centerCaret)]
+    pub(crate) fn center_caret(editor: &HtmlTextAreaElement, layer: &HtmlPreElement);
     #[wasm_bindgen(js_name = delay)]
     fn js_delay(ms: u32) -> Promise;
     #[wasm_bindgen(js_name = replaceText)]

@@ -74,7 +74,7 @@ enum WikiLinkCompletion {
         return open != nil
     }
 
-    private static func isInFence(_ text: String) -> Bool {
+    static func isInFence(_ text: String) -> Bool {
         var fence: (mark: Character, width: Int)?
         for line in text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
             let line = line.drop { $0 == " " }

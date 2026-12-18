@@ -29,12 +29,67 @@ fn insert(start: u32, end: u32, text: String) -> TextEdit {
     edit(start, end, text, cursor, cursor)
 }
 
+pub(crate) fn pair_edit(
+    text: &str,
+    start: u32,
+    end: u32,
+    key: &str,
+    inserted_pair_caret: Option<u32>,
+) -> Option<TextEdit> {
+    if start > end {
+        return None;
+    }
+    let before = &text[..byte_offset(text, start)?];
+    let after = &text[byte_offset(text, end)?..];
+    let previous = before.chars().next_back();
+    let next = after.chars().next();
+    let closing = |opening| match opening {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        '`' => Some('`'),
+        '"' => Some('"'),
+        _ => None,
+    };
+    if key == "Backspace" {
+        if start == end
+            && inserted_pair_caret == Some(start)
+            && next.is_some()
+            && previous.and_then(closing) == next
+        {
+            return Some(insert(start - 1, end + 1, String::new()));
+        }
+        return None;
+    }
+    let mut chars = key.chars();
+    let opening = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    if start == end && matches!(opening, ')' | ']' | '}' | '`' | '"') && next == Some(opening) {
+        return Some(edit(start, end, String::new(), start + 1, start + 1));
+    }
+    let close = closing(opening)?;
+    if matches!(opening, '`' | '"') && previous.is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    let selected = &text[before.len()..text.len() - after.len()];
+    Some(edit(
+        start,
+        end,
+        format!("{opening}{selected}{close}"),
+        start + 1,
+        end + 1,
+    ))
+}
+
 pub(crate) fn key_edit(
     text: &str,
     start: u32,
     end: u32,
     key: &str,
     shift: bool,
+    continue_lists: bool,
 ) -> Option<TextEdit> {
     let start_byte = byte_offset(text, start)?;
     let end_byte = byte_offset(text, end)?;
@@ -98,7 +153,7 @@ pub(crate) fn key_edit(
             sel_end,
         ));
     }
-    if key != "Enter" || shift {
+    if key != "Enter" || shift || !continue_lists {
         return None;
     }
     if fence.is_some() {
@@ -245,17 +300,45 @@ fn list_prefix(line: &str) -> Option<(String, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{byte_offset, key_edit, link_edit, link_query, link_titles};
+    use super::{byte_offset, key_edit, link_edit, link_query, link_titles, pair_edit};
     use notepad_windows_api::NoteSummary;
 
     #[test]
     fn list_continuation_keeps_utf16_offsets_and_resets_task_marker() {
         let text = "- [x] 🐈";
         let cursor = text.encode_utf16().count() as u32;
-        let edit = key_edit(text, cursor, cursor, "Enter", false).unwrap();
+        let edit = key_edit(text, cursor, cursor, "Enter", false, true).unwrap();
         assert_eq!(edit.start, cursor);
         assert_eq!(edit.new_text, "\n- [ ] ");
         assert!(byte_offset(text, cursor - 1).is_none());
+        assert!(key_edit(text, cursor, cursor, "Enter", false, false).is_none());
+    }
+
+    #[test]
+    fn auto_pairs_wrap_and_skip_using_utf16_offsets() {
+        for (key, expected) in [
+            ("(", "()"),
+            ("[", "[]"),
+            ("{", "{}"),
+            ("`", "``"),
+            ("\"", "\"\""),
+        ] {
+            let pair = pair_edit("", 0, 0, key, None).unwrap();
+            assert_eq!(pair.new_text, expected);
+            assert_eq!((pair.sel_start, pair.sel_end), (1, 1));
+        }
+        let wrap = pair_edit("🐈", 0, 2, "[", None).unwrap();
+        assert_eq!(wrap.new_text, "[🐈]");
+        assert_eq!((wrap.sel_start, wrap.sel_end), (1, 3));
+        let skip = pair_edit("()", 1, 1, ")", None).unwrap();
+        assert_eq!(skip.new_text, "");
+        assert_eq!((skip.sel_start, skip.sel_end), (2, 2));
+        let delete = pair_edit("🐈{}", 3, 3, "Backspace", Some(3)).unwrap();
+        assert_eq!((delete.start, delete.end), (2, 4));
+        assert!(pair_edit("{}", 1, 1, "Backspace", None).is_none());
+        assert!(pair_edit("code", 4, 4, "`", None).is_none());
+        assert!(pair_edit("中", 1, 1, "\"", None).is_none());
+        assert_eq!(pair_edit("```\n", 4, 4, "(", None).unwrap().new_text, "()");
     }
 
     fn query(marked: &str) -> Option<String> {
@@ -297,6 +380,33 @@ mod tests {
         assert_eq!(edit.new_text, "Target]]");
         assert_eq!((edit.sel_start, edit.sel_end), (13, 13));
         assert_eq!(link_edit("[[Ta b", 2, 4, "Target").unwrap().end, 4);
+    }
+
+    #[test]
+    fn link_completion_after_auto_pairing_two_opening_brackets() {
+        let mut text = String::from("🐈 ");
+        let mut caret = 3;
+        for _ in 0..2 {
+            let edit = pair_edit(&text, caret, caret, "[", None).unwrap();
+            let start = byte_offset(&text, edit.start).unwrap();
+            let end = byte_offset(&text, edit.end).unwrap();
+            text.replace_range(start..end, &edit.new_text);
+            caret = edit.sel_start;
+        }
+        assert_eq!(text, "🐈 [[]]");
+        for query in ["", "Ta"] {
+            let mut text = text.clone();
+            text.insert_str(byte_offset(&text, caret).unwrap(), query);
+            let caret = caret + query.len() as u32;
+            let (start, entered) = link_query(&text, caret).unwrap();
+            assert_eq!(entered, query);
+            let edit = link_edit(&text, start, caret, "Target").unwrap();
+            let start = byte_offset(&text, edit.start).unwrap();
+            let end = byte_offset(&text, edit.end).unwrap();
+            text.replace_range(start..end, &edit.new_text);
+            assert_eq!(text, "🐈 [[Target]]");
+            assert_eq!((edit.sel_start, edit.sel_end), (13, 13));
+        }
     }
 
     #[test]

@@ -6,7 +6,11 @@ use crate::state::{App, Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::sync_view::{modal, SyncSettingsPanel};
 
 // Only include tabs that have a corresponding settings panel.
-const TABS: &[(&str, &str)] = &[("appearance", "Appearance"), ("sync", "Sync")];
+const TABS: &[(&str, &str)] = &[
+    ("appearance", "Appearance"),
+    ("editor", "Editor"),
+    ("sync", "Sync"),
+];
 
 fn next_tab(index: usize, key: &str) -> Option<usize> {
     match key {
@@ -54,6 +58,10 @@ pub(crate) fn SettingsButton(app: App) -> impl IntoView {
             <div id="settings-panel-appearance" role="tabpanel" aria-labelledby="settings-tab-appearance"
                 tabindex="0" hidden=move || selected.get() != "appearance">
                 <AppearanceSettings app=app/>
+            </div>
+            <div id="settings-panel-editor" role="tabpanel" aria-labelledby="settings-tab-editor"
+                tabindex="0" hidden=move || selected.get() != "editor">
+                <EditorSettings app=app/>
             </div>
             <div id="settings-panel-sync" role="tabpanel" aria-labelledby="settings-tab-sync"
                 tabindex="0" hidden=move || selected.get() != "sync">
@@ -118,6 +126,26 @@ fn AppearanceSettings(app: App) -> impl IntoView {
     }
 }
 
+#[component]
+fn EditorSettings(app: App) -> impl IntoView {
+    view! {
+        <div class="sync-fields">
+            <label for="settings-auto-pair">"Auto-Pair Brackets and Quotes"</label>
+            <input id="settings-auto-pair" type="checkbox"
+                prop:checked=move || app.editor_prefs.with(|prefs| prefs.auto_pair)
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.auto_pair = event_target_checked(&event))/>
+            <label for="settings-continue-lists">"Continue Lists on Return"</label>
+            <input id="settings-continue-lists" type="checkbox"
+                prop:checked=move || app.editor_prefs.with(|prefs| prefs.continue_lists)
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.continue_lists = event_target_checked(&event))/>
+            <label for="settings-typewriter-mode">"Typewriter Mode"</label>
+            <input id="settings-typewriter-mode" type="checkbox"
+                prop:checked=move || app.editor_prefs.with(|prefs| prefs.typewriter_mode)
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.typewriter_mode = event_target_checked(&event))/>
+        </div>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{next_tab, TABS};
@@ -125,13 +153,14 @@ mod tests {
     #[test]
     fn settings_navigation_wraps_between_available_tabs() {
         assert_eq!(TABS[0].0, "appearance");
-        assert_eq!(TABS[1].0, "sync");
-        assert_eq!(next_tab(0, "ArrowLeft"), Some(1));
-        assert_eq!(next_tab(1, "ArrowRight"), Some(0));
+        assert_eq!(TABS[1].0, "editor");
+        assert_eq!(TABS[2].0, "sync");
+        assert_eq!(next_tab(0, "ArrowLeft"), Some(2));
+        assert_eq!(next_tab(2, "ArrowRight"), Some(0));
         assert_eq!(next_tab(0, "ArrowRight"), Some(1));
         assert_eq!(next_tab(1, "ArrowLeft"), Some(0));
         assert_eq!(next_tab(1, "Home"), Some(0));
-        assert_eq!(next_tab(0, "End"), Some(1));
+        assert_eq!(next_tab(0, "End"), Some(2));
         assert_eq!(next_tab(0, "Tab"), None);
     }
 }

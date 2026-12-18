@@ -20,6 +20,15 @@ final class MarkdownNSTextView: NSTextView {
     var onImportImageData: ((Data, Int?) -> Void)?
     var hiddenBodyStart = 0
     private var isReplacingDocument = false
+    private var insertedPair: (caret: Int, text: String)?
+    private var typingKey: String?
+    var typewriterMode = false {
+        didSet {
+            guard oldValue != typewriterMode else { return }
+            updateLineWidthInsetIfNeeded(availableWidth: currentAvailableWidthForInset)
+            centerCaretIfNeeded()
+        }
+    }
 
     private(set) var limitLineWidth: Bool = true
     private(set) var maxLineWidthChars: Int = defaultMaxLineWidthChars
@@ -209,7 +218,10 @@ final class MarkdownNSTextView: NSTextView {
             font: lineWidthReferenceFont,
             lineFragmentPadding: linePadding
         )
-        let targetInset = NSSize(width: targetHorizontalInset, height: Self.defaultVerticalInset)
+        let verticalInset = typewriterMode
+            ? max(Self.defaultVerticalInset, (enclosingScrollView?.contentSize.height ?? 0) / 2)
+            : Self.defaultVerticalInset
+        let targetInset = NSSize(width: targetHorizontalInset, height: verticalInset)
         let insetChanged = abs(textContainerInset.width - targetInset.width) >= 0.5
             || abs(textContainerInset.height - targetInset.height) >= 0.5
 
@@ -298,6 +310,10 @@ final class MarkdownNSTextView: NSTextView {
         minSize.height = clipHeight
         if frame.height < clipHeight {
             setFrameSize(NSSize(width: frame.width, height: clipHeight))
+        }
+        if typewriterMode {
+            updateLineWidthInsetIfNeeded(availableWidth: currentAvailableWidthForInset)
+            centerCaretIfNeeded()
         }
     }
 
@@ -741,9 +757,57 @@ final class MarkdownNSTextView: NSTextView {
         performFloatingFormatCommand(.heading(level: UInt8(item.tag)))
     }
 
+    func clearInsertedPair() { insertedPair = nil }
+
+    private func applyPairEdit(_ edit: EditorKeyEdit) {
+        if edit.replaceRange.length == 0, edit.replacement.isEmpty {
+            setSelectedRange(edit.newSelection)
+            scrollRangeToVisible(edit.newSelection)
+            return
+        }
+        breakUndoCoalescing()
+        if applyUndoSafeEdit(in: edit.replaceRange, replacement: edit.replacement, newSelection: edit.newSelection) {
+            if edit.replaceRange.length == 0, edit.replacement.utf16.count == 2 {
+                insertedPair = (selectedRange().location, string)
+            }
+            updateLinkCompletion(opening: true)
+        }
+    }
+
+    func centerCaretIfNeeded() {
+        guard typewriterMode, isEditable, !hasMarkedText(),
+              window?.firstResponder === self else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.typewriterMode, self.isEditable, !self.hasMarkedText(),
+                  self.window?.firstResponder === self,
+                  let scrollView = self.enclosingScrollView, let window = self.window else { return }
+            let offset = NSMaxRange(self.selectedRange())
+            let rect: NSRect
+            if let caret = self.caretRect(atUTF16Offset: offset) {
+                rect = caret
+            } else {
+                let screenRect = self.firstRect(forCharacterRange: NSRange(location: offset, length: 0), actualRange: nil)
+                guard screenRect.height > 0 else { return }
+                rect = self.convert(window.convertFromScreen(screenRect), from: nil)
+            }
+            let clip = scrollView.contentView
+            let point = NSPoint(x: clip.bounds.minX, y: rect.midY - clip.bounds.height / 2)
+            clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: point, size: clip.bounds.size)).origin)
+            scrollView.reflectScrolledClipView(clip)
+        }
+    }
+
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
         let range = inputRange(replacementRange)
-        guard range.location >= hiddenBodyStart else { return }
+        guard isEditable, range.location >= hiddenBodyStart else { return }
+        if !hasMarkedText(), selectedRanges.count == 1, TypingHelpers.autoPair,
+           let input = (insertString as? NSAttributedString)?.string ?? (insertString as? String),
+           input == typingKey,
+           let edit = TypingHelpers.pairEdit(in: string as NSString, selection: range,
+                                             bodyStart: hiddenBodyStart, input: input) {
+            applyPairEdit(edit)
+            return
+        }
         if hiddenBodyStart > 0, range.location == hiddenBodyStart, !hasMarkedText() {
             formatBarController?.restoreBodyTypingAttributes()
         }
@@ -757,6 +821,7 @@ final class MarkdownNSTextView: NSTextView {
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         dismissFloatingFormatBar()
+        insertedPair = nil
         var range = inputRange(replacementRange)
         guard range.location >= hiddenBodyStart else { return }
         if hiddenBodyStart > 0, range.location == hiddenBodyStart, !hasMarkedText() {
@@ -784,10 +849,18 @@ final class MarkdownNSTextView: NSTextView {
            selectedRange() == NSRange(location: hiddenBodyStart, length: 0) {
             return
         }
+        if isEditable, !hasMarkedText(), selectedRanges.count == 1, TypingHelpers.autoPair,
+           let edit = TypingHelpers.pairEdit(in: string as NSString, selection: selectedRange(),
+                                             bodyStart: hiddenBodyStart, input: "",
+                                             insertedPairCaret: insertedPair.flatMap { $0.text.utf8.elementsEqual(string.utf8) ? $0.caret : nil }) {
+            applyPairEdit(edit)
+            return
+        }
         super.deleteBackward(sender)
     }
 
     override func didChangeText() {
+        insertedPair = nil
         textChangedDuringKeyDown = true
         dismissFloatingFormatBar()
         super.didChangeText()
@@ -796,7 +869,12 @@ final class MarkdownNSTextView: NSTextView {
     override func keyDown(with event: NSEvent) {
         let selection = selectedRange()
         textChangedDuringKeyDown = false
+        if !hasMarkedText(), event.modifierFlags.intersection([.command, .control]).isEmpty {
+            typingKey = event.characters
+        }
         super.keyDown(with: event)
+        typingKey = nil
+        centerCaretIfNeeded()
         if !textChangedDuringKeyDown, selection != selectedRange() {
             scheduleFloatingFormatBar()
         }
@@ -873,6 +951,10 @@ final class MarkdownNSTextView: NSTextView {
         }
         if needsBodySeparator(at: selectedRange().location) {
             insertText("\n", replacementRange: selectedRange())
+            return
+        }
+        guard TypingHelpers.continueLists else {
+            super.insertNewline(sender)
             return
         }
         let nsText = string as NSString
@@ -1060,6 +1142,7 @@ final class MarkdownNSTextView: NSTextView {
 /// 將 TextKit 2 的 `NSScrollView` + `MarkdownNSTextView` 包裝為 SwiftUI 檢視
 struct MarkdownEditorView: NSViewRepresentable {
     @ObservedObject var controller: EditorController
+    @AppStorage("typewriterMode") private var typewriterMode = false
     var linkableNotes: [NoteSummary] = []
     var initialScrollPosition: Double = 0
     var onScrollPositionChange: ((Double) -> Void)?
@@ -1082,6 +1165,7 @@ struct MarkdownEditorView: NSViewRepresentable {
         configurePlainTextEditor(textView)
         textView.onEffectiveAppearanceChanged = onAppearanceChange
         textView.delegate = context.coordinator
+        textView.typewriterMode = typewriterMode
         textView.linkableNotes = linkableNotes
 
         // 起始寬度須等於可視寬度：autoresizing 只加減寬度差，起點不同會讓文字區比視窗寬而可左右捲動
@@ -1104,9 +1188,11 @@ struct MarkdownEditorView: NSViewRepresentable {
 
         guard let textView = scrollView.documentView as? MarkdownNSTextView else { return }
         textView.onEffectiveAppearanceChanged = onAppearanceChange
+        textView.typewriterMode = typewriterMode
         textView.linkableNotes = linkableNotes
 
         if context.coordinator.controller !== controller {
+            textView.clearInsertedPair()
             context.coordinator.detach()
             context.coordinator.attach(
                 textView: textView,
@@ -1255,6 +1341,7 @@ struct MarkdownEditorView: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             controller?.handleTextDidChange()
             textView?.updateLinkCompletion(opening: true)
+            textView?.centerCaretIfNeeded()
         }
 
         @MainActor
@@ -1262,6 +1349,7 @@ struct MarkdownEditorView: NSViewRepresentable {
             controller?.handleSelectionDidChange()
             textView?.updateLinkCompletion(opening: false)
             textView?.updateFloatingFormatBarForSelectionChange()
+            textView?.centerCaretIfNeeded()
         }
     }
 }

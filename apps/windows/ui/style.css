@@ -304,6 +304,7 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 }
 .editor-title::selection { background: var(--selection, var(--selected)); }
 .editor-stack { position: relative; flex: 1; min-height: 0; }
+.editor-stack.typewriter { container-type: size; }
 .editor-title:not([hidden]) + .editor-stack :is(textarea, pre) { padding-top: 16px; }
 .editor textarea, .editor pre {
     position: absolute;
@@ -321,6 +322,10 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
     overflow-anchor: none;
     font: var(--editor-font);
     font-variant-ligatures: none;
+}
+.editor .editor-stack.typewriter :is(textarea, pre) {
+    padding-top: 50cqh;
+    padding-bottom: 50cqh;
 }
 .editor pre { pointer-events: none; scrollbar-color: transparent transparent; }
 .editor textarea {

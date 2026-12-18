@@ -4,6 +4,8 @@ HamsterNut runs on iOS and iPadOS 17 or later. Notes live in the app’s `Docume
 
 The Default theme uses hazel brown in light mode and hamster orange in dark mode. Rename and Move swipe actions use the app accent. The 17 pt editor uses a body line height of about 1.8 times the font size, and Markdown preview defaults to 17 px with a 1.85 line height.
 
+**Settings → Editor** offers Auto-Pair Brackets and Quotes and Continue Lists on Return (both on by default), plus Typewriter Mode (off by default), which keeps the caret line near the vertical centre while editing.
+
 The text editor keeps accepting typing and formatting during sync. It saves the draft after sync and merges clean disk changes; conflicts keep the local draft for resolution. Deferred drafts are stored in Application Support when the app backgrounds or a note screen closes, then recovered on launch if sync outlasts the background task.
 
 **New Note** immediately opens `Untitled Note` in the chosen notebook with the title selected. Edit the title above the body. Leaving the field submits the rename. Press Return to submit and move to the start of the body once the rename finishes. Reloading the note, resolving a conflict, or successfully renaming the note clears any pending title. The title supports Dynamic Type and is omitted in the editor and preview when it matches the first Markdown heading.
