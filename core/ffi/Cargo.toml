@@ -15,6 +15,7 @@ required-features = ["bindgen"]
 
 [dependencies]
 base64 = "0.23.1"
+htmd = "0.8"
 notepad-codehl = { version = "0.1.0", path = "../crates/codehl" }
 notepad-format = { version = "0.1.0", path = "../crates/format" }
 notepad-highlight = { version = "0.1.0", path = "../crates/highlight" }
