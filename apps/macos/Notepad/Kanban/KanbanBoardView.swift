@@ -165,7 +165,21 @@ struct KanbanBoardView: View {
             KanbanColumnOption(index: $0.offset, title: $0.element.title)
         }
 
-        return ScrollView(.horizontal) {
+        return VStack(alignment: .leading, spacing: 0) {
+            if !board.columns.isEmpty && board.columns.allSatisfy({ $0.cards.isEmpty }) {
+                Text("Type in “Add a card” and press Return. Double-click a column title to rename it. Right-click a card to edit it, or drag cards and sidebar notes onto a column.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding([.horizontal, .top], 16)
+            }
+            boardColumns(board, columns: columns, columnOptions: columnOptions)
+        }
+    }
+
+    private func boardColumns(
+        _ board: KanbanBoard, columns: [IndexedKanbanColumn], columnOptions: [KanbanColumnOption]
+    ) -> some View {
+        ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: 14) {
                 ForEach(columns) { item in
                     let colIndex = item.index

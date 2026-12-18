@@ -8,7 +8,10 @@ struct TodoListView: View {
     @Environment(\.undoManager) private var undoManager
 
     @AppStorage("notepad.todo.hideCompleted") private var hideCompleted = false
+    @AppStorage("notepad.todo.selectedList") private var selectedListID = ""
     @State private var entries: [TodoEntry] = []
+    @State private var isShowingListPrompt = false
+    @State private var listToRename: NoteSummary?
     @State private var newText = ""
     @State private var hasNewDueDate = false
     @State private var newDueDate = Date()
@@ -17,51 +20,89 @@ struct TodoListView: View {
     @FocusState private var isEditingText: Bool
 
     private var isReadOnly: Bool {
-        appState.isWritingTodo || syncController.status == .syncing
+        appState.isWritingTodo || appState.isSyncing
+    }
+
+    private var lists: [NoteSummary] {
+        VaultDates.inCreationOrder(appState.notes.filter(\.isTodo))
+    }
+
+    private var selectedList: NoteSummary? {
+        let ordered = lists
+        return ordered.first(where: { $0.id == selectedListID }) ?? ordered.first
     }
 
     var body: some View {
         let calendar = VaultDates.calendar
         let today = VaultDates.key(for: Date(), in: calendar)
-        let showSource = appState.notes.lazy.filter(\.isTodo).count > 1
-        let visibleEntries = hideCompleted ? entries.filter { !$0.item.done } : entries
+        let selectedList = self.selectedList
+        let listEntries = entries.filter { $0.note.id == selectedList?.id }
+        let visibleEntries = hideCompleted ? listEntries.filter { !$0.item.done } : listEntries
 
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    TextField("New todo", text: $newText)
-                        .onSubmit { addTodo(in: calendar) }
-                    Button("Add") { addTodo(in: calendar) }
-                        .disabled(sanitizeSingleLine(newText).isEmpty)
-                }
-                HStack {
-                    Toggle("Set Due Date", isOn: $hasNewDueDate)
-                    if hasNewDueDate {
-                        DatePicker("Due Date", selection: $newDueDate, displayedComponents: .date)
-                            .labelsHidden()
-                    }
-                    Spacer()
-                    Toggle("Hide Completed", isOn: $hideCompleted)
-                }
-            }
-            .padding(12)
-            .disabled(isReadOnly)
+        HStack(spacing: 0) {
+            listPane
+                .frame(width: 200)
             Divider()
-
-            if visibleEntries.isEmpty {
-                ContentUnavailableView("No todos", systemImage: "checklist")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List(visibleEntries) { entry in
-                    todoRow(entry, today: today, calendar: calendar, showSource: showSource)
-                        .disabled(isReadOnly)
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text(selectedList.map(listTitle) ?? "Todo")
+                            .font(.title2.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer()
+                        Toggle("Hide Completed", isOn: $hideCompleted)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            TextField("New todo", text: $newText)
+                                .onSubmit { addTodo(in: calendar) }
+                            Button("Add") { addTodo(in: calendar) }
+                                .disabled(sanitizeSingleLine(newText).isEmpty)
+                            Toggle("Set Due Date", isOn: $hasNewDueDate)
+                        }
+                        if hasNewDueDate {
+                            DatePicker("Due Date", selection: $newDueDate, displayedComponents: .date)
+                                .labelsHidden()
+                        }
+                    }
+                    .frame(maxWidth: 520, alignment: .leading)
                 }
-                .listStyle(.plain)
+                .padding(12)
+                .disabled(isReadOnly)
+                Divider()
+
+                if visibleEntries.isEmpty {
+                    ContentUnavailableView("No todos", systemImage: "checklist")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(visibleEntries) { entry in
+                        todoRow(entry, today: today, calendar: calendar)
+                            .disabled(isReadOnly)
+                    }
+                    .listStyle(.plain)
+                }
             }
         }
         .environment(\.calendar, calendar)
         .environment(\.locale, Locale(identifier: "en_US"))
         .environment(\.timeZone, calendar.timeZone)
+        .onChange(of: selectedList?.id, initial: true) { _, id in
+            if let id { selectedListID = id }
+            editingEntry = nil
+        }
+        .sheet(isPresented: $isShowingListPrompt, onDismiss: { listToRename = nil }) {
+            SidebarTextPromptSheet(
+                fields: listToRename.map { SidebarTextPromptSheet.renameNoteFields(title: $0.title) }
+                    ?? ("New List", "List Name", "Untitled List", "Create", true)
+            ) { title in
+                guard !isReadOnly else { return }
+                if let listToRename {
+                    appState.renameNote(id: listToRename.id, newTitle: title)
+                } else {
+                    appState.createTodoList(title: title) { selectedListID = $0 }
+                }
+            }
+        }
         .onChange(of: syncController.canPrepareTodoList(for: appState.core), initial: true) { _, canPrepare in
             if canPrepare { appState.prepareTodoList() }
         }
@@ -78,7 +119,57 @@ struct TodoListView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func todoRow(_ entry: TodoEntry, today: String, calendar: Calendar, showSource: Bool) -> some View {
+    private var listPane: some View {
+        let unfinished = Dictionary(grouping: entries.filter { !$0.item.done }, by: { $0.note.id })
+        return VStack(spacing: 0) {
+            List(selection: Binding<String?>(
+                get: { selectedList?.id },
+                set: { if let id = $0 { selectedListID = id } }
+            )) {
+                ForEach(lists, id: \.id) { note in
+                    let count = unfinished[note.id]?.count ?? 0
+                    HStack {
+                        Text(listTitle(note))
+                            .lineLimit(1)
+                        Spacer()
+                        Text(count.formatted())
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(listTitle(note)), \(count) unfinished")
+                    .tag(note.id)
+                    .contextMenu {
+                        Button("Open as Note") { appState.openNote(note) }
+                        Button("Rename…") {
+                            listToRename = note
+                            isShowingListPrompt = true
+                        }
+                        .disabled(isReadOnly)
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .accessibilityLabel("Todo Lists")
+            Divider()
+            Button {
+                listToRename = nil
+                isShowingListPrompt = true
+            } label: {
+                Label("New List", systemImage: "plus")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+            .padding(12)
+            .disabled(isReadOnly)
+        }
+    }
+
+    private func listTitle(_ note: NoteSummary) -> String {
+        note.title.isEmpty ? "Untitled Note" : note.title
+    }
+
+    private func todoRow(_ entry: TodoEntry, today: String, calendar: Calendar) -> some View {
         HStack {
             TodoCheckbox(entry: entry)
             if editingEntry?.id == entry.id {
@@ -105,11 +196,6 @@ struct TodoListView: View {
                 .accessibilityHint("Edit todo text")
             }
             Spacer()
-            if showSource {
-                Text(entry.note.title.isEmpty ? "Untitled Note" : entry.note.title)
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
-            }
             TodoDueButton(entry: entry, today: today, calendar: calendar)
             Button {
                 // 使用視窗的復原堆疊，離開文字欄位的輸入焦點。
@@ -127,7 +213,8 @@ struct TodoListView: View {
             .help("Delete Todo")
             .accessibilityLabel("Delete todo: \(entry.item.text)")
         }
-        .padding(.vertical, 3)
+        .font(.body)
+        .padding(.vertical, 6)
     }
 
     private func addTodo(in calendar: Calendar) {
@@ -135,7 +222,7 @@ struct TodoListView: View {
         guard !isReadOnly, !text.isEmpty else { return }
         editingEntry = nil
         let due = hasNewDueDate ? VaultDates.key(for: newDueDate, in: calendar) : ""
-        appState.addTodo(text, due: due) {
+        appState.addTodo(text, due: due, listID: selectedList?.id) {
             newText = ""
             hasNewDueDate = false
         }

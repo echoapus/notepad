@@ -136,7 +136,18 @@ struct SidebarView: View {
             searchField
             shortcutBar
             if trimmedFilter.isEmpty {
-                noteTree
+                if kanbanOnly && !appState.notes.contains(where: \.isKanban) {
+                    ContentUnavailableView {
+                        Label("No Kanban Boards", systemImage: "rectangle.split.3x1")
+                    } actions: {
+                        Button("New Kanban Board") {
+                            appState.createBoard()
+                        }
+                    }
+                    .frame(maxHeight: .infinity)
+                } else {
+                    noteTree
+                }
             } else {
                 noteList
             }
@@ -245,17 +256,21 @@ struct SidebarView: View {
             .help("Note Options")
 
             Button {
-                appState.createNote()
+                if kanbanOnly {
+                    appState.createBoard()
+                } else {
+                    appState.createNote()
+                }
             } label: {
-                Image(systemName: "square.and.pencil")
+                Image(systemName: kanbanOnly ? "rectangle.split.3x1" : "square.and.pencil")
                     .font(.system(size: 16))
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 30, height: 30)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .help("New Note")
-            .accessibilityLabel("New Note")
+            .help(kanbanOnly ? "New Kanban Board" : "New Note")
+            .accessibilityLabel(kanbanOnly ? "New Kanban Board" : "New Note")
         }
         .padding(.leading, 5)
     }
@@ -445,7 +460,7 @@ struct SidebarView: View {
                     } label: {
                         SidebarGroupLabel(
                             group: group,
-                            selected: group.destination != nil && appState.selectedNotebookID == group.destination
+                            selected: treeSelection == .group(group.id)
                         )
                         .onTapGesture {
                             setExpanded(collapsedIDs.contains(group.id), group: group)
@@ -490,10 +505,11 @@ struct SidebarView: View {
                     break
                 }
             }
-            .onChange(of: appState.selectedTabID) { _, selected in
-                if case .note(_, let id) = treeSelection, id != selected {
-                    treeSelection = nil
-                }
+            .onChange(of: appState.selectedTabID, initial: true) { syncTreeSelection(groups) }
+            .onChange(of: kanbanOnly) { syncTreeSelection(groups) }
+            // 只在選的是筆記時重新對齊，避免存檔或同步搶走筆記本的選取。
+            .onChange(of: appState.notes) {
+                if case .note = treeSelection { syncTreeSelection(groups) }
             }
             .onMoveCommand { direction in
                 switch (direction, treeSelection) {
@@ -521,6 +537,22 @@ struct SidebarView: View {
                     break
                 }
             }
+        }
+    }
+
+    /// 樹狀列只用 List 的系統選取色，讓選取跟著目前開啟的筆記。
+    private func syncTreeSelection(_ groups: [SidebarGroup]) {
+        let selected = appState.selectedTabID
+        func shows(_ groupID: String) -> Bool {
+            !collapsedIDs.contains(groupID)
+                && groups.contains { $0.id == groupID && $0.notes.contains { $0.id == selected } }
+        }
+        // 釘選筆記同時出現在 Pinned 與筆記本，已選的那一列仍有效就保留。
+        if case .note(let current, let id) = treeSelection, id == selected, shows(current) { return }
+        if let selected, let group = groups.first(where: { shows($0.id) }) {
+            treeSelection = .note(group: group.id, id: selected)
+        } else if case .note = treeSelection {
+            treeSelection = nil
         }
     }
 
@@ -684,7 +716,7 @@ private struct SidebarGroupLabel: View {
         .frame(height: 28)
         .padding(.horizontal, 4)
         .background(
-            isDropTargeted || selected ? Color("SidebarSelection") : .clear,
+            isDropTargeted ? Color("SidebarSelection") : .clear,
             in: RoundedRectangle(cornerRadius: 5)
         )
         .overlay(
@@ -807,7 +839,8 @@ private struct NoteRowView: View {
         .frame(minHeight: compact ? 28 : nil)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            isSelected ? Color("SidebarSelection") : .clear,
+            // 樹狀（compact）列由 List 畫選取色，避免兩層底色。
+            isSelected && !compact ? Color("SidebarSelection") : .clear,
             in: RoundedRectangle(cornerRadius: 9)
         )
         .contentShape(Rectangle())

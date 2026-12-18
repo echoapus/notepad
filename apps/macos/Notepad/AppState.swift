@@ -1336,13 +1336,28 @@ final class AppState: ObservableObject {
         }
     }
 
-    func addTodo(_ text: String, due: String, onSaved: @escaping () -> Void) {
-        let target = VaultDates.inCreationOrder(notes.filter(\.isTodo)).first?.id
-        performTodoWrite(noteIDs: target.map { Set([$0]) }, onSuccess: { _ in onSaved() }) { core in
+    func createTodoList(title: String, onCreated: @escaping (String) -> Void) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        performTodoWrite(noteIDs: [], onSuccess: { [weak self] summary in
+            // 先放進 notes，避免較新的重新載入還沒完成時選取跳回第一個清單。
+            if let self, self.findNote(id: summary.id) == nil { self.notes.append(summary) }
+            onCreated(summary.id)
+        }) { core in
+            try core.createTodoList(title: trimmed, notebook: "")
+        }
+    }
+
+    func addTodo(_ text: String, due: String, listID: String?, onSaved: @escaping () -> Void) {
+        // 只鎖定待辦清單的編輯器；寫入目標在儲存後才決定，備援清單也可能開著。
+        var affected = Set(notes.lazy.filter(\.isTodo).map(\.id))
+        if let listID { affected.insert(listID) }
+        performTodoWrite(noteIDs: affected, onSuccess: { _ in onSaved() }) { core in
+            let lists = try VaultDates.inCreationOrder(core.listVault(order: .created).notes.filter(\.isTodo))
             let id: String
-            if let target {
-                id = target
-            } else if let existing = try VaultDates.inCreationOrder(core.listVault(order: .created).notes.filter(\.isTodo)).first {
+            if let selected = lists.first(where: { $0.id == listID }) {
+                id = selected.id
+            } else if let existing = lists.first {
                 id = existing.id
             } else {
                 id = try core.createTodoList(title: "Todo", notebook: "").id
