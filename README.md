@@ -10,7 +10,7 @@ HamsterNut 是跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。筆
 
 - Markdown 編輯、語法上色、格式快捷鍵、預覽、Mermaid、程式碼區塊及圖片。
 - 平面筆記列表、筆記本分類、全文搜尋、釘選、快速切換、大綱、`[[wiki links]]` 與反向連結。
-- 看板、Todo、每日筆記與行事曆；iOS 提供互動 Todo Widget。
+- 看板、Todo、每日筆記與行事曆；macOS 與 Windows 在左欄搜尋框下方提供 Todo、Calendar、Kanban 捷徑，iOS 提供互動 Todo Widget。
 - 自動儲存、同步期間持續編輯、衝突保護與可同步垃圾桶。
 - HTML／PDF 匯出；多主題與淺色、深色及系統外觀。
 

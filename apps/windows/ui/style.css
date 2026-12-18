@@ -77,6 +77,7 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .sidebar-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .list-switcher { position: relative; min-width: 0; flex: 1; }
 .list-trigger, .new-note, .sidebar-row button, .sidebar-more > button, .sidebar-shortcuts > button,
+.sidebar-quick-actions > button,
 .tab button {
     background: transparent;
     border-color: transparent;
@@ -100,6 +101,31 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .new-note { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; color: var(--accent); }
 #sidebar-search { width: 100%; min-width: 0; min-height: 34px; border-radius: 9px; }
 #sidebar-search::selection { background: var(--notice); color: var(--text); }
+
+.sidebar-quick-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    flex: 0 0 auto;
+    container-type: inline-size;
+}
+.sidebar-quick-actions > button {
+    display: grid;
+    justify-items: center;
+    gap: 3px;
+    min-width: 0;
+    padding: 5px 3px;
+    border-radius: 9px;
+    color: var(--muted);
+    font-size: 12px;
+}
+.sidebar-quick-actions > button[aria-pressed="true"] {
+    background: var(--selected);
+    color: var(--accent);
+}
+@container (max-width: 188px) {
+    .sidebar-quick-actions > button > span { display: none; }
+}
 
 .note-list { flex: 1; min-height: 0; overflow: auto; padding: 3px; margin-inline: -3px; }
 .note-list .empty { padding: 18px 8px; text-align: center; }

@@ -177,7 +177,7 @@ fn main() {
 ┌────────────────────────┬───────────────────────────────────────────────┐
 │ All Notes ⌄         ✎  │ [Meeting Notes ×] [Project Plan ×]            │
 │ Search                 │                      [Outline] [👁] […]      │
-│                        │                                               │
+│ Todo  Calendar  Kanban │                                               │
 │ Meeting Notes          │        # Meeting Notes                        │
 │ Today  Start with Rust │                                               │
 │                        │        Start with the Rust core.              │
@@ -195,7 +195,7 @@ fn main() {
 - `Search` 以約 200 毫秒防抖搜尋所有筆記的標題與正文，新結果完成前保留上一批命中與摘要，僅在目前查詢完成且無命中時顯示 `No notes match`。⌘⇧F 聚焦搜尋。清除搜尋會回到所選清單，選擇清單會結束目前搜尋。
 - 筆記右鍵選單提供新增筆記或看板、改名、釘選、`Move to Notebook…`、在 Finder 顯示及移到垃圾桶。從頂端選單管理所選筆記本，合併和刪除均須確認。刪除筆記本會將其筆記移到垃圾桶。
 - 列表支援方向鍵，筆記列可用 Tab／空白鍵與 VoiceOver 操作。macOS 的筆記搬移與合併透過選單操作，不支援拖到筆記本或拖曳合併。`All Notes` 的筆記列會朗讀來源筆記本。
-- 底部 `More` 預設收合，展開狀態會保留（見 3.8）。可用 ⌘＋\ 收合整個左欄。
+- 搜尋框下方固定顯示 `Todo`、`Calendar`、`Kanban` 圖示捷徑（見 3.8）。底部 `More` 收納 `Trash`，預設收合，展開狀態會保留。可用 ⌘＋\ 收合整個左欄。
 
 **分頁標籤**
 - 從筆記列表點筆記：如果已經開著就切過去，沒開就開新分頁
@@ -257,16 +257,16 @@ fn main() {
 - 刪除衝突副本後提示自動消失；衝突副本在筆記列表中以 ⚠ 標示
 - 編輯器有未儲存的修改、而磁碟上的筆記已被改過且無法自動合併，或已被刪除時，由使用者選擇保留哪一份：macOS 與 Windows 在編輯區上方顯示提示列，iOS 跳出提示視窗。筆記已被刪除時，macOS 與 Windows 可把草稿存成新筆記。macOS 因此無法關閉分頁或結束 App 時，會切到該分頁
 
-### 3.8 左欄 More（macOS）
+### 3.8 左欄捷徑與 More（macOS）
 
-底部的 `More` 顯示以下捷徑。iOS 的 Todo 入口見 10.4。
+搜尋框下方依序顯示 `Todo`、`Calendar`、`Kanban` 圖示按鈕。空間足夠時顯示文字，空間不足時只顯示圖示；各按鈕有工具提示、鍵盤操作及輔助使用名稱，選取時使用強調色與左欄選取底色。底部 `More` 收納 `Trash`。iOS 的 Todo 入口見 10.4。
 
 | 捷徑 | 行為 |
 |---|---|
-| `Kanban` | 左欄只列出看板筆記（`kanban: true`），沿用 `Sort By` |
 | `Todo` | 右側開啟「Todo」分頁（同一時間只有一個），以清單介面顯示所有待辦清單筆記的項目 |
 | `Calendar` | 右側開啟「Calendar」分頁（同一時間只有一個），顯示月曆 |
-| `Trash` | 列出已刪除的筆記，可還原或永久刪除 |
+| `Kanban` | 清除搜尋，左欄只列出看板筆記（`kanban: true`），沿用 `Sort By` |
+| `More → Trash` | 列出已刪除的筆記，可還原或永久刪除 |
 
 **Todo**
 - 待辦清單是一篇一般筆記，front matter 有 `todo: true`（格式見 5.7）。打開 `Todo` 且 Vault 裡沒有清單時，App 等同步閒置，並等已啟用的同步目標完成首次同步，再在 `Unfiled` 建立 `Todo`
@@ -754,6 +754,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-17 | 整理三平台平面筆記列表、搜尋摘要、編輯區標題與筆記屬性操作、格式列及同步提示；各平台依自身介面呈現。 |
 | 2026-12-17 | 更新 Default 主題配色、編輯器與預覽排版；新增筆記摘要索引欄位。 |
 | 2026-12-18 | 清除已被目前設計取代的文件內容、里程碑與過往建置紀錄；保留現行資料格式、同步安全規則、FFI 與平台操作說明。 |
+| 2026-12-18 | macOS 與 Windows 的 Todo、Calendar、Kanban 移至左欄搜尋框下方的固定圖示捷徑列。 |
 
 ---
 
@@ -769,7 +770,7 @@ Windows 程式碼位於 `apps/windows/`，採獨立 Cargo workspace；Rust 核�
 - 支援 WebDAV 與本機資料夾同步。設定儲存在 WebView2 localStorage，WebDAV 密碼由核心存入 Windows Credential Manager。設定可調整自動同步、週期與大量刪除門檻。
 - 啟動時先載入本機筆記，再嘗試同步。左欄 `More → Sync Now` 或 Ctrl+Shift+S 可立即同步，自動同步由核心排程。手動同步和關閉前先存檔。關閉視窗時，分頁存檔成功後最多等待 10 秒讓同步完成，再次要求關閉可略過剩餘等待。自動同步期間暫停 autosave，完成後以 Vault 監看和條件式存檔流程重新比對開啟的分頁。
 - 同步狀態列只在失敗、離線、發現衝突或有待確認的刪除時顯示。上次同步時間可在 `Sync Settings` 查看。大量刪除時暫停排程，顯示兩端缺少的檔案數，並將確認指紋原值傳回核心。衝突副本與原始筆記可由清單開啟。
-- 左欄預設為 `All Notes`，頂端選單可切換筆記本或 `Unfiled`、管理筆記本及依標題、建立日期或修改日期排序。平面清單釘選優先，第二行顯示本機日期（`Today`、`Yesterday` 或短日期）與摘要。全文搜尋跨筆記本，沿用相關性排序及命中摘要。新增筆記與看板使用所選筆記本，未選筆記本時歸入 `Unfiled`；所選筆記本消失後回到 `All Notes`。底部 `More` 收納 `Kanban`、`Todo`、`Calendar`、`Trash`、`Settings`、`Sync Settings` 與 `Sync Now`，展開狀態儲存於 localStorage。
+- 左欄預設為 `All Notes`，頂端選單可切換筆記本或 `Unfiled`、管理筆記本及依標題、建立日期或修改日期排序。平面清單釘選優先，第二行顯示本機日期（`Today`、`Yesterday` 或短日期）與摘要。全文搜尋跨筆記本，沿用相關性排序及命中摘要。搜尋框下方依序固定顯示 `Todo`、`Calendar`、`Kanban` 圖示捷徑，外觀及輔助使用方式見 3.8；選取 `Kanban` 會清除搜尋。新增筆記與看板使用所選筆記本，未選筆記本時歸入 `Unfiled`；所選筆記本消失後回到 `All Notes`。底部 `More` 收納 `Trash`、`Settings`、`Sync Settings` 與 `Sync Now`，展開狀態儲存於 localStorage。
 - 開啟至少兩個分頁才顯示分頁列，Todo 與 Calendar 也計入。側邊欄開關隨時可用。編輯區右上角提供 `Outline`、模式切換與 `More actions`，選單收納插入、格式、HTML 匯出、列印、釘選、字數與儲存狀態。仍有未存草稿時可用 `Save Now`，磁碟變更提示保留草稿處理選項。
 - 滑鼠或鍵盤選取文字約 150 毫秒後，在編輯區上方中央顯示浮動格式列。可按 Tab 移入格式列。輸入、捲動、按 Esc、焦點離開編輯區、切換模式或分頁以及開始組字時會關閉格式列。文字欄置中，上色覆層與輸入區共用排版。未開啟筆記時顯示倉鼠插圖及 `New Note`。
 - Todo 與 Calendar 捷徑開啟可隨工作階段還原的分頁。Kanban 筆記預設以看板開啟，可切換到 Markdown 編輯。欄與卡片的變更由 FFI 純函式產生，再依畫面使用的筆記版本做條件儲存。

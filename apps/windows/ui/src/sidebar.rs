@@ -136,6 +136,41 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                 disabled=move || !app.ready.get()
                 prop:value=move || filter.get()
                 on:input=move |event| filter.set(event_target_value(&event))/>
+            <div class="sidebar-quick-actions" role="group" aria-label="Shortcuts">
+                {[
+                    (TODO_TAB, "Todo", "m3 5 2 2 4-4 M12 6h9 M3 12l2 2 4-4 M12 13h9 M3 19l2 2 4-4 M12 20h9"),
+                    (CALENDAR_TAB, "Calendar", "M5 4h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M7 2v4 M17 2v4 M3 9h18"),
+                ].into_iter().map(|(id, title, icon)| view! {
+                    <button type="button" aria-label=title title=title
+                        aria-pressed=move || (!app.show_trash.get() && app.active.with(|active| active.as_deref() == Some(id))).to_string()
+                        disabled=move || !app.ready.get() || app.busy.get()
+                        on:click=move |_| {
+                            context.set(None);
+                            app.open_shortcut(id);
+                        }>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none"
+                            stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+                            stroke-linejoin="round" aria-hidden="true">
+                            <path d=icon/>
+                        </svg>
+                        <span>{title}</span>
+                    </button>
+                }).collect_view()}
+                <button type="button" aria-label="Kanban" title="Kanban"
+                    aria-pressed=move || (app.sidebar_list.get() == SidebarList::Kanban && !app.show_trash.get()).to_string()
+                    on:click=move |_| {
+                        context.set(None);
+                        select_list(app, filter, SidebarList::Kanban);
+                    }>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none"
+                        stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+                        stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="16" rx="2"/>
+                        <path d="M9 4v16 M15 4v16"/>
+                    </svg>
+                    <span>"Kanban"</span>
+                </button>
+            </div>
             <nav class="note-list" aria-label="Vault notes">
                 <For each=move || visible_ids.get() key=String::clone
                     children=move |id| view! {
@@ -168,24 +203,8 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                     <span aria-hidden="true">{move || if more.get() { "⌄" } else { "›" }}</span>
                     "More"
                 </button>
-                <nav id="sidebar-shortcuts" class="sidebar-shortcuts" aria-label="Shortcuts"
+                <nav id="sidebar-shortcuts" class="sidebar-shortcuts" aria-label="More"
                     hidden=move || !more.get()>
-                    <button type="button"
-                        aria-pressed=move || (app.sidebar_list.get() == SidebarList::Kanban && !app.show_trash.get()).to_string()
-                        on:click=move |_| {
-                            context.set(None);
-                            select_list(app, filter, SidebarList::Kanban);
-                        }>"Kanban"</button>
-                    {[(TODO_TAB, "Todo"), (CALENDAR_TAB, "Calendar")].into_iter()
-                        .map(|(id, title)| view! {
-                            <button type="button"
-                                aria-pressed=move || (!app.show_trash.get() && app.active.with(|active| active.as_deref() == Some(id))).to_string()
-                                disabled=move || !app.ready.get() || app.busy.get()
-                                on:click=move |_| {
-                                    context.set(None);
-                                    app.open_shortcut(id);
-                                }>{title}</button>
-                        }).collect_view()}
                     <button type="button" aria-pressed=move || app.show_trash.get().to_string()
                         on:click=move |_| {
                             context.set(None);

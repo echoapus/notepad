@@ -94,6 +94,7 @@ struct SidebarView: View {
         VStack(spacing: 8) {
             headerBar
             searchField
+            shortcutBar
             noteList
             moreDisclosure
         }
@@ -306,6 +307,64 @@ struct SidebarView: View {
         .background(Color("SidebarSearchBackground"), in: RoundedRectangle(cornerRadius: 9))
     }
 
+    private var shortcutBar: some View {
+        ViewThatFits(in: .horizontal) {
+            shortcutButtons(showTitles: true)
+            shortcutButtons(showTitles: false)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Shortcuts")
+    }
+
+    private func shortcutButtons(showTitles: Bool) -> some View {
+        HStack(spacing: 4) {
+            ForEach([TabMode.todo, .calendar], id: \.self) { mode in
+                shortcutButton(
+                    mode.shortcutTitle ?? "", icon: mode.shortcutIcon ?? "",
+                    isSelected: appState.selectedTab?.mode == mode, showTitle: showTitles
+                ) {
+                    appState.openShortcut(mode)
+                }
+            }
+            shortcutButton(
+                "Kanban", icon: "rectangle.split.3x1",
+                isSelected: appState.sidebarList == .kanban, showTitle: showTitles
+            ) {
+                selectList(.kanban)
+            }
+        }
+    }
+
+    private func shortcutButton(
+        _ title: String, icon: String, isSelected: Bool, showTitle: Bool, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 16))
+                    .accessibilityHidden(true)
+                if showTitle {
+                    Text(title)
+                        .font(.caption)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .foregroundStyle(isSelected ? Color.accentColor : Color("SidebarMuted"))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity)
+            .background(
+                isSelected ? Color("SidebarSelection") : .clear,
+                in: RoundedRectangle(cornerRadius: 9)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
     // MARK: - Note List
 
     private var listedNotes: [NoteSummary] {
@@ -396,20 +455,6 @@ struct SidebarView: View {
             .accessibilityValue(Text(isMoreExpanded ? "Expanded" : "Collapsed"))
 
             if isMoreExpanded {
-                shortcutRow(
-                    "Kanban", icon: "rectangle.split.3x1",
-                    isSelected: appState.sidebarList == .kanban
-                ) {
-                    selectList(.kanban)
-                }
-                ForEach([TabMode.todo, .calendar], id: \.self) { mode in
-                    shortcutRow(
-                        mode.shortcutTitle ?? "", icon: mode.shortcutIcon ?? "",
-                        isSelected: appState.selectedTab?.mode == mode
-                    ) {
-                        appState.openShortcut(mode)
-                    }
-                }
                 shortcutRow("Trash", icon: "trash") {
                     appState.isShowingTrash = true
                 }
@@ -418,12 +463,12 @@ struct SidebarView: View {
     }
 
     private func shortcutRow(
-        _ title: String, icon: String, isSelected: Bool = false, action: @escaping () -> Void
+        _ title: String, icon: String, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 7) {
                 Image(systemName: icon)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color("SidebarMuted"))
+                    .foregroundStyle(Color("SidebarMuted"))
                     .frame(width: 16)
                     .accessibilityHidden(true)
                 Text(title)
@@ -433,15 +478,10 @@ struct SidebarView: View {
             .font(.callout)
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(
-                isSelected ? Color("SidebarSelection") : .clear,
-                in: RoundedRectangle(cornerRadius: 9)
-            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(title))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     // MARK: - Helpers
