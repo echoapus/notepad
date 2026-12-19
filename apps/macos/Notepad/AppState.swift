@@ -8,12 +8,10 @@ enum TabMode: String, Codable, Equatable, Sendable {
     case edit
     case preview
     case board
-    case todo
     case calendar
 
     var shortcutTitle: String? {
         switch self {
-        case .todo: return "Todo"
         case .calendar: return "Calendar"
         default: return nil
         }
@@ -21,7 +19,6 @@ enum TabMode: String, Codable, Equatable, Sendable {
 
     var shortcutIcon: String? {
         switch self {
-        case .todo: return "checklist"
         case .calendar: return "calendar"
         default: return nil
         }
@@ -143,7 +140,6 @@ final class AppState: ObservableObject {
     @Published var selectedNotebookID: String?
     @Published private(set) var notes: [NoteSummary] = []
     @Published private(set) var vaultRevision = 0
-    @Published private(set) var isWritingTodo = false
     @Published var treeOrder: TreeOrder = .title
     @Published var tabs: [NoteTab] = []
     @Published var selectedTabID: String?
@@ -443,8 +439,6 @@ final class AppState: ObservableObject {
     private var editorControllers: [String: EditorController] = [:]
     private var notebookChangeTask: Task<Void, Never>?
     private var notebookChangeIncludesNote: ((String) -> Bool)?
-    private let todoUndoManagers = NSHashTable<UndoManager>.weakObjects()
-    private var todoUndoGeneration = 0
     private var pendingPrintTabID: String?
     private var activePreviewPrintHandler: (tabID: String, trigger: @MainActor () -> Bool)?
 
@@ -579,7 +573,7 @@ final class AppState: ObservableObject {
 
     func waitForSyncAndSaveBeforeTermination() async -> Bool {
         for controller in editorControllers.values { controller.commitCompositionIfNeeded() }
-        while isWritingTodo || syncController?.status == .syncing || EditorController.isSyncLocked {
+        while syncController?.status == .syncing || EditorController.isSyncLocked {
             try? await Task.sleep(nanoseconds: 25_000_000)
         }
         await reconcileEditorsAfterSync()
@@ -1109,9 +1103,6 @@ final class AppState: ObservableObject {
             editorControllers.removeValue(forKey: id)
         }
         let removed = tabs.remove(at: index)
-        if selectedTabID == id && (removed.mode == .todo || removed.mode == .calendar) {
-            clearTodoUndoActions()
-        }
 
         recentlyClosedTabs.removeAll { $0.id == removed.id }
         recentlyClosedTabs.append(removed)
@@ -1205,7 +1196,7 @@ final class AppState: ObservableObject {
                 nextMode = .preview
             case .preview:
                 nextMode = .board
-            case .todo, .calendar:
+            case .calendar:
                 return
             }
         } else {
@@ -1306,127 +1297,6 @@ final class AppState: ObservableObject {
     }
 
     // MARK: - Note & Notebook Operations
-
-    func loadStandaloneTodos() async -> [StandaloneTodo]? {
-        guard let core else { return nil }
-        let revision = vaultRevision
-        do {
-            let entries = try await Task.detached(priority: .userInitiated) {
-                try StandaloneTodo.load(core: core)
-            }.value
-            guard !Task.isCancelled, self.core === core, vaultRevision == revision else { return nil }
-            // 同日、無到期日與已完成項目保留檔案內的原順序。
-            // sorted 不保證穩定，同順位時明確比檔案內的位置。
-            return entries.sorted { first, second in
-                if first.item.done != second.item.done { return !first.item.done }
-                if !first.item.done && first.item.due != second.item.due {
-                    if first.item.due.isEmpty { return false }
-                    if second.item.due.isEmpty { return true }
-                    return first.item.due < second.item.due
-                }
-                return first.index < second.index
-            }
-        } catch {
-            guard !Task.isCancelled, self.core === core, vaultRevision == revision else { return nil }
-            presentError(error)
-            return nil
-        }
-    }
-
-    func addTodo(text: String, due: String, onSaved: @escaping () -> Void) {
-        performTodoWrite(onSuccess: { _ in onSaved() }) { core in
-            try StandaloneTodo.saveChange(core: core) { current in
-                try todoAdd(text: current, itemText: text, due: due)
-            }
-        }
-    }
-
-    func changeTodo(
-        _ entry: StandaloneTodo,
-        deleteUndoManager: UndoManager? = nil,
-        completionUndoManager: UndoManager? = nil,
-        onSaved: @escaping () -> Void = {},
-        _ transform: @escaping @Sendable (String, UInt32) throws -> String
-    ) {
-        guard let core, let tabMode = selectedTab?.mode else { return }
-        let undoGeneration = todoUndoGeneration
-        performTodoWrite(onSuccess: { [weak self] (change: (before: String, after: String)) in
-            onSaved()
-            guard let self, let manager = deleteUndoManager ?? completionUndoManager,
-                  self.core === core, self.selectedTab?.mode == tabMode,
-                  self.todoUndoGeneration == undoGeneration,
-                  !change.before.utf8.elementsEqual(change.after.utf8) else { return }
-            self.todoUndoManagers.add(manager)
-            manager.registerUndo(withTarget: self) { target in
-                MainActor.assumeIsolated {
-                    guard target.core === core, target.selectedTab?.mode == tabMode else { return }
-                    target.restoreTodoChange(before: change.before, after: change.after)
-                }
-            }
-            manager.setActionName(deleteUndoManager == nil ? "Change Todo Completion" : "Delete Todo")
-        }) { core in
-            try StandaloneTodo.saveChange(core: core) { current in
-                try transform(current, entry.checkedIndex(in: current))
-            }
-        }
-    }
-
-    func clearTodoUndoActions() {
-        todoUndoGeneration &+= 1
-        for manager in todoUndoManagers.allObjects {
-            manager.removeAllActions(withTarget: self)
-        }
-        todoUndoManagers.removeAllObjects()
-    }
-
-    private func restoreTodoChange(before: String, after: String) {
-        // UndoManager 已取出這一步；寫不了時要告訴使用者，不能悄悄丟掉。
-        guard core != nil, !isTodoSyncBlocked else {
-            presentError(message: "Couldn’t undo the todo change while syncing. Try again when sync finishes.")
-            return
-        }
-        guard !isWritingTodo else {
-            presentError(message: "Couldn’t undo the todo change while another change is saving. Try again.")
-            return
-        }
-        performTodoWrite { core in
-            try StandaloneTodo.saveChange(core: core) { current in
-                guard current.utf8.elementsEqual(after.utf8) else {
-                    throw CoreError.InvalidInput(message: "Couldn’t undo the change because the todo list changed.")
-                }
-                return before
-            }
-        }
-    }
-
-    /// 獨立待辦不是筆記，不必等編輯器的同步鎖或整理；核心儲存已與同步互斥。
-    /// 只看會發布變更的同步狀態，介面的停用狀態才會跟著更新。
-    private var isTodoSyncBlocked: Bool {
-        syncController?.status == .syncing
-    }
-
-    private func performTodoWrite<Value: Sendable>(
-        onSuccess: @escaping (Value) -> Void = { _ in },
-        _ operation: @escaping @Sendable (NotepadCore) throws -> Value
-    ) {
-        guard let core, !isWritingTodo, !isTodoSyncBlocked else { return }
-        isWritingTodo = true
-        Task {
-            defer { self.isWritingTodo = false }
-            guard self.core === core, !self.isTodoSyncBlocked else { return }
-            let result = await Task.detached(priority: .userInitiated) {
-                Result { try operation(core) }
-            }.value
-            guard self.core === core else { return }
-            self.vaultRevision &+= 1
-            switch result {
-            case .success(let value):
-                onSuccess(value)
-            case .failure(let error):
-                self.presentError(error)
-            }
-        }
-    }
 
     func createDailyNote(on date: String) async {
         guard syncController?.status != .syncing else { return }
@@ -1758,7 +1628,7 @@ final class AppState: ObservableObject {
     // MARK: - Private Helpers
 
     func saveBeforeTermination() -> Bool {
-        guard !isWritingTodo, notebookChangeIncludesNote == nil else { return false }
+        guard notebookChangeIncludesNote == nil else { return false }
         for controller in editorControllers.values {
             guard controller.flushSaveSync() else {
                 revealConflict(controller)
@@ -1824,7 +1694,6 @@ final class AppState: ObservableObject {
     @discardableResult
     private func stopActiveVaultResources() -> Bool {
         guard saveBeforeTermination() else { return false }
-        clearTodoUndoActions()
         syncController?.stop()
 
         for idx in tabs.indices {

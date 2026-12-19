@@ -734,23 +734,21 @@ fn watching_reports_relative_paths_and_ignores_vault_state() {
     let core = scratch.open();
     let root = PathBuf::from(core.vault_path());
     fs::create_dir(root.join("Folder")).unwrap();
-    fs::create_dir(root.join(".todos")).unwrap();
     let (sender, changes) = mpsc::channel();
     core.start_watching(Box::new(VaultObserver(sender)))
         .unwrap();
     fs::write(root.join(".notepad/ignored.txt"), "private").unwrap();
     fs::write(root.join("Folder/external.md"), "# 外部\n").unwrap();
-    fs::write(root.join(".todos/todo.md"), notepad_todo::TEMPLATE).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    let (mut note_changed, mut todos_changed) = (false, false);
-    while !note_changed || !todos_changed {
+    loop {
         let paths = changes
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap();
         assert!(paths.iter().all(|path| !path.starts_with(".notepad")));
-        note_changed |= paths.iter().any(|path| path == "Folder/external.md");
-        todos_changed |= paths.iter().any(|path| path == ".todos/todo.md");
+        if paths.iter().any(|path| path == "Folder/external.md") {
+            break;
+        }
     }
     core.stop_watching();
 }
@@ -1411,52 +1409,6 @@ fn boards_create_custom_columns_and_reject_invalid_titles() {
         .collect();
     assert_eq!(titles, ["排程", "已發佈"]);
     assert_eq!(core.list_vault(TreeOrder::Title).unwrap().notes.len(), 1);
-}
-
-#[test]
-fn standalone_todos_use_pure_operations_without_indexing_as_notes() {
-    let scratch = Scratch::new();
-    let core = scratch.open();
-    let template = core.read_todos().unwrap();
-    assert_eq!(template, notepad_todo::TEMPLATE);
-    let path = scratch.0.join("vault/.todos/todo.md");
-    assert!(!path.exists());
-
-    let note = core.create_note("Target".into(), String::new()).unwrap();
-    let text = todo_add(
-        template.clone(),
-        "[[Target]] Standalone task".into(),
-        "2026-12-20".into(),
-    )
-    .unwrap();
-    let saved = core
-        .save_todos_if_unchanged(text.clone(), template.clone())
-        .unwrap();
-    assert_eq!(saved, text);
-    assert_eq!(fs::read_to_string(path).unwrap(), text);
-    assert!(matches!(
-        core.save_todos_if_unchanged(template.clone(), template),
-        Err(CoreError::Io { .. })
-    ));
-    assert!(matches!(
-        core.save_todos_if_unchanged("Invalid".into(), saved.clone()),
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert_eq!(core.read_todos().unwrap(), saved);
-    assert_eq!(todo_parse(saved).unwrap()[0].due, "2026-12-20");
-    let index = Index::open(&Vault::open(scratch.0.join("vault")).unwrap()).unwrap();
-    assert_eq!(index.entries().unwrap().len(), 1);
-    assert_eq!(core.list_vault(TreeOrder::Title).unwrap().notes.len(), 1);
-    assert!(core
-        .search_notes("Standalone task".into(), 20)
-        .unwrap()
-        .is_empty());
-    assert!(core.backlinks(note.id.clone()).unwrap().is_empty());
-    assert_eq!(
-        core.resolve_wiki_link(note.id, "todo".into()).unwrap(),
-        None
-    );
-    assert!(core.list_trash().unwrap().is_empty());
 }
 
 #[test]

@@ -21,49 +21,6 @@ impl Drop for Scratch {
 }
 
 #[test]
-fn standalone_todos_are_conditionally_saved_outside_notes() -> Result<()> {
-    let scratch = Scratch::new()?;
-    let vault = Vault::open(&scratch.0)?;
-    let path = vault.root().join(".todos/todo.md");
-    let template = notepad_todo::TEMPLATE;
-    assert_eq!(vault.read_todos()?, template);
-    assert!(!path.parent().unwrap().exists());
-
-    let text = format!("{template}- [ ] Buy milk 📅 2026-12-20\n");
-    assert_eq!(
-        vault.save_todos_if_unchanged(&text.replace('\n', "\r\n"), template)?,
-        text
-    );
-    assert_eq!(disk::read_to_string(&path)?, text);
-    assert!(matches!(
-        vault.save_todos_if_unchanged(template, template),
-        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Other
-    ));
-    assert!(matches!(
-        vault.save_todos_if_unchanged("# Invalid\n", &text),
-        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput
-    ));
-    assert_eq!(vault.read_todos()?, text);
-    assert!(vault.note_files()?.is_empty());
-    assert!(vault.list_notes()?.is_empty());
-    assert!(vault
-        .read_note(note_id(Path::new(".todos/todo.md")))
-        .is_err());
-    assert!(vault
-        .delete_note(note_id(Path::new(".todos/todo.md")))
-        .is_err());
-    assert!(vault.list_trash()?.is_empty());
-
-    // A fresh device may have the standalone file before its folder migration.
-    disk::remove_file(vault.root().join(".notepad/notebooks-migrated"))?;
-    let reopened = Vault::open(vault.root())?;
-    assert_eq!(reopened.read_todos()?, text);
-    assert!(reopened.list_notes()?.is_empty());
-    assert!(reopened.list_notebooks()?.is_empty());
-    Ok(())
-}
-
-#[test]
 fn note_title_and_creation_date_survive_edits() -> Result<()> {
     let scratch = Scratch::new()?;
     let vault = Vault::open(&scratch.0)?;

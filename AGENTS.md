@@ -9,6 +9,7 @@ macOS／iOS／Windows Markdown 筆記 App，Rust 核心＋SwiftUI（Apple）／T
 - 設計依據：`docs/ARCHITECTURE.md`（唯一真相來源）；需求：`docs/RFP.md`
 - 目前使用者已將後續開發與文件更新交由 Codex 處理；開發與驗證規則見 `docs/WORKPLAN.md`
 - Rust workspace 在 `core/`：`cd core && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`
+- 目前仍在早期階段，不需要考慮版本間的相容性：不為舊版的資料格式、設定或 API 加相容或移轉程式碼
 - 文字一律 UTF-8＋LF；給介面的文字位置一律用 UTF-16 code unit
 - 不使用需要 C 函式庫的依賴（例如 syntect 用 `default-fancy`；rusqlite 用 `bundled` 可接受）
 - 介面（含錯誤訊息、預設名稱）一律英文；程式註解可用繁體中文；識別字用英文
@@ -47,7 +48,7 @@ context; Codex and `agy` both read `AGENTS.md` natively.
 
 ## Project Structure
 
-- `apps/macos/Notepad/Shortcuts/` — macOS 左欄捷徑的 Todo、Calendar 及共用待辦與日期邏輯
+- `apps/macos/Notepad/Shortcuts/` — macOS 左欄捷徑的 Calendar，以及與 iOS 共用的待辦與日期邏輯
 - `apps/ios/` — iOS 17+ App（XcodeGen），共用 `apps/macos/Notepad/` 的 `Sync/`、`Preview/VaultSchemeHandler.swift`、`Shortcuts/TodoEntry.swift`、`Shortcuts/VaultDates.swift` 及 `Generated/`
 - `apps/ios/NotepadWidget/` — WidgetKit 待辦 Widget 與 App Intent
 - `apps/ios/Shared/` — iOS App 與 Widget 共用的 App Group 快照及待處理佇列

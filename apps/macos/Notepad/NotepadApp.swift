@@ -18,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if appState?.isSyncing == true || appState?.isWritingTodo == true {
+        if appState?.isSyncing == true {
             Task { [weak appState] in
                 let saved = await appState?.waitForSyncAndSaveBeforeTermination() ?? false
                 sender.reply(toApplicationShouldTerminate: saved)
@@ -152,7 +152,7 @@ struct NotepadApp: App {
         switch tab.mode {
         case .board:
             return "Switch to Editor"
-        case .edit, .todo, .calendar:
+        case .edit, .calendar:
             return "Switch to Preview"
         case .preview:
             return isKanban ? "Switch to Kanban" : "Switch to Editor"

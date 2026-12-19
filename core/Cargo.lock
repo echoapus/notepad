@@ -1589,7 +1589,6 @@ dependencies = [
 name = "notepad-vault"
 version = "0.1.0"
 dependencies = [
- "notepad-todo",
  "notify",
  "percent-encoding",
  "pulldown-cmark",

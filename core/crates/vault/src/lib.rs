@@ -26,9 +26,6 @@ use notebook::NOTEBOOKS;
 pub use trash::TrashItem;
 use trash::TrashOperation;
 
-const TODOS: &str = ".todos";
-const TODO_FILE: &str = ".todos/todo.md";
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -157,12 +154,10 @@ impl Vault {
     }
 
     fn note_paths(&self) -> Result<Vec<PathBuf>> {
-        Ok(
-            fs::walk(self.root(), &["assets", ".trash", NOTEBOOKS, TODOS])?
-                .into_iter()
-                .filter_map(|(path, directory)| (!directory && is_markdown(&path)).then_some(path))
-                .collect(),
-        )
+        Ok(fs::walk(self.root(), &["assets", ".trash", NOTEBOOKS])?
+            .into_iter()
+            .filter_map(|(path, directory)| (!directory && is_markdown(&path)).then_some(path))
+            .collect())
     }
 
     /// List active note paths and modification times without opening the files.
@@ -202,9 +197,6 @@ impl Vault {
 
     #[doc(hidden)]
     pub fn read_path(&self, path: &Path) -> Result<Note> {
-        if is_todos_path(path) {
-            return Err(Error::InvalidPath(path.to_owned()));
-        }
         let file = self.path(path)?;
         let metadata = disk::metadata(&file)?;
         let modified = metadata.modified()?;
@@ -253,29 +245,6 @@ impl Vault {
         }
         self.save_note_from(&note, text, true)?;
         self.read_note(id)
-    }
-
-    pub fn read_todos(&self) -> Result<String> {
-        match fs::read_optional(&self.path(Path::new(TODO_FILE))?)? {
-            Some(bytes) => Ok(normalize(&String::from_utf8(bytes)?)),
-            None => Ok(notepad_todo::TEMPLATE.to_owned()),
-        }
-    }
-
-    pub fn save_todos_if_unchanged(&self, text: &str, expected: &str) -> Result<String> {
-        let _guard = self.lock()?;
-        let text = normalize(text);
-        if notepad_todo::parse(&text).is_none() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid todo list.").into());
-        }
-        if self.read_todos()? != normalize(expected) {
-            return Err(io::Error::other(
-                "This todo list was modified elsewhere. Keep and merge your edits before saving.",
-            )
-            .into());
-        }
-        fs::atomic_write(&self.path(Path::new(TODO_FILE))?, text.as_bytes())?;
-        Ok(text)
     }
 
     fn save_note_from(
@@ -475,12 +444,6 @@ fn managed_asset_reference(url: &str) -> Option<String> {
     assets
         .eq_ignore_ascii_case("assets")
         .then(|| format!("assets/{note}/{file}").to_ascii_lowercase())
-}
-
-fn is_todos_path(path: &Path) -> bool {
-    path.iter()
-        .next()
-        .is_some_and(|name| name.eq_ignore_ascii_case(TODOS))
 }
 
 fn reserved_note_path(path: &Path) -> bool {

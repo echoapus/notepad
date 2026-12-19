@@ -46,53 +46,6 @@ impl Fixture {
 }
 
 #[test]
-fn standalone_todos_sync_merge_and_preserve_conflicts_outside_notes() {
-    let pair = Fixture::new();
-    let path = ".todos/todo.md";
-    let template = pair.a.read_todos().unwrap();
-    let initial = format!("{template}- [ ] First\n- [ ] Middle\n- [ ] Last\n");
-    pair.a.save_todos_if_unchanged(&initial, &template).unwrap();
-    sync(&pair.a, &pair.remote).unwrap();
-    sync(&pair.b, &pair.remote).unwrap();
-    assert_eq!(pair.b.read_todos().unwrap(), initial);
-    assert_eq!(pair.remote_bytes(path), initial.as_bytes());
-
-    let a_edit = initial.replace("[ ] First", "[x] First");
-    let b_edit = initial.replace("Last", "Last 📅 2026-12-20");
-    pair.a.save_todos_if_unchanged(&a_edit, &initial).unwrap();
-    pair.b.save_todos_if_unchanged(&b_edit, &initial).unwrap();
-    sync(&pair.a, &pair.remote).unwrap();
-    let report = sync(&pair.b, &pair.remote).unwrap();
-    assert_eq!(report.merged, 1);
-    assert!(report.conflicts.is_empty());
-    sync(&pair.a, &pair.remote).unwrap();
-    let merged = b_edit.replace("[ ] First", "[x] First");
-    assert_eq!(pair.a.read_todos().unwrap(), merged);
-    assert_eq!(pair.b.read_todos().unwrap(), merged);
-
-    let a_edit = merged.replace("Middle", "From A");
-    let b_edit = merged.replace("Middle", "From B");
-    pair.a.save_todos_if_unchanged(&a_edit, &merged).unwrap();
-    pair.b.save_todos_if_unchanged(&b_edit, &merged).unwrap();
-    sync(&pair.a, &pair.remote).unwrap();
-    let report = sync(&pair.b, &pair.remote).unwrap();
-    assert_eq!(report.conflicts.len(), 1);
-    let copy = &report.conflicts[0];
-    // 衝突副本是根目錄的一般衝突筆記，Sync Conflicts 會列出。
-    assert_eq!(copy.parent(), Some(Path::new("")));
-    sync(&pair.a, &pair.remote).unwrap();
-    for vault in [&pair.a, &pair.b] {
-        assert_eq!(vault.read_todos().unwrap(), b_edit);
-        let notes = vault.list_notes().unwrap();
-        assert_eq!(notes.len(), 1);
-        assert!(notes[0].title.starts_with("Standalone Todo (conflict "));
-        let copy_text = fs::read_to_string(vault.root().join(copy)).unwrap();
-        assert!(copy_text.contains("From A"));
-        assert!(!copy_text.contains("todo: true"));
-    }
-}
-
-#[test]
 fn notebook_rename_races_note_move_and_conflicts_keep_the_last_sync() {
     let pair = Fixture::new();
     let work = pair.a.create_notebook("工作").unwrap();

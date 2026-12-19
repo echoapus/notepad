@@ -59,9 +59,6 @@ struct TabbedEditorArea: View {
                         ProgressView("Loading…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                case .todo:
-                    TodoListView()
-                        .id(appState.vaultPath)
                 case .calendar:
                     CalendarView(selectedDate: $calendarDate)
                         .id(appState.vaultPath)

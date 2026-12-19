@@ -61,27 +61,6 @@ pub fn todo_delete(text: String, index: u32) -> Result<String, CoreError> {
 
 #[uniffi::export]
 impl NotepadCore {
-    pub fn read_todos(&self) -> Result<String, CoreError> {
-        let vault = self.vault()?;
-        // 與同步及儲存互斥，避免讀到寫入途中的檔案。
-        let _guard = vault.lock()?;
-        Ok(vault.read_todos()?)
-    }
-
-    pub fn save_todos_if_unchanged(
-        &self,
-        text: String,
-        expected: String,
-    ) -> Result<String, CoreError> {
-        let _sync_gate = self
-            .sync_note_gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let saved = self.vault()?.save_todos_if_unchanged(&text, &expected)?;
-        self.notify_edited();
-        Ok(saved)
-    }
-
     pub fn create_todo_list(
         &self,
         title: String,

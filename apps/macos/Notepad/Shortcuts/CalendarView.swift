@@ -7,7 +7,6 @@ struct CalendarView: View {
 
     @Binding var selectedDate: Date
     @State private var notes = CalendarNotes()
-    @State private var todos: [StandaloneTodo] = []
     @State private var isCreatingDailyNote = false
 
     private let weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -25,14 +24,13 @@ struct CalendarView: View {
     var body: some View {
         let selectedDay = VaultDates.key(for: selectedDate, in: calendar)
         let today = VaultDates.key(for: Date(), in: calendar)
-        let due = Dictionary(grouping: todos.filter { !$0.item.due.isEmpty }, by: \.item.due)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 monthHeader(in: calendar)
-                monthGrid(in: calendar, today: today, selectedDay: selectedDay, due: due)
+                monthGrid(in: calendar, today: today, selectedDay: selectedDay)
                 Divider()
-                dayDetails(selectedDay, due: due[selectedDay] ?? [])
+                dayDetails(selectedDay)
             }
             .frame(maxWidth: 720)
             .padding(16)
@@ -41,18 +39,14 @@ struct CalendarView: View {
         // Text(_:format:) takes the environment locale over the format's own.
         .environment(\.locale, Locale(identifier: "en_US"))
         .environment(\.calendar, calendar)
-        .onDisappear { appState.clearTodoUndoActions() }
         .task(id: appState.vaultRevision) {
             let revision = appState.vaultRevision
             let summaries = appState.notes
-            async let loadedTodos = appState.loadStandaloneTodos()
             let loadedNotes = await Task.detached(priority: .userInitiated) { [calendar] in
                 CalendarNotes(notes: summaries, calendar: calendar)
             }.value
-            let items = await loadedTodos
             guard !Task.isCancelled, appState.vaultRevision == revision else { return }
             notes = loadedNotes
-            if let items { todos = items }
         }
     }
 
@@ -83,7 +77,7 @@ struct CalendarView: View {
 
     @ViewBuilder
     private func monthGrid(
-        in calendar: Calendar, today: String, selectedDay: String, due: [String: [StandaloneTodo]]
+        in calendar: Calendar, today: String, selectedDay: String
     ) -> some View {
         if let month = calendar.dateInterval(of: .month, for: selectedDate),
            let days = calendar.range(of: .day, in: .month, for: month.start) {
@@ -103,8 +97,7 @@ struct CalendarView: View {
                         let key = VaultDates.key(for: date, in: calendar)
                         dayCell(
                             date, number: day, key: key,
-                            isToday: key == today, isSelected: key == selectedDay,
-                            hasOpenTodo: due[key]?.contains(where: { !$0.item.done }) == true
+                            isToday: key == today, isSelected: key == selectedDay
                         )
                     }
                 }
@@ -113,7 +106,7 @@ struct CalendarView: View {
     }
 
     private func dayCell(
-        _ date: Date, number: Int, key: String, isToday: Bool, isSelected: Bool, hasOpenTodo: Bool
+        _ date: Date, number: Int, key: String, isToday: Bool, isSelected: Bool
     ) -> some View {
         let hasDailyNote = notes.daily[key] != nil
         let hasActivity = notes.activity[key] != nil
@@ -121,7 +114,6 @@ struct CalendarView: View {
             isToday ? "Today" : nil,
             hasDailyNote ? "Has a daily note" : nil,
             hasActivity ? "Has note activity" : nil,
-            hasOpenTodo ? "Has open todos due" : nil,
         ].compactMap { $0 }.joined(separator: ", ")
 
         return Button {
@@ -132,7 +124,6 @@ struct CalendarView: View {
                 HStack(spacing: 3) {
                     if hasDailyNote { dot(.accentColor) }
                     if hasActivity { dot(.gray) }
-                    if hasOpenTodo { dot(.orange) }
                 }
                 .frame(height: 5)
                 .accessibilityHidden(true)
@@ -155,7 +146,7 @@ struct CalendarView: View {
         Circle().fill(color).frame(width: 5, height: 5)
     }
 
-    private func dayDetails(_ day: String, due: [StandaloneTodo]) -> some View {
+    private func dayDetails(_ day: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(selectedDate, format: dayFormat)
                 .font(.headline)
@@ -172,19 +163,6 @@ struct CalendarView: View {
                     }
                 }
                 .disabled(isCreatingDailyNote || syncController.status == .syncing)
-            }
-
-            if !due.isEmpty {
-                Text("Todos Due").font(.subheadline.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                ForEach(due) { entry in
-                    HStack {
-                        TodoCheckbox(entry: entry, registerCompletionUndo: true)
-                        Text(entry.item.text)
-                            .strikethrough(entry.item.done)
-                            .accessibilityHidden(true)
-                    }
-                }
             }
 
             if let activity = notes.activity[day] {

@@ -380,15 +380,13 @@ struct SidebarView: View {
 
     private func shortcutButtons(showTitles: Bool) -> some View {
         HStack(spacing: 4) {
-            ForEach([TabMode.todo, .calendar], id: \.self) { mode in
-                shortcutButton(
-                    mode.shortcutTitle ?? "", icon: mode.shortcutIcon ?? "",
-                    isSelected: appState.selectedTab?.mode == mode && !kanbanOnly, showTitle: showTitles
-                ) {
-                    // Kanban 是篩選，開 Todo／Calendar 時關掉，避免兩顆按鈕同時亮著。
-                    kanbanOnly = false
-                    appState.openShortcut(mode)
-                }
+            shortcutButton(
+                TabMode.calendar.shortcutTitle ?? "", icon: TabMode.calendar.shortcutIcon ?? "",
+                isSelected: appState.selectedTab?.mode == .calendar && !kanbanOnly, showTitle: showTitles
+            ) {
+                // Kanban 是篩選，開 Calendar 時關掉，避免兩顆按鈕同時亮著。
+                kanbanOnly = false
+                appState.openShortcut(.calendar)
             }
             shortcutButton(
                 "Kanban", icon: "rectangle.split.3x1",
