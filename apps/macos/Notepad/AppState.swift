@@ -1381,7 +1381,7 @@ final class AppState: ObservableObject {
 
     private func restoreTodoChange(before: String, after: String) {
         // UndoManager 已取出這一步；寫不了時要告訴使用者，不能悄悄丟掉。
-        guard core != nil, !isSyncing else {
+        guard core != nil, !isTodoSyncBlocked else {
             presentError(message: "Couldn’t undo the todo change while syncing. Try again when sync finishes.")
             return
         }
@@ -1399,15 +1399,21 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 獨立待辦不是筆記，不必等編輯器的同步鎖或整理；核心儲存已與同步互斥。
+    /// 只看會發布變更的同步狀態，介面的停用狀態才會跟著更新。
+    private var isTodoSyncBlocked: Bool {
+        syncController?.status == .syncing
+    }
+
     private func performTodoWrite<Value: Sendable>(
         onSuccess: @escaping (Value) -> Void = { _ in },
         _ operation: @escaping @Sendable (NotepadCore) throws -> Value
     ) {
-        guard let core, !isWritingTodo, !isSyncing else { return }
+        guard let core, !isWritingTodo, !isTodoSyncBlocked else { return }
         isWritingTodo = true
         Task {
             defer { self.isWritingTodo = false }
-            guard self.core === core, !self.isSyncing else { return }
+            guard self.core === core, !self.isTodoSyncBlocked else { return }
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try operation(core) }
             }.value

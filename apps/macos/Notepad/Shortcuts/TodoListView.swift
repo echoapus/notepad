@@ -17,7 +17,7 @@ struct TodoListView: View {
     @FocusState private var isEditingText: Bool
 
     private var isReadOnly: Bool {
-        appState.isWritingTodo || appState.isSyncing || syncController.status == .syncing
+        appState.isWritingTodo || syncController.status == .syncing
     }
 
     var body: some View {
@@ -181,7 +181,7 @@ struct TodoCheckbox: View {
         .labelsHidden()
         .accessibilityLabel(Text(entry.item.text))
         .toggleStyle(.checkbox)
-        .disabled(appState.isWritingTodo || appState.isSyncing || syncController.status == .syncing)
+        .disabled(appState.isWritingTodo || syncController.status == .syncing)
     }
 }
 
@@ -237,7 +237,7 @@ private struct TodoDueButton: View {
                     Button("Set") { setDue(VaultDates.key(for: date, in: calendar)) }
                         .keyboardShortcut(.defaultAction)
                 }
-                .disabled(appState.isWritingTodo || appState.isSyncing || syncController.status == .syncing)
+                .disabled(appState.isWritingTodo || syncController.status == .syncing)
             }
             .padding()
             .frame(minWidth: 220)
