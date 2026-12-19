@@ -84,3 +84,6 @@ targets:
           ONLY_ACTIVE_ARCH: YES
         Release:
           ONLY_ACTIVE_ARCH: NO
+          # 一般 build 預設不移除符號，需開啟這項才會執行 strip（在簽章之前）
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_STYLE: all

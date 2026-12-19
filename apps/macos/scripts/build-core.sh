@@ -37,7 +37,8 @@ mkdir -p "$GENERATED_DIR" "$FRAMEWORKS_DIR"
     cd "$CORE_DIR"
     for target in "${TARGETS[@]}"; do
         echo "==> 編譯 notepad-ffi ($target, release)..."
-        cargo build -p notepad-ffi --release --target "$target"
+        # 只產生 staticlib：同時產生 rlib 時 Cargo 不會套用 LTO
+        cargo rustc -p notepad-ffi --lib --release --target "$target" --crate-type staticlib
     done
 )
 

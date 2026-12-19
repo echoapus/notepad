@@ -47,7 +47,7 @@ App Store and TestFlight distribution require Apple Developer Program membership
 
 ## Notebooks
 
-HamsterNut groups notes into notebooks. New notes are created at the root of `Documents/Notes`. When a device first opens a vault that groups notes by folder, it turns the folders into notebooks and leaves the note files in place.
+HamsterNut groups notes into notebooks. New notes are created at the root of `Documents/Notes`. Notes in subfolders stay in place and appear under **Unfiled** until you assign a notebook.
 
 ### Manual verification
 

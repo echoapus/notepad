@@ -855,7 +855,7 @@ fn is_conflict_date(date: &[u8]) -> bool {
         })
 }
 
-fn strip_english_conflict(title: &str) -> Option<&str> {
+fn conflict_original_title(title: &str) -> Option<&str> {
     let prefix = title.strip_suffix(')')?;
     let date_start = prefix.len().checked_sub(10)?;
     let date = prefix.as_bytes().get(date_start..)?;
@@ -864,15 +864,4 @@ fn strip_english_conflict(title: &str) -> Option<&str> {
     }
     let before_marker = prefix.get(..date_start)?.strip_suffix("(conflict ")?;
     Some(before_marker.strip_suffix(' ').unwrap_or(before_marker))
-}
-
-fn conflict_original_title(title: &str) -> Option<&str> {
-    strip_english_conflict(title).or_else(|| {
-        title.rmatch_indices("(衝突 ").find_map(|(start, marker)| {
-            let suffix = &title.as_bytes()[start + marker.len()..];
-            let date = suffix.get(..10)?;
-            (suffix.get(10) == Some(&b')') && is_conflict_date(date))
-                .then(|| title[..start].strip_suffix(' ').unwrap_or(&title[..start]))
-        })
-    })
 }

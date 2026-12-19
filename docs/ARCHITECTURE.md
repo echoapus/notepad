@@ -47,7 +47,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 | 項目 | 決定 | 理由 |
 |---|---|---|
 | 編輯模式 | 原始 Markdown＋語法上色＋格式指令與快捷鍵 | 好讀、好操作，不用記 Markdown 語法 |
-| 介面語言 | macOS、iOS、Windows、共用預覽、Rust 錯誤訊息與 CLI 輸出使用英文。App 顯示名稱為 `HamsterNut`；舊版空白資料夾移轉沿用「未命名」（5.4） | 各平台的 App 標籤、選單、預設名稱與日期顯示一致 |
+| 介面語言 | macOS、iOS、Windows、共用預覽、Rust 錯誤訊息與 CLI 輸出使用英文。App 顯示名稱為 `HamsterNut` | 各平台的 App 標籤、選單、預設名稱與日期顯示一致 |
 | 看板 | 一般 Markdown 筆記以 front matter 的 `kanban: true` 標記。欄是 `##` 標題，卡片是欄內的頂層待辦項目。新看板的初始欄名可自訂，預設為 `To Do`、`In Progress`、`Done` | 沿用筆記的編輯、儲存與同步流程 |
 | 待辦與行事曆 | 待辦筆記以 front matter 的 `todo: true` 標記，每日筆記以 `daily: YYYY-MM-DD` 標記。macOS 沒有 Todo 介面，待辦筆記當一般筆記編輯。行事曆顯示筆記活動及每日筆記，iOS 與 Windows 另顯示到期待辦 | 沿用筆記的編輯、儲存、同步與三方合併。各平台介面見 3.8、10.2、10.4 與第 13 章 |
 | 預覽模式 | 按按鈕切換；Rust 把 Markdown 轉成 HTML，放進 webview 顯示 | App 與 CLI 共用 HTML／CSS |
@@ -68,7 +68,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 | 筆記檔名 | ULID，例如 `01JE8Z3KXQ7M2T5V9B4N6R8WCD.md`；建立後永不改變 | 不重複、含建立時間可排序；改標題不影響同步 |
 | 標題與建立時間 | 存在檔案開頭的 front matter（`title`、`created`） | 檔案系統的建立時間在同步後不可靠 |
 | 筆記本 | App 內的分類，不對應實體資料夾：新筆記建在 Vault 根目錄，舊筆記可留在原資料夾，位置不影響分組；front matter 的 `notebook` 記筆記本 ULID；每個筆記本是 `.notebooks/<ULID>.md` 一個小檔（見 5.3） | 改名只改一個檔案；搬移只改一篇筆記的一行；同步衝突最少（參考 Joplin） |
-| 標籤 | 暫不做；之後在 front matter 加 `tags`，不需移轉 | 先解決筆記本 |
+| 標籤 | 暫不做；之後在 front matter 加 `tags` | 先解決筆記本 |
 | 換行與編碼 | 一律 UTF-8（不加 BOM）＋LF；讀到 CRLF 或 BOM 時自動轉換 | 避免三方合併把每一行都當成有修改 |
 | 圖片存放 | `assets/<筆記ULID>/<檔名>.<副檔名>` | 預設使用 ULID，亦可用日期時間或筆記標題；刪除筆記時可一起處理 |
 | 未使用的圖片 | 設定中的 `Clean Up Unused Images…` 列出清單，確認後移到垃圾桶 | 不會在編輯途中誤刪 |
@@ -319,11 +319,11 @@ fn main() {
 
 | 模組 | 負責 | 主要套件 |
 |---|---|---|
-| `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter（手寫解析 `title`、`created`、`notebook`）；UTF-8＋LF 正規化與原子寫入；筆記本（`.notebooks/`）與資料夾移轉；垃圾桶（移入、救回、逐筆永久刪除、30 天清理）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` |
+| `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter（手寫解析 `title`、`created`、`notebook`）；UTF-8＋LF 正規化與原子寫入；筆記本（`.notebooks/`）；垃圾桶（移入、救回、逐筆永久刪除、30 天清理）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` |
 | `index` | SQLite：筆記清單、標題、單行正文摘要、建立時間、修改時間、雜湊值、同步狀態、看板／待辦／每日筆記標記、所屬筆記本；可刪除重建 | `rusqlite` 0.44（`bundled`）、`time` |
 | `todo` | 辨識待辦清單筆記（`todo: true`）與每日筆記（`daily: YYYY-MM-DD`）；解析與編輯待辦項目、到期日；保留原始 Markdown | `pulldown-cmark` |
 | `kanban` | 辨識看板筆記、解析與編輯欄及卡片、擷取卡片連結；保留原始 Markdown | `pulldown-cmark` |
-| `merge` | 三方合併文字；產生衝突副本標題 `<title> (conflict YYYY-MM-DD)`，由 FFI 辨識新舊命名 | `diffy` |
+| `merge` | 三方合併文字；產生衝突副本標題 `<title> (conflict YYYY-MM-DD)`，由 FFI 辨識 | `diffy` |
 | `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；單檔純大小寫更名；排程（5 秒延遲、可設定的週期）；`Credentials` 帳密存取 | `reqwest`、`rustls` 0.23.49（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（macOS、Windows）、`keyring-core` ＋ `apple-native-keyring-store`（iOS） |
 | `markdown` | Markdown 轉 HTML（略過 front matter，支援 wiki 連結）；` ```mermaid ` → `<pre class="mermaid">`；code box（語言標籤＋複製按鈕，交給 `codehl` 上色）；相對路徑改成 `vault://`；原始 HTML 一律跳脫、`javascript:` 連結失效 | `pulldown-cmark` |
 | `highlight` | 編輯模式上色區段與 code box 範圍，位置用 **UTF-16**；code box 內容交給 `codehl` | `pulldown-cmark`（`into_offset_iter`） |
@@ -374,7 +374,7 @@ MyNotes/                                   ← Vault（使用者自選位置；�
 ├── 01JE9A0B1C2D3E4F5G6H7J8K9M.md          ← front matter 有 notebook: 01JF3K…
 ├── .notebooks/                            ← 筆記本（會同步）
 │   └── 01JF3K2M4N6P8Q0R2S4T6V8W0X.md       ← 一個筆記本一個檔案
-├── 工作/                                  ← 舊版的資料夾（移轉後保留，不影響分組）
+├── 工作/                                  ← 使用者自行建立的資料夾（不影響分組，見 5.4）
 │   └── 01JE7X…….md
 ├── assets/                                ← 圖片／附件
 │   ├── 01JE8Z3KXQ7M2T5V9B4N6R8WCD/         ← 依筆記 ULID 分資料夾
@@ -385,11 +385,10 @@ MyNotes/                                   ← Vault（使用者自選位置；�
 │   └── assets/01JE7Y……/                     ← 連同它的圖片
 └── .notepad/                              ← App 內部資料（不同步，可刪除重建）
     ├── index.sqlite                       ← schema v6，索引與同步狀態
-    ├── notebooks-migrated                 ← 這台裝置已完成資料夾移轉（5.4）
     └── base/                              ← 上次同步的版本（三方合併用）
 ```
 
-SQLite 索引的 schema v4 增加 `is_todo` 與 `daily`，v5 增加 `is_pinned`，v6 增加 `excerpt`。v3 至 v5 索引在交易中原地移轉，從現有筆記補值、移除已失效的筆記索引，保留有效項目的 `sync_state`。更早版本的索引從 Vault 重建。
+SQLite 索引只是快取：schema 版本較舊時直接重建，不做移轉；版本較新時回報錯誤。
 
 `excerpt` 取自 front matter 後的第一行非空白正文，略過與筆記標題相同的開頭標題及程式碼圍欄，圍欄內的文字可納入摘要。摘要移除簡單 Markdown 格式、合併空白，最多保留 80 個 Unicode 字元。看板及空白正文的摘要為空字串。儲存、匯入及同步更新索引時一併重算，列表可直接從同一筆 SQLite 查詢取得摘要。
 
@@ -415,7 +414,7 @@ notebook: 01JF3K2M4N6P8Q0R2S4T6V8W0X
 - `todo: true`：待辦清單筆記（頂層 front matter 鍵，值可加引號與行尾 `#` 註解，見 5.7）
 - `daily: YYYY-MM-DD`：該日的每日筆記（頂層 front matter 鍵，值可加引號與行尾 `#` 註解，見 3.8）
 - `pinned: true`：釘選的筆記，列表中排在最前（頂層 front matter 鍵）
-- 不認得的欄位原樣保留（之後的 `tags` 等欄位不會被舊版 App 洗掉）
+- 不認得的欄位原樣保留（例如其他 App 寫入的 `tags`）
 - 三平台預設折疊已閉合的 front matter。預覽省略 front matter。條件儲存正文時，具有效標題及建立時間的未修改 front matter 會依既有 UTF-8＋LF 正規化規則保留原有位元組。
 - 用其他 App 建立、沒有 front matter 的 `.md` 檔：標題用第一個 `#` 標題或檔名，建立時間用檔案時間；第一次在本 App 編輯時補上 front matter
 
@@ -436,18 +435,11 @@ created: 2026-12-12T10:00:00+08:00
 - 合併筆記本：把 A 的筆記全部改成 B，再刪除 A
 - 筆記指向不存在的筆記本（例如另一台裝置刪了筆記本、救回的筆記原筆記本已刪除）：顯示在「Unfiled」，不修改檔案；同一個筆記本檔案之後同步回來時自動歸位
 
-### 5.4 從資料夾移轉（一次性）
+### 5.4 資料夾裡的筆記
 
-早期版本用實體資料夾當筆記本。每台裝置第一次開啟 Vault 時（`.notepad/notebooks-migrated` 不存在），核心檢查根目錄以外（不含 `assets/`、`.trash/`、`.notebooks/`、`.notepad/`）的資料夾：
-
-1. 每個直接含筆記、或是空的資料夾，對應一個筆記本，名稱為相對路徑（巢狀以 `/` 連接，例如 `工作/會議`；去掉前後空白，空白名稱改為「未命名」）。已有同名筆記本（不分大小寫）就沿用；否則建立新的，**ID 由資料夾路徑算出固定值**，所以兩台裝置各自移轉會得到同一個筆記本
-2. 資料夾裡還沒有 `notebook` 的筆記補上 `notebook`。**檔案留在原位不搬動**：筆記本與位置無關，不搬檔案就不會在同步上產生搬移、誤判大量刪除，舊連結與外部檔名的 ID 也維持不變；新筆記一律建在根目錄
-3. 刪除空的資料夾
-4. 寫入 `.notepad/notebooks-migrated`，之後不再執行（不會把使用者改成「Unfiled」的筆記歸回去）。中斷時標記還沒寫入，下次開啟重跑；每一步都可重跑
-
-- 空白資料夾名稱沿用舊版的「未命名」，以維持既有的筆記本 ID。兩台裝置寫入相同的 `notebook` 值，避免移轉本身造成合併衝突
-- 救回垃圾桶中、移轉前從資料夾刪除的筆記時，以同樣規則補上 `notebook`
-- 舊版若剛好有名為 `.notebooks` 的資料夾：裡面有內文的 `.md` 視為筆記，移到根目錄並歸入「.notebooks」筆記本；`.notebooks/` 裡只有 front matter、內文空白的 `<ULID>.md` 才是筆記本
+- 資料夾不對應筆記本。放在一般資料夾（不含 `assets/` 與 `.` 開頭的保留資料夾）裡的 `.md` 照常列出；front matter 沒有 `notebook` 時歸在 `Unfiled`，檔案留在原位
+- App 新增的筆記一律建在根目錄
+- `.notebooks/` 裡只有 front matter、內文空白的 `<ULID>.md` 才是筆記本
 
 ### 5.5 刪除與垃圾桶
 
@@ -600,7 +592,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 
 ## 9. 驗收重點
 
-平台操作與安裝步驟維護於各平台 README。涉及既有 Vault 的資料夾移轉、同步、衝突處理或刪除時，先以 Vault 副本驗證並保留原始資料備份。
+平台操作與安裝步驟維護於各平台 README。涉及既有 Vault 的同步、衝突處理或刪除時，先以 Vault 副本驗證並保留原始資料備份。
 
 ---
 
@@ -775,6 +767,8 @@ CI 建置暫停中，目前沒有可下載的安裝程式。從原始碼建置�
 | 2026-12-19 | 移除 Linux 版 App：刪除 `.deb` 建置、Tauri 的 Linux 分支、Secret Service 帳密儲存與 `check_webdav_password`。Rust 核心仍在 Ubuntu CI 測試。 |
 | 2026-12-19 | Windows 版暫停開發，程式與 CI 建置凍結。 |
 | 2026-12-19 | 全面更新文件：移除過時說法、測試數量與已被取代的變更紀錄。 |
+| 2026-12-19 | 移除舊版相容程式：資料夾轉筆記本、索引原地升級、預覽字級沿用及中文衝突標題。修正 iOS 關閉筆記後編輯器可能無法釋放、macOS 看板復原記錄的循環參照；清除沒有使用的程式。 |
+| 2026-12-19 | 縮小 macOS App：Release 移除符號表，Rust 核心啟用 LTO。 |
 
 ---
 

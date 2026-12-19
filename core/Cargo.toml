@@ -11,6 +11,11 @@ license = "GPL-3.0-or-later"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 
+# 縮小 App 體積
+[profile.release]
+lto = true
+codegen-units = 1
+
 # 降低編譯記憶體用量（小機器）
 [profile.dev]
 debug = "line-tables-only"

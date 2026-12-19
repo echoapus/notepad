@@ -831,9 +831,9 @@ private struct NoteRowView: View {
     }
 
     private var isConflictCopy: Bool {
-        // \z 確保英文標記位於標題的絕對結尾。
+        // \z 確保標記位於標題的絕對結尾。
         note.title.range(
-            of: #"\(conflict [0-9]{4}-[0-9]{2}-[0-9]{2}\)\z|\(衝突 [0-9]{4}-[0-9]{2}-[0-9]{2}\)"#,
+            of: #"\(conflict [0-9]{4}-[0-9]{2}-[0-9]{2}\)\z"#,
             options: .regularExpression
         ) != nil
     }

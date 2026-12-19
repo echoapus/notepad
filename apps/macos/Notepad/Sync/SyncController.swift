@@ -8,7 +8,6 @@ final class SyncController: ObservableObject {
     }
 
     @Published private(set) var status: Status = .idle
-    @Published private(set) var lastReport: SyncReport?
     @Published private(set) var lastSyncDate: Date?
     @Published private(set) var conflicts: [ConflictInfo] = []
     @Published private(set) var isEnabled = false
@@ -94,8 +93,6 @@ final class SyncController: ObservableObject {
         let fingerprint: UInt64
     }
 
-    var onSyncFinished: ((SyncReport) -> Void)?
-
     private var core: NotepadCore?
     private var settings = SyncSettings()
     private var generation: UInt64 = 0
@@ -147,10 +144,8 @@ final class SyncController: ObservableObject {
             conflicts = []
         }
         if !sameVault || !sameTarget {
-            lastReport = nil
             lastSyncDate = nil
             clearPendingDeletion()
-            dismissedDeletionFingerprints.removeAll()
             status = .idle
         }
 
@@ -177,13 +172,11 @@ final class SyncController: ObservableObject {
             case .started:
                 self.status = .syncing
             case .finished(let report):
-                self.lastReport = report
                 self.lastSyncDate = Date(timeIntervalSince1970: TimeInterval(report.finishedUnix))
                 self.status = .idle
                 if let core = self.core {
                     self.refreshConflicts(core: core)
                 }
-                self.onSyncFinished?(report)
             case .failed(let error):
                 self.handleFailure(error)
             }
@@ -212,13 +205,11 @@ final class SyncController: ObservableObject {
     func stop() {
         stopScheduler()
         clearPendingDeletion()
-        dismissedDeletionFingerprints.removeAll()
         status = .idle
         core = nil
         settings = SyncSettings()
         isEnabled = false
         isVaultInTrash = false
-        lastReport = nil
         lastSyncDate = nil
         conflicts = []
     }
@@ -265,11 +256,9 @@ final class SyncController: ObservableObject {
                 }.value
                 guard let self, self.generation == generation else { return }
                 self.clearPendingDeletion()
-                self.lastReport = report
                 self.lastSyncDate = Date(timeIntervalSince1970: TimeInterval(report.finishedUnix))
                 self.status = .idle
                 self.refreshConflicts(core: core)
-                self.onSyncFinished?(report)
                 self.startScheduler(core: core, triggerImmediately: false)
             } catch {
                 guard let self, self.generation == generation else { return }
@@ -292,6 +281,7 @@ final class SyncController: ObservableObject {
     private func clearPendingDeletion() {
         pendingDeletion = nil
         deletionAlert = nil
+        dismissedDeletionFingerprints.removeAll()
     }
 
     private func handleFailure(_ error: Error) {
@@ -322,14 +312,6 @@ final class SyncController: ObservableObject {
     func noteEdited() {
         guard isRunning else { return }
         core?.notifyEdited()
-    }
-
-    func refreshConflicts() {
-        guard let core else {
-            conflicts = []
-            return
-        }
-        refreshConflicts(core: core)
     }
 
     func refreshConflicts(core: NotepadCore) {

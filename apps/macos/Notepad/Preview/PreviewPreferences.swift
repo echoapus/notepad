@@ -5,22 +5,16 @@ struct PreviewPreferences: Equatable {
     var size: Double
     var width: String
 
-    static func load(defaults: UserDefaults = .standard, legacySize: Double) -> Self {
+    static func load(defaults: UserDefaults = .standard) -> Self {
         let font = defaults.string(forKey: "previewFont") ?? "system"
         let width = defaults.string(forKey: "previewWidth") ?? "medium"
-        let storedSize = (defaults.object(forKey: "previewFontSize") as? NSNumber)?.doubleValue
-        let rawSize = storedSize ?? legacySize
+        let rawSize = (defaults.object(forKey: "previewFontSize") as? NSNumber)?.doubleValue ?? 17
         let size = rawSize.isFinite ? min(max(rawSize, 10), 34) : 17
-        let preferences = Self(
+        return Self(
             font: ["system", "serif", "monospace"].contains(font) ? font : "system",
             size: (size * 10).rounded() / 10,
             width: ["narrow", "medium", "wide", "full"].contains(width) ? width : "medium"
         )
-        // Persist the inherited size immediately so later editor changes cannot affect it.
-        if storedSize == nil {
-            preferences.save(defaults: defaults)
-        }
-        return preferences
     }
 
     func save(defaults: UserDefaults = .standard) {

@@ -6,9 +6,6 @@ struct TrashView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
 
-    private let coreOverride: NotepadCore?
-    private let onChanged: (() -> Void)?
-
     @State private var entries: [TrashEntry] = []
     @State private var isLoading: Bool = false
     @State private var restoringID: String?
@@ -21,13 +18,8 @@ struct TrashView: View {
     @State private var errorMessage: String?
     @State private var statusMessage: String?
 
-    init(core: NotepadCore? = nil, onChanged: (() -> Void)? = nil) {
-        self.coreOverride = core
-        self.onChanged = onChanged
-    }
-
     private var activeCore: NotepadCore? {
-        coreOverride ?? appState.core
+        appState.core
     }
 
     private var activeCoreID: ObjectIdentifier? {
@@ -273,7 +265,7 @@ struct TrashView: View {
                 guard activeCore === core else { return }
                 entries.removeAll { $0.id == entryID }
                 statusMessage = "Restored “\(title)”."
-                notifyChanged()
+                appState.handleTrashChanged()
             } catch {
                 guard activeCore === core else { return }
                 errorMessage = formatError(error, fallback: "Couldn’t restore “\(title)”.")
@@ -296,7 +288,7 @@ struct TrashView: View {
                 guard activeCore === core else { return }
                 entries = []
                 statusMessage = "Permanently deleted \(count) \(count == 1 ? "item" : "items")."
-                notifyChanged()
+                appState.handleTrashChanged()
             } catch {
                 guard activeCore === core else { return }
                 errorMessage = formatError(error, fallback: "Couldn’t empty Trash. Try again later.")
@@ -327,20 +319,12 @@ struct TrashView: View {
                 guard activeCore === core else { return }
                 entries.removeAll { $0.id == id }
                 statusMessage = "Permanently deleted “\(title)”."
-                notifyChanged()
+                appState.handleTrashChanged()
                 await loadEntries()
             } catch {
                 guard activeCore === core else { return }
                 errorMessage = formatError(error, fallback: "Couldn’t delete “\(title)”.")
             }
-        }
-    }
-
-    private func notifyChanged() {
-        if let onChanged {
-            onChanged()
-        } else if coreOverride == nil {
-            appState.reloadTree()
         }
     }
 

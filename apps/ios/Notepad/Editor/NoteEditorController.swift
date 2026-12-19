@@ -1247,7 +1247,7 @@ final class NoteEditorController: ObservableObject {
         guard case .Io(let message) = error as? CoreError else {
             return false
         }
-        return message.hasPrefix("This note was modified elsewhere.") || message.contains("已在其他位置修改")
+        return message.hasPrefix("This note was modified elsewhere.")
     }
 
     // MARK: - Highlighting & Word Stats

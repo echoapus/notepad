@@ -35,16 +35,10 @@ struct SettingsView: View {
     @State private var isConfirmingReset = false
     @State private var trashConfirmationCore: NotepadCore?
 
-    private let changeVault: (() -> Void)?
-
     private static let themesByFamily = Dictionary(grouping: listThemes(), by: \.family)
     private static let fontFamilies = NSFontManager.shared.availableFontFamilies
         .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     private static let languages = listLanguages()
-
-    init(changeVault: (() -> Void)? = nil) {
-        self.changeVault = changeVault
-    }
 
     var body: some View {
         TabView(selection: $appState.settingsTab) {
@@ -286,11 +280,7 @@ struct SettingsView: View {
                 ))
             }
             Button("Change Location…") {
-                if let changeVault {
-                    changeVault()
-                } else {
-                    appState.chooseVault()
-                }
+                appState.chooseVault()
             }
             .disabled(isWorkingOnVault)
 

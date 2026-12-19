@@ -90,10 +90,6 @@ impl Vault {
         for dir in ["assets", ".trash", ".notepad"] {
             disk::create_dir_all(vault.path(Path::new(dir))?)?;
         }
-        {
-            let _guard = vault.lock()?;
-            vault.migrate_folders()?;
-        }
         vault.purge_trash(now)?;
         Ok(vault)
     }
@@ -574,7 +570,7 @@ pub fn note_id(path: &Path) -> NoteId {
 }
 
 /// A reproducible ID (timestamp bits zero) derived from text.
-pub(crate) fn hashed_id(text: &str) -> NoteId {
+fn hashed_id(text: &str) -> NoteId {
     let hash = text
         .bytes()
         .fold(0x6c62272e07bb014262b821756295c58du128, |hash, byte| {

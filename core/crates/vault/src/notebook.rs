@@ -1,16 +1,13 @@
 //! App-level notebooks: `.notebooks/<ULID>.md` files referenced by a note's `notebook` field.
 
-use std::collections::BTreeSet;
 use std::fs as disk;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::front_matter::{replace_notebook, FrontMatter};
-use crate::{canonical_id, fs, hashed_id, is_markdown, normalize, portable_path, stem, timestamp};
-use crate::{Error, NoteId, Result, Vault};
+use crate::{canonical_id, fs, normalize, timestamp, Error, NoteId, Result, Vault};
 
 pub(crate) const NOTEBOOKS: &str = ".notebooks";
-const MIGRATED: &str = ".notepad/notebooks-migrated";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Notebook {
@@ -25,17 +22,6 @@ fn notebook_path(id: NoteId) -> PathBuf {
 
 fn same_name(left: &str, right: &str) -> bool {
     left.to_lowercase() == right.to_lowercase()
-}
-
-/// Notebook name for a legacy folder path such as `工作/會議`.
-fn folder_name(folder: &Path) -> String {
-    let name = portable_path(folder).trim().to_owned();
-    if name.is_empty() {
-        // Legacy migration fallback hashed into the persisted notebook ID; do not translate.
-        "未命名".into()
-    } else {
-        name
-    }
 }
 
 /// A notebook definition is front matter with an empty body; anything else is a note.
@@ -182,7 +168,7 @@ impl Vault {
         self.set_notebook(&self.locate(id)?, notebook)
     }
 
-    pub(crate) fn set_notebook(&self, path: &Path, notebook: Option<NoteId>) -> Result<()> {
+    fn set_notebook(&self, path: &Path, notebook: Option<NoteId>) -> Result<()> {
         let note = self.read_path(path)?;
         let id = notebook.map(|id| id.to_string()).unwrap_or_default();
         if note.notebook == id {
@@ -193,102 +179,5 @@ impl Vault {
             FrontMatter::parse(&note.text).serialize_with(&note.title, &note.created, Some(&id))
         });
         Ok(fs::atomic_write(&self.path(path)?, text.as_bytes())?)
-    }
-
-    /// The notebook for a legacy folder: an existing one with the same name, else one whose
-    /// ID derives from the name so every device migrating on its own creates the same file.
-    pub(crate) fn legacy_notebook(
-        &self,
-        folder: &Path,
-        known: &mut Vec<Notebook>,
-    ) -> Result<NoteId> {
-        let name = folder_name(folder);
-        if let Some(found) = known.iter().find(|n| same_name(&n.title, &name)) {
-            return Ok(found.id);
-        }
-        let id = hashed_id(&format!("notebook:{}", name.to_lowercase()));
-        let notebook = match self.read_definition(id)? {
-            Some(notebook) => notebook,
-            None => {
-                // A fixed creation time keeps the file identical across devices.
-                let created = timestamp(SystemTime::UNIX_EPOCH);
-                self.write_notebook(id, &name, &created)?;
-                Notebook {
-                    id,
-                    title: name,
-                    created,
-                }
-            }
-        };
-        known.push(notebook);
-        Ok(id)
-    }
-
-    /// One-time switch from physical folders to notebooks (ARCHITECTURE 5.4). Files stay
-    /// in place. Callers hold the vault lock.
-    pub(crate) fn migrate_folders(&self) -> Result<()> {
-        let marker = self.path(Path::new(MIGRATED))?;
-        if marker.try_exists()? {
-            return Ok(());
-        }
-        let mut known = self.list_notebooks()?;
-        self.migrate_legacy_notebooks_folder(&mut known)?;
-        let entries = fs::walk(self.root(), &["assets", ".trash", NOTEBOOKS])?;
-        let parents: BTreeSet<&Path> = entries
-            .iter()
-            .filter_map(|(path, _)| path.parent())
-            .collect();
-        for (path, is_dir) in &entries {
-            if *is_dir {
-                if !parents.contains(path.as_path()) {
-                    self.legacy_notebook(path, &mut known)?;
-                }
-                continue;
-            }
-            let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-                continue;
-            };
-            if is_markdown(path) && self.read_path(path)?.notebook.is_empty() {
-                let notebook = self.legacy_notebook(parent, &mut known)?;
-                self.set_notebook(path, Some(notebook))?;
-            }
-        }
-        // Children sort after their parents, so reverse order empties the deepest first.
-        for (path, is_dir) in entries.iter().rev() {
-            let full = self.path(path)?;
-            if *is_dir && disk::read_dir(&full)?.next().is_none() {
-                disk::remove_dir(full)?;
-            }
-        }
-        Ok(fs::atomic_write(&marker, b"1\n")?)
-    }
-
-    /// Before M7 `.notebooks` was an ordinary folder. Its notes move to the root so the
-    /// reserved directory only holds notebook definitions.
-    fn migrate_legacy_notebooks_folder(&self, known: &mut Vec<Notebook>) -> Result<()> {
-        let directory = self.path(Path::new(NOTEBOOKS))?;
-        if !directory.is_dir() {
-            return Ok(());
-        }
-        for (path, is_dir) in fs::walk(&directory, &[])? {
-            let relative = Path::new(NOTEBOOKS).join(&path);
-            if is_dir || !is_markdown(&path) {
-                continue;
-            }
-            let id = canonical_id(stem(&path)).filter(|id| path == Path::new(&format!("{id}.md")));
-            let is_definition = match id {
-                Some(id) => self.read_definition(id)?.is_some(),
-                None => false,
-            };
-            let target = self.path(Path::new(path.file_name().expect("note file name")))?;
-            // shortcut: a root file with the same name keeps the note hidden; rename it by hand.
-            if is_definition || target.try_exists()? {
-                continue;
-            }
-            let notebook = self.legacy_notebook(Path::new(NOTEBOOKS), known)?;
-            self.set_notebook(&relative, Some(notebook))?;
-            disk::rename(self.path(&relative)?, target)?;
-        }
-        Ok(())
     }
 }

@@ -211,11 +211,6 @@ fn resolve_syntax(lang: &str) -> Option<(&'static SyntaxReference, &'static Synt
         .map(|s| (s, ss))
 }
 
-/// 檢查語言名稱是否能解析到內建語法。
-pub fn is_language_supported(lang: &str) -> bool {
-    resolve_syntax(lang).is_some()
-}
-
 /// 為編輯器計算程式碼上色區段，所有位置皆以 UTF-16 code unit 計。
 ///
 /// 未知或未指定的語言不會 panic，會回傳空清單（由編輯器以純等寬樣式顯示）。

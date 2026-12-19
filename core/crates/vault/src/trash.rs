@@ -253,17 +253,6 @@ impl Vault {
         }
         operation.0.push(Step::Remove(item.metadata_path()));
         operation.run(self)?;
-        // Notes trashed from a folder before M7 have no notebook yet (ARCHITECTURE 5.4).
-        let folder = item
-            .original_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty());
-        if let (false, Some(folder)) = (item.is_image, folder) {
-            if self.read_path(&original)?.notebook.is_empty() {
-                let notebook = self.legacy_notebook(folder, &mut self.list_notebooks()?)?;
-                self.set_notebook(&original, Some(notebook))?;
-            }
-        }
         Ok(original)
     }
 

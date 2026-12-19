@@ -59,9 +59,7 @@ struct ContentView: View {
                 """)
         }
         .sheet(isPresented: $appState.isShowingTrash) {
-            TrashView {
-                appState.handleTrashChanged()
-            }
+            TrashView()
             .environmentObject(appState)
         }
         .sheet(isPresented: $appState.isShowingQuickOpen, onDismiss: {

@@ -148,7 +148,7 @@ struct NotepadApp: App {
         }
 
         Settings {
-            SettingsView(changeVault: { appState.chooseVault() })
+            SettingsView()
                 .environmentObject(appState)
                 .environmentObject(syncController)
                 .preferredColorScheme(appState.preferredColorScheme)

@@ -43,7 +43,7 @@ pub struct NotepadCore { /* Vault + Index（Mutex）+ 自動同步狀態 */ }
 #[uniffi::export]
 impl NotepadCore {
     #[uniffi::constructor]
-    pub fn open(vault_path: String) -> Result<Arc<Self>, CoreError>;   // 不存在的資料夾會建立；會先執行一次性的資料夾移轉（ARCHITECTURE 5.4）
+    pub fn open(vault_path: String) -> Result<Arc<Self>, CoreError>;   // 不存在的資料夾會建立
     pub fn vault_path(&self) -> String;
 
     // 筆記本（ARCHITECTURE 5.3）。notebook 參數一律是筆記本 ULID；"" = Unfiled（未分類）
@@ -86,7 +86,7 @@ impl NotepadCore {
     pub fn empty_trash(&self) -> Result<u32, CoreError>;
     pub fn purge_trash(&self) -> Result<u32, CoreError>;                                         // 清掉超過 30 天的；App 啟動時呼叫
 
-    // 衝突副本（標題以「(conflict YYYY-MM-DD)」結尾的筆記；亦相容舊版標題含「(衝突 YYYY-MM-DD)」）
+    // 衝突副本（標題以「(conflict YYYY-MM-DD)」結尾的筆記）
     pub fn conflicts(&self) -> Result<Vec<ConflictInfo>, CoreError>;
 
     // 檔案監看：外部程式修改 Vault 時通知（例如其他編輯器）

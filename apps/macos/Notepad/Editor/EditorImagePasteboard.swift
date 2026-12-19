@@ -38,11 +38,6 @@ enum EditorImagePasteboard {
         return pasteboard.availableType(from: rasterPasteboardTypes) != nil
     }
 
-    /// 讀取剪貼簿或拖放事件中的所有圖片檔案網址
-    static func imageFileURLs(from pasteboard: NSPasteboard) -> [URL] {
-        readFileURLs(from: pasteboard).filter { isImageFileURL($0) }
-    }
-
     /// 擷取可匯入的圖片負載；若非圖片（例如一般純文字或非圖片檔案）回傳 `nil` 讓編輯器走純文字流程
     static func extractPayload(from pasteboard: NSPasteboard) -> EditorImagePayload? {
         // 優先處理檔案網址（例如從 Finder 複製或拖放圖片檔），避免誤取 Finder 檔案圖示

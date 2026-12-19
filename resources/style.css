@@ -428,18 +428,6 @@ pre.mermaid svg {
   margin: 0 auto;
 }
 
-/* Mermaid 佔位提示（未打包 mermaid.min.js 時） */
-.mermaid-notice {
-  margin: 1.5em auto;
-  padding: 1rem 1.25rem;
-  background-color: var(--mermaid-bg);
-  border: 1px dashed var(--border);
-  border-radius: 8px;
-  color: var(--muted);
-  text-align: center;
-  font-size: 0.9rem;
-}
-
 /* Mermaid 單區塊渲染錯誤提示（不中斷整頁） */
 .mermaid-error {
   margin: 1.5em auto;
@@ -568,7 +556,6 @@ pre.mermaid svg {
 
   .codebox,
   pre.mermaid,
-  .mermaid-notice,
   .mermaid-error,
   blockquote,
   img,

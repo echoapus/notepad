@@ -498,10 +498,11 @@ struct NoteScreen: View {
             core: core,
             themeID: resolvedThemeID,
             fontSize: model.editorFontSize,
-            onSaved: { summary in
+            // 只捕捉 model：捕捉整個畫面會連同 controller 一起留住，關閉筆記後無法釋放。
+            onSaved: { [model = model] summary in
                 model.noteSaved(summary)
             },
-            onError: { error in
+            onError: { [model = model] error in
                 model.report(error)
             }
         )

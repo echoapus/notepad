@@ -78,47 +78,6 @@ fn notebook_rename_races_note_move_and_conflicts_keep_the_last_sync() {
 }
 
 #[test]
-fn devices_migrating_the_same_folders_converge_without_deletions() {
-    let pair = Fixture::new();
-    let id = NoteId::generate();
-    fs::create_dir(pair.a.root().join("工作")).unwrap();
-    fs::write(
-        pair.a.root().join(format!("工作/{id}.md")),
-        "---\ntitle: 週會\n---\n",
-    )
-    .unwrap();
-    sync(&pair.a, &pair.remote).unwrap();
-    sync(&pair.b, &pair.remote).unwrap();
-
-    // Both devices upgrade and migrate on their own.
-    let reopen = |vault: &Vault| {
-        fs::remove_file(vault.root().join(".notepad/notebooks-migrated")).unwrap();
-        Vault::open(vault.root()).unwrap()
-    };
-    let (a, b) = (reopen(&pair.a), reopen(&pair.b));
-    let limit = DeletionLimit {
-        percent: 1,
-        min_files: 1,
-    };
-    for vault in [&a, &b, &a] {
-        let report = sync_with(vault, &pair.remote, Deletions::Ask, limit).unwrap();
-        assert!(report.conflicts.is_empty());
-    }
-    for vault in [&a, &b] {
-        let note = vault.read_note(id).unwrap();
-        assert_eq!(note.path, Path::new("工作").join(format!("{id}.md")));
-        assert_eq!(
-            vault
-                .read_notebook(note.notebook.parse().unwrap())
-                .unwrap()
-                .title,
-            "工作"
-        );
-        assert_eq!(vault.list_notebooks().unwrap().len(), 1);
-    }
-}
-
-#[test]
 fn propagates_new_note_and_checkpoints_index_and_base() {
     let pair = Fixture::new();
     let id = pair.seed("original\n");

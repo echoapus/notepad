@@ -277,8 +277,6 @@ enum CodeFenceHelper {
     struct OpeningFenceInfo {
         let indent: String
         let fence: String
-        let fenceChar: Character
-        let fenceLength: Int
         let isUnclosedInDocument: Bool
     }
 
@@ -371,8 +369,6 @@ enum CodeFenceHelper {
                     return OpeningFenceInfo(
                         indent: opened.indent,
                         fence: String(repeating: opened.char, count: opened.len),
-                        fenceChar: opened.char,
-                        fenceLength: opened.len,
                         isUnclosedInDocument: !hasClosingAhead
                     )
                 }
@@ -488,16 +484,6 @@ enum CodeFenceHelper {
             return nil
         }
         return (replaceRange, replacement)
-    }
-
-    /// 改寫開頭圍欄行的語言標記（保留前導縮排與圍欄符號）
-    static func rewrittenOpeningFenceLine(_ line: String, newLanguage: String) -> String {
-        let trimmedLang = newLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let parsed = parseOpeningFence(line) {
-            let fence = String(repeating: parsed.char, count: parsed.len)
-            return "\(parsed.indent)\(fence)\(trimmedLang)"
-        }
-        return "```\(trimmedLang)"
     }
 
     // MARK: - Line Scanning Helpers
@@ -622,11 +608,6 @@ enum CodeFenceHelper {
             }
         }
         return contentLen
-    }
-
-    private static func lineContentWithoutNewline(in text: NSString, lineRange: NSRange) -> String {
-        let len = lineContentLengthWithoutNewline(in: text, lineRange: lineRange)
-        return text.substring(with: NSRange(location: lineRange.location, length: len))
     }
 
     private static func hasClosingFence(

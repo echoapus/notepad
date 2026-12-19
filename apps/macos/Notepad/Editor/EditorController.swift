@@ -817,7 +817,7 @@ final class EditorController: ObservableObject {
                 selStart: 0,
                 selEnd: 0
             )
-            undoManager.registerUndo(withTarget: self) { target in
+            undoManager.registerUndo(withTarget: self) { [weak undoManager] target in
                 MainActor.assumeIsolated {
                     target.apply(undoEdit, undoManager: undoManager, actionName: actionName, replacingDocument: true)
                 }

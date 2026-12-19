@@ -146,8 +146,7 @@ impl Index {
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match version {
             SCHEMA_VERSION => {}
-            3..=5 => Self::migrate_in_place(&transaction, vault, version)?,
-            0..=2 => {
+            ..SCHEMA_VERSION => {
                 // Older caches are reconstructed from the vault.
                 transaction.execute_batch(
                     "DROP TABLE IF EXISTS notes;
@@ -173,81 +172,6 @@ impl Index {
         }
         transaction.commit()?;
         Ok(Self(connection))
-    }
-
-    fn migrate_in_place(
-        transaction: &rusqlite::Transaction<'_>,
-        vault: &Vault,
-        version: i32,
-    ) -> Result<()> {
-        // Migrate in place so existing rows preserve their sync_state.
-        if version == 3 {
-            transaction.execute_batch(
-                "ALTER TABLE notes ADD COLUMN is_todo INTEGER NOT NULL DEFAULT 0;
-                 ALTER TABLE notes ADD COLUMN daily TEXT NOT NULL DEFAULT '';",
-            )?;
-        }
-        if version < 5 {
-            transaction.execute_batch(
-                "ALTER TABLE notes ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0;",
-            )?;
-        }
-        transaction
-            .execute_batch("ALTER TABLE notes ADD COLUMN excerpt TEXT NOT NULL DEFAULT '';")?;
-        let existing: Vec<(String, String)> = {
-            let mut statement = transaction.prepare("SELECT id, path FROM notes")?;
-            let rows = statement.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        if !existing.is_empty() {
-            let active_paths: BTreeMap<String, PathBuf> = vault
-                .note_files()?
-                .into_iter()
-                .map(|(path, _)| (portable_path(&path), path))
-                .collect();
-            for (id, rel_path) in existing {
-                let Some(path) = active_paths.get(&rel_path) else {
-                    transaction.execute("DELETE FROM notes WHERE id=?1", [id])?;
-                    continue;
-                };
-                match vault.read_path(path) {
-                    Ok(note) => {
-                        let excerpt = if notepad_kanban::is_board(&note.text) {
-                            String::new()
-                        } else {
-                            note.body_excerpt()
-                        };
-                        if version < 5 {
-                            let is_todo = notepad_todo::is_todo_list(&note.text);
-                            let daily = notepad_todo::daily_date(&note.text).unwrap_or_default();
-                            transaction.execute(
-                                "UPDATE notes SET is_todo=?1, daily=?2, is_pinned=?3, excerpt=?4 WHERE id=?5",
-                                params![is_todo, daily, note.is_pinned, excerpt, id],
-                            )?;
-                        } else {
-                            transaction.execute(
-                                "UPDATE notes SET excerpt=?1 WHERE id=?2",
-                                params![excerpt, id],
-                            )?;
-                        }
-                    }
-                    Err(notepad_vault::Error::Io(e))
-                        if e.kind() == std::io::ErrorKind::NotFound =>
-                    {
-                        transaction.execute("DELETE FROM notes WHERE id=?1", [id])?;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-            }
-        }
-        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        Ok(())
-    }
-
-    pub fn rebuild(&mut self, vault: &Vault) -> Result<()> {
-        self.rebuild_from_vault(vault)
     }
 
     /// Reconstruct the cache from active notes with unknown sync state.
@@ -313,20 +237,6 @@ impl Index {
         // A moved note may still have the same ID after its path has been updated.
         for path in remaining.keys() {
             transaction.execute("DELETE FROM notes WHERE path=?1", [portable_path(path)])?;
-        }
-        transaction.commit()?;
-        Ok(())
-    }
-
-    pub fn replace_notes(
-        &mut self,
-        notes: &[Note],
-        state: impl Fn(&Note) -> SyncState,
-    ) -> Result<()> {
-        let transaction = self.0.transaction()?;
-        transaction.execute("DELETE FROM notes", [])?;
-        for note in notes {
-            Self::write(&transaction, &Entry::from_note(note, state(note)))?;
         }
         transaction.commit()?;
         Ok(())
@@ -607,164 +517,17 @@ mod tests {
     }
 
     #[test]
-    fn migrates_version_four_schema_and_lists_pinned_notes_first() -> Result<()> {
+    fn lists_pinned_notes_first() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let vault = Vault::open(directory.path())?;
-        let plain = vault.create_note("A", None)?;
-        let pinned = vault.create_note_with_text("B", None, "# B\n\n**Pinned text**\n")?;
+        vault.create_note("A", None)?;
+        let pinned = vault.create_note("B", None)?;
         vault.set_note_pinned(pinned, true)?;
-        let index = Index::open(&vault)?;
-        for id in [plain, pinned] {
-            index.upsert(&Entry::from_note(&vault.read_note(id)?, SyncState::Synced))?;
-        }
-        index.0.execute_batch(
-            "ALTER TABLE notes DROP COLUMN excerpt;
-             ALTER TABLE notes DROP COLUMN is_pinned;
-             PRAGMA user_version = 4;",
-        )?;
-        drop(index);
-
-        let index = Index::open(&vault)?;
-        let entry = index.get(pinned)?.expect("migrated pinned note");
-        assert!(entry.is_pinned);
-        assert_eq!(entry.excerpt, "Pinned text");
-        assert_eq!(entry.sync_state, SyncState::Synced);
-        assert!(!index.get(plain)?.expect("migrated note").is_pinned);
+        let mut index = Index::open(&vault)?;
+        index.rebuild_from_vault(&vault)?;
         for order in [TreeOrder::Title, TreeOrder::Created, TreeOrder::Modified] {
             assert_eq!(index.list(order)?[0].id, pinned);
         }
-        Ok(())
-    }
-
-    #[test]
-    fn migrates_version_five_schema_preserving_indexed_metadata() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let vault = Vault::open(directory.path())?;
-        let id = vault.create_note_with_text("Notes", None, "> Indexed body\n")?;
-        vault.set_note_pinned(id, true)?;
-        let note = vault.read_note(id)?;
-        let entry = Entry::from_note(&note, SyncState::Modified);
-        let index = Index::open(&vault)?;
-        index.upsert(&entry)?;
-        index.0.execute_batch(
-            "ALTER TABLE notes DROP COLUMN excerpt;
-             PRAGMA user_version = 5;",
-        )?;
-        drop(index);
-
-        let index = Index::open(&vault)?;
-        let version: i32 = index
-            .0
-            .pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, SCHEMA_VERSION);
-        let migrated = index.get(id)?.expect("migrated note");
-        assert_eq!(migrated.excerpt, "Indexed body");
-        assert_eq!(migrated, entry);
-        Ok(())
-    }
-
-    #[test]
-    fn migrates_version_three_schema_in_place_preserving_sync_state() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let vault = Vault::open(directory.path())?;
-        let todo_id = vault.create_note_with_text("待辦", None, notepad_todo::TEMPLATE)?;
-        let daily_id = vault.create_note_with_text(
-            "2026-12-13",
-            None,
-            "---\ndaily: 2026-12-13 # 日記\n---\n日記內容\n",
-        )?;
-        let bad_daily_id =
-            vault.create_note_with_text("無效日期", None, "---\ndaily: 2026-02-30\n---\n")?;
-
-        let connection = Connection::open(vault.root().join(INDEX_PATH))?;
-        connection.execute_batch(
-            "CREATE TABLE notes (
-                id TEXT NOT NULL PRIMARY KEY, path TEXT UNIQUE NOT NULL, title TEXT NOT NULL,
-                created TEXT NOT NULL, modified INTEGER NOT NULL, content_hash TEXT NOT NULL,
-                sync_state TEXT NOT NULL, is_kanban INTEGER NOT NULL, notebook TEXT NOT NULL
-            );
-            PRAGMA user_version = 3;",
-        )?;
-        for (id, sync_state) in [
-            (todo_id, SyncState::Synced),
-            (daily_id, SyncState::Synced),
-            (bad_daily_id, SyncState::Modified),
-        ] {
-            let note = vault.read_note(id)?;
-            let entry = Entry::from_note(&note, sync_state);
-            connection.execute(
-                "INSERT INTO notes (
-                     id, path, title, created, modified, content_hash,
-                     sync_state, is_kanban, notebook
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    entry.id.to_string(),
-                    portable_path(&entry.path),
-                    entry.title,
-                    entry.created,
-                    entry.modified,
-                    entry.content_hash,
-                    entry.sync_state.as_str(),
-                    entry.is_kanban,
-                    entry.notebook,
-                ],
-            )?;
-        }
-        let stale_id = NoteId::generate();
-        let dir_stale_id = NoteId::generate();
-        let dir_stale_path = format!("{dir_stale_id}.md");
-        fs::create_dir(vault.root().join(&dir_stale_path))?;
-        for (id, path, title) in [
-            (stale_id, format!("{stale_id}.md"), "已刪除"),
-            (dir_stale_id, dir_stale_path, "改為資料夾"),
-        ] {
-            connection.execute(
-                "INSERT INTO notes (
-                     id, path, title, created, modified, content_hash,
-                     sync_state, is_kanban, notebook
-                 ) VALUES (
-                     ?1, ?2, ?3, '2026-12-01T00:00:00Z', 0, '0000000000000000',
-                     'synced', 0, ''
-                 )",
-                params![id.to_string(), path, title],
-            )?;
-        }
-        drop(connection);
-
-        let mut index = Index::open(&vault)?;
-        let version: i32 = index
-            .0
-            .pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, SCHEMA_VERSION);
-
-        let todo = index.get(todo_id)?.expect("migrated todo");
-        assert!(todo.is_todo);
-        assert!(todo.daily.is_empty());
-        assert_eq!(todo.sync_state, SyncState::Synced);
-
-        let daily = index.get(daily_id)?.expect("migrated daily");
-        assert!(!daily.is_todo);
-        assert_eq!(daily.daily, "2026-12-13");
-        assert_eq!(daily.excerpt, "日記內容");
-        assert_eq!(daily.sync_state, SyncState::Synced);
-
-        let bad_daily = index.get(bad_daily_id)?.expect("migrated bad daily");
-        assert!(!bad_daily.is_todo);
-        assert!(bad_daily.daily.is_empty());
-        assert_eq!(bad_daily.sync_state, SyncState::Modified);
-
-        assert!(index.get(stale_id)?.is_none());
-        assert!(index.get(dir_stale_id)?.is_none());
-
-        index.sync_with_vault(&vault, |_, _| SyncState::Modified)?;
-        assert_eq!(index.get(todo_id)?.unwrap().sync_state, SyncState::Synced);
-        assert_eq!(index.get(daily_id)?.unwrap().sync_state, SyncState::Synced);
-        assert_eq!(
-            index.get(bad_daily_id)?.unwrap().sync_state,
-            SyncState::Modified
-        );
-        assert!(index.get(stale_id)?.is_none());
-        assert!(index.get(dir_stale_id)?.is_none());
         Ok(())
     }
 }

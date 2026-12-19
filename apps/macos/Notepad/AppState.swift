@@ -486,9 +486,7 @@ final class AppState: ObservableObject {
         let storedFontSize = (UserDefaults.standard.object(forKey: DefaultsKey.editorFontSize) as? NSNumber)?.doubleValue
             ?? Self.defaultEditorFontSize
         self.editorFontSize = Self.clampedEditorFontSize(storedFontSize)
-        self.previewPreferences = PreviewPreferences.load(
-            legacySize: 17 * Self.clampedEditorFontSize(storedFontSize) / Self.defaultEditorFontSize
-        )
+        self.previewPreferences = PreviewPreferences.load()
         let storedLineSpacing = (UserDefaults.standard.object(forKey: DefaultsKey.editorLineSpacing) as? NSNumber)?.doubleValue
             ?? Self.defaultEditorLineSpacing
         self.editorLineSpacing = Self.normalizedEditorLineSpacing(storedLineSpacing)
@@ -985,7 +983,7 @@ final class AppState: ObservableObject {
             editorFontSize = clampedSize
         }
 
-        let storedPreview = PreviewPreferences.load(legacySize: previewPreferences.size)
+        let storedPreview = PreviewPreferences.load()
         if previewPreferences != storedPreview {
             previewPreferences = storedPreview
         }

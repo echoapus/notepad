@@ -29,9 +29,7 @@ final class AppModel: ObservableObject {
     @Published var editorFontSize: Double = UserDefaults.standard.object(forKey: "editorFontSize") as? Double ?? 17 {
         didSet { UserDefaults.standard.set(editorFontSize, forKey: "editorFontSize") }
     }
-    @Published var previewPreferences: PreviewPreferences = PreviewPreferences.load(
-        legacySize: UserDefaults.standard.object(forKey: "editorFontSize") as? Double ?? 17
-    ) {
+    @Published var previewPreferences: PreviewPreferences = PreviewPreferences.load() {
         didSet { previewPreferences.save() }
     }
     @Published private(set) var vaultRevision = 0
@@ -449,18 +447,9 @@ final class AppModel: ObservableObject {
 
     private func changeVault<Value: Sendable>(
         incrementRevision: Bool = false,
-        refreshOnError: Bool = false,
-        _ change: @escaping @Sendable (NotepadCore) throws -> Value,
-        onSuccess: @escaping (Value) -> Void = { _ in }
+        _ change: @escaping @Sendable (NotepadCore) throws -> Value
     ) {
-        Task {
-            await runVaultChange(
-                incrementRevision: incrementRevision,
-                refreshOnError: refreshOnError,
-                change,
-                onSuccess: onSuccess
-            )
-        }
+        Task { await runVaultChange(incrementRevision: incrementRevision, change) }
     }
 
     private func runVaultChange<Value: Sendable>(

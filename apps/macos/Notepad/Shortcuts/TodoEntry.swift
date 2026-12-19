@@ -84,8 +84,7 @@ func saveTodoChange(
             let saved = try core.saveNoteIfUnchanged(id: noteID, text: updated, expected: current)
             return (current, saved.text)
         } catch CoreError.Io(let message) where retries > 0
-            && (message.hasPrefix("This note was modified elsewhere.")
-                || message == "筆記已在其他位置修改，請先保留並合併編輯內容") {
+            && message.hasPrefix("This note was modified elsewhere.") {
             // FFI 透過這則 I/O 訊息回報條件儲存衝突。
             retries -= 1
             current = try core.readNote(id: noteID).text

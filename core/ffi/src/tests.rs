@@ -821,9 +821,6 @@ fn conflicts_match_the_date_pattern_and_find_the_original() {
     let copy = core
         .create_note("會議 (conflict 2026-12-02)".into(), folder.clone())
         .unwrap();
-    let legacy_copy = core
-        .create_note("會議 (衝突 2026-12-03)".into(), folder.clone())
-        .unwrap();
     let orphan = core
         .create_note("已刪除 (conflict 2026-12-02)".into(), folder.clone())
         .unwrap();
@@ -831,18 +828,17 @@ fn conflicts_match_the_date_pattern_and_find_the_original() {
         .unwrap();
     core.create_note(
         "Release notes (conflict 2026-12-02) follow-up".into(),
-        folder.clone(),
+        folder,
     )
     .unwrap();
-    core.create_note("會議 (衝突 2026-1-2)".into(), folder)
-        .unwrap();
 
     let conflicts = core.conflicts().unwrap();
-    assert_eq!(conflicts.len(), 3);
-    for id in [&copy.id, &legacy_copy.id] {
-        let conflict = conflicts.iter().find(|item| &item.copy.id == id).unwrap();
-        assert_eq!(conflict.original.as_ref().unwrap().id, original.id);
-    }
+    assert_eq!(conflicts.len(), 2);
+    let conflict = conflicts
+        .iter()
+        .find(|item| item.copy.id == copy.id)
+        .unwrap();
+    assert_eq!(conflict.original.as_ref().unwrap().id, original.id);
     let conflict = conflicts
         .iter()
         .find(|item| item.copy.id == orphan.id)
