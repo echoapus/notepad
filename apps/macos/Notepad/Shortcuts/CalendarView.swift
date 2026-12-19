@@ -166,7 +166,9 @@ struct CalendarView: View {
                 .disabled(isCreatingDailyNote)
             }
 
-            if let activity = notes.activity[day] {
+            // 每日筆記已列在上面，不再重複列出。
+            let activity = (notes.activity[day] ?? []).filter { $0.note.id != notes.daily[day]?.id }
+            if !activity.isEmpty {
                 Text("Notes").font(.subheadline.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 ForEach(activity) { entry in
@@ -180,16 +182,19 @@ struct CalendarView: View {
         Button {
             appState.openNote(note)
         } label: {
-            HStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(label)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color("SidebarMuted"))
+                    .frame(width: 60, alignment: .leading)
                 Text(note.title.isEmpty ? "Untitled Note" : note.title)
+                    .foregroundStyle(Color("SidebarInk"))
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.link)
+        .buttonStyle(.plain)
     }
 }
 

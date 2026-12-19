@@ -33,7 +33,7 @@ struct PreviewPreferences: Equatable {
         #if os(iOS)
         let renderWidth = width == "medium" ? "medium-ios" : width
         #else
-        let renderWidth = width
+        let renderWidth = width == "medium" ? "medium-macos" : width
         #endif
         return PreviewStyle(font: font, fontSize: size, width: renderWidth)
     }

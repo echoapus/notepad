@@ -32,6 +32,7 @@ struct SettingsView: View {
     @State private var isWorkingOnVault = false
     @State private var imageCleanup: ImageCleanup?
     @State private var isConfirmingEmptyTrash = false
+    @State private var isConfirmingReset = false
     @State private var trashConfirmationCore: NotepadCore?
 
     private let changeVault: (() -> Void)?
@@ -117,33 +118,36 @@ struct SettingsView: View {
 
             Section {
                 LabeledContent("Sync Status", value: syncController.statusText)
-                LabeledContent("Last Sync") {
-                    if let date = syncController.lastSyncDate {
-                        let calendar = Calendar(identifier: .gregorian)
-                        Text(date, format: Date.FormatStyle(
-                            locale: Locale(identifier: "en_US"), calendar: calendar, timeZone: calendar.timeZone
-                        ).year().month().day().hour().minute())
-                    } else {
-                        Text("Never synced").foregroundStyle(.secondary)
+                // 同步關閉時，以下設定都不會生效。
+                if savedSettings.kind != .none {
+                    LabeledContent("Last Sync") {
+                        if let date = syncController.lastSyncDate {
+                            let calendar = Calendar(identifier: .gregorian)
+                            Text(date, format: Date.FormatStyle(
+                                locale: Locale(identifier: "en_US"), calendar: calendar, timeZone: calendar.timeZone
+                            ).year().month().day().hour().minute())
+                        } else {
+                            Text("Never synced").foregroundStyle(.secondary)
+                        }
                     }
-                }
-                Picker("Sync Interval", selection: $syncController.intervalMinutes) {
-                    ForEach(SyncController.intervalChoices, id: \.self) { minutes in
-                        Text(minutes == 60 ? "Hourly" : "Every \(minutes) min").tag(minutes)
+                    Picker("Sync Interval", selection: $syncController.intervalMinutes) {
+                        ForEach(SyncController.intervalChoices, id: \.self) { minutes in
+                            Text(minutes == 60 ? "Hourly" : "Every \(minutes) min").tag(minutes)
+                        }
                     }
-                }
-                Picker("Deletion Warning Threshold", selection: $syncController.deletionPercent) {
-                    ForEach(SyncController.deletionPercentChoices, id: \.self) { percent in
-                        Text("\(percent)%").tag(percent)
+                    Picker("Deletion Warning Threshold", selection: $syncController.deletionPercent) {
+                        ForEach(SyncController.deletionPercentChoices, id: \.self) { percent in
+                            Text("\(percent)%").tag(percent)
+                        }
                     }
+                    Stepper(
+                        "Warn When Deleting at Least \(syncController.deletionMinFiles) \(syncController.deletionMinFiles == 1 ? "File" : "Files")",
+                        value: $syncController.deletionMinFiles,
+                        in: SyncController.minDeletionFiles...SyncController.maxDeletionFiles
+                    )
+                    Button("Sync Now") { syncController.syncNow() }
+                        .disabled(!syncController.isEnabled || isWorkingOnAccount)
                 }
-                Stepper(
-                    "Warn when deleting at least \(syncController.deletionMinFiles) \(syncController.deletionMinFiles == 1 ? "file" : "files")",
-                    value: $syncController.deletionMinFiles,
-                    in: SyncController.minDeletionFiles...SyncController.maxDeletionFiles
-                )
-                Button("Sync Now") { syncController.syncNow() }
-                    .disabled(!syncController.isEnabled || isWorkingOnAccount)
             }
         }
         .formStyle(.grouped)
@@ -188,7 +192,7 @@ struct SettingsView: View {
                 in: AppState.minEditorFontSize...AppState.maxEditorFontSize,
                 step: 1
             ) {
-                Text("Editor font size: \(appState.editorFontSize, format: .number) pt")
+                Text("Editor Font Size: \(appState.editorFontSize, format: .number) pt")
             }
             Picker("Line Spacing", selection: $appState.editorLineSpacing) {
                 Text("Standard").tag(1.0)
@@ -204,7 +208,7 @@ struct SettingsView: View {
                 }
             }
             Stepper(
-                "Maximum line width: \(appState.editorMaxLineWidth) characters",
+                "Maximum Line Width: \(appState.editorMaxLineWidth) characters",
                 value: $appState.editorMaxLineWidth,
                 in: AppState.minEditorMaxLineWidth...AppState.maxEditorMaxLineWidth,
                 step: AppState.editorMaxLineWidthStep
@@ -222,9 +226,9 @@ struct SettingsView: View {
                     Text("Edit").tag("edit")
                     Text("Preview").tag("preview")
                 }
-                Stepper("Tab width: \(tabWidth) \(tabWidth == 1 ? "space" : "spaces")", value: $tabWidth, in: 1...8)
+                Stepper("Tab Width: \(tabWidth) \(tabWidth == 1 ? "space" : "spaces")", value: $tabWidth, in: 1...8)
                 Stepper(value: $autosaveDelay, in: 0.5...10, step: 0.5) {
-                    Text("Autosave delay: \(autosaveDelay, format: .number) s")
+                    Text("Autosave Delay: \(autosaveDelay, format: .number) s")
                 }
                 Picker("Default Code Block Language", selection: $lastCodeLanguage) {
                     Text("None").tag("")
@@ -251,7 +255,7 @@ struct SettingsView: View {
             }
             ImageImportSettings()
             Section("Kanban") {
-                Toggle("Mark cards complete in the last column", isOn: $appState.kanbanAutoDone)
+                Toggle("Mark Cards Complete in the Last Column", isOn: $appState.kanbanAutoDone)
                 TextField(
                     "Default Columns for New Boards",
                     text: $appState.kanbanDefaultColumns,
@@ -299,6 +303,17 @@ struct SettingsView: View {
             }
             .disabled(appState.core == nil || appState.isVaultMissing || isWorkingOnVault)
 
+            Section {
+                Button("Reset HamsterNut…", role: .destructive) { isConfirmingReset = true }
+                    .disabled(isWorkingOnVault || isWorkingOnAccount)
+                    .alert("Reset HamsterNut?", isPresented: $isConfirmingReset) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Reset and Quit", role: .destructive, action: reset)
+                    } message: {
+                        Text("This clears all settings, signs out of sync, and forgets your notes folder. Your notes stay in their folder and on the sync server. HamsterNut will quit; open it again to start over.")
+                    }
+            }
+
             if isWorkingOnVault {
                 ProgressView().controlSize(.small)
             }
@@ -332,6 +347,22 @@ struct SettingsView: View {
             }
         } message: { _ in
             Text("This can’t be undone. The deletions will sync to your other devices.")
+        }
+    }
+
+    private func reset() {
+        isWorkingOnVault = true
+        // 重設期間也不能改同步帳號
+        isWorkingOnAccount = true
+        vaultMessage = nil
+        Task {
+            defer {
+                isWorkingOnVault = false
+                isWorkingOnAccount = false
+            }
+            if let failure = await appState.resetAndQuit() {
+                vaultMessage = StatusMessage(kind: .error, text: failure)
+            }
         }
     }
 

@@ -164,7 +164,7 @@ impl Convert<api::ConflictInfo> for ffi::ConflictInfo {
     }
 }
 
-record!(ffi => api, KanbanCard { text, done, links });
+record!(ffi => api, KanbanCard { text, done, links, has_details });
 record!(ffi => api, TodoItem { text, done, due });
 
 impl Convert<api::KanbanColumn> for ffi::KanbanColumn {

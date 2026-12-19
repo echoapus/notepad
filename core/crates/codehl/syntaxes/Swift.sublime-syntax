@@ -1,0 +1,98 @@
+%YAML 1.2
+---
+# HamsterNut 自製的精簡 Swift 語法；syntect 內建語法不含 Swift。
+name: Swift
+file_extensions: [swift]
+scope: source.swift
+
+contexts:
+  main:
+    - match: '//.*$'
+      scope: comment.line.double-slash.swift
+    - match: '/\*'
+      push: block_comment
+    - match: '#"'
+      push: raw_string
+    - match: '"""'
+      push: multiline_string
+    - match: '"'
+      push: string
+    - match: '@\w+'
+      scope: storage.modifier.attribute.swift
+    - match: '#\w+'
+      scope: keyword.other.directive.swift
+    - match: '\b(func)\s+(\w+)'
+      captures:
+        1: storage.type.function.swift
+        2: entity.name.function.swift
+    - match: '\b(class|struct|enum|protocol|extension|actor|typealias|associatedtype)\s+(?!(?:func|var|let|subscript)\b)(\w+)'
+      captures:
+        1: storage.type.swift
+        2: entity.name.type.swift
+    - match: '\b(?:if|else|guard|switch|case|default|for|in|while|repeat|do|catch|defer|return|throw|throws|rethrows|try|break|continue|fallthrough|where|await|async)\b'
+      scope: keyword.control.swift
+    - match: '\b(?:let|var|func|init|deinit|subscript|class|struct|enum|protocol|extension|actor|import|typealias|associatedtype|operator|some|any)\b'
+      scope: storage.type.swift
+    - match: '\b(?:public|private|fileprivate|internal|open|static|final|lazy|weak|unowned|mutating|nonmutating|override|required|convenience|optional|indirect|inout|nonisolated|isolated)\b'
+      scope: storage.modifier.swift
+    - match: '\b(?:as|is)\b'
+      scope: keyword.operator.swift
+    - match: '\b(?:true|false|nil)\b'
+      scope: constant.language.swift
+    - match: '\b(?:self|Self|super)\b'
+      scope: variable.language.swift
+    - match: '\b(?:0x[0-9A-Fa-f_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)\b'
+      scope: constant.numeric.swift
+    - match: '\b[A-Z]\w*\b'
+      scope: support.type.swift
+    - match: '\b[a-z_]\w*(?=\()'
+      scope: support.function.swift
+    - match: '->|[-+*/%=<>!&|^~?]+'
+      scope: keyword.operator.swift
+
+  block_comment:
+    - meta_scope: comment.block.swift
+    - match: '/\*'
+      push: block_comment
+    - match: '\*/'
+      pop: true
+
+  string:
+    - meta_scope: string.quoted.double.swift
+    - match: '"|\n'
+      pop: true
+    - include: escapes
+
+  multiline_string:
+    - meta_scope: string.quoted.triple.swift
+    - match: '"""'
+      pop: true
+    - include: escapes
+
+  raw_string:
+    - meta_scope: string.quoted.other.swift
+    - match: '"#|\n'
+      pop: true
+
+  escapes:
+    - match: '\\\('
+      scope: constant.character.escape.swift
+      push: interpolation
+    - match: '\\.'
+      scope: constant.character.escape.swift
+
+  interpolation:
+    - meta_content_scope: source.swift.embedded
+    - match: '\)'
+      scope: constant.character.escape.swift
+      pop: true
+    - match: '\('
+      push: parentheses
+    - include: main
+
+  parentheses:
+    - match: '\)'
+      pop: true
+    - match: '\('
+      push: parentheses
+    - include: main

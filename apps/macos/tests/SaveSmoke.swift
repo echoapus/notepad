@@ -68,6 +68,7 @@ struct SaveSmoke {
         }
         precondition(recovered)
 
+        try await checkMissingFolder(core: core)
         try await checkHiddenNoteProperties(core: core, directory: directory)
 
         let code = "😀\n```\n甲\n```\n" as NSString
@@ -91,6 +92,31 @@ struct SaveSmoke {
         precondition(FloatingFormatBar.frame(from: .zero, to: .zero, in: viewport) == nil)
 
         print("SaveSmoke passed")
+    }
+
+    /// 整個資料夾不見時要回報錯誤，不能當成筆記被刪除
+    @MainActor
+    private static func checkMissingFolder(core: NotepadCore) async throws {
+        let note = try core.createNote(title: "Missing Folder", notebook: "")
+        var reportedError = false
+        let editor = EditorController(
+            noteID: note.id, core: core, themeID: "default-light",
+            isFolderAvailable: { false }, onError: { _ in reportedError = true }
+        )
+        let view = MarkdownNSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let scroll = NSScrollView(frame: view.frame)
+        scroll.documentView = view
+        editor.attach(textView: view, scrollView: scroll, initialScrollPosition: 0)
+        editor.loadIfNeeded()
+        for _ in 0..<100 where !editor.isLoaded {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        precondition(editor.isLoaded, "editor did not load")
+
+        try core.deleteNote(id: note.id)
+        view.string += "unsaved\n"
+        editor.handleTextDidChange()
+        precondition(!editor.flushSaveSync() && reportedError && editor.diskConflict == nil && editor.isDirty)
     }
 
     @MainActor

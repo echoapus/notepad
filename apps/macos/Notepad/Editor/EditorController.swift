@@ -235,6 +235,7 @@ final class EditorController: ObservableObject {
     }
 
     private let core: NotepadCore
+    private let isFolderAvailable: () -> Bool
     private let onError: ((Error) -> Void)?
     private let onSaved: ((NoteSummary) -> Void)?
 
@@ -340,6 +341,7 @@ final class EditorController: ObservableObject {
         smartQuotes: Bool? = nil,
         smartDashes: Bool? = nil,
         spellCheck: Bool? = nil,
+        isFolderAvailable: @escaping () -> Bool = { true },
         onError: ((Error) -> Void)? = nil,
         onSaved: ((NoteSummary) -> Void)? = nil
     ) {
@@ -386,6 +388,7 @@ final class EditorController: ObservableObject {
         self.spellCheck = spellCheck
             ?? (UserDefaults.standard.object(forKey: "editorSpellCheck") as? Bool)
             ?? false
+        self.isFolderAvailable = isFolderAvailable
         self.onError = onError
         self.onSaved = onSaved
 
@@ -1210,7 +1213,8 @@ final class EditorController: ObservableObject {
         // FFI 以這則 I/O 訊息回報條件儲存衝突
         case CoreError.Io(let message) where message.hasPrefix("This note was modified elsewhere."):
             diskConflict = .modified
-        case CoreError.NotFound:
+        // 整個資料夾不見時不算筆記被刪除，交給 onError 說明原因
+        case CoreError.NotFound where isFolderAvailable():
             diskConflict = .deleted
         default:
             onError?(error)

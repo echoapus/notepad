@@ -129,7 +129,6 @@ struct SidebarView: View {
     }
 
     @EnvironmentObject private var appState: AppState
-    @AppStorage("notepad.sidebar.moreExpanded") private var isMoreExpanded = false
     @AppStorage("notepad.sidebar.collapsedIDs") private var collapsedJSON = "[]"
     @State private var kanbanOnly = false
     @State private var treeSelection: SidebarTreeRow?
@@ -168,7 +167,7 @@ struct SidebarView: View {
             } else {
                 noteList
             }
-            moreDisclosure
+            trashButton
         }
         .padding(10)
         .background(Color("SidebarBackground").ignoresSafeArea())
@@ -469,7 +468,7 @@ struct SidebarView: View {
         }
     }
 
-    /// List 只在取得焦點且視窗作用中時用強調色當選取底色，這時文字與圖示要改成白色
+    /// List 只在取得焦點且視窗作用中時用強調色當選取底色，這時文字與圖示要改用強調色上的前景色
     private func isHighlighted(_ row: SidebarTreeRow) -> Bool {
         treeSelection == row && isListFocused && controlActiveState == .key
     }
@@ -640,6 +639,7 @@ struct SidebarView: View {
                             snippet: snippets[note.id],
                             notebookName: notebookNames[note.notebook] ?? "Unfiled",
                             compact: false,
+                            searchTerms: searchedQuery.split(whereSeparator: \.isWhitespace).map(String.init),
                             onPrompt: { activePrompt = $0 },
                             onOpenNote: selectNote
                         )
@@ -677,33 +677,18 @@ struct SidebarView: View {
         }
     }
 
-    // MARK: - More
+    // MARK: - Trash
 
-    private var moreDisclosure: some View {
-        VStack(spacing: 2) {
-            shortcutRow("More", icon: isMoreExpanded ? "chevron.down" : "chevron.right") {
-                isMoreExpanded.toggle()
-            }
-            .accessibilityValue(Text(isMoreExpanded ? "Expanded" : "Collapsed"))
-
-            if isMoreExpanded {
-                shortcutRow("Trash", icon: "trash") {
-                    appState.isShowingTrash = true
-                }
-            }
-        }
-    }
-
-    private func shortcutRow(
-        _ title: String, icon: String, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
+    private var trashButton: some View {
+        Button {
+            appState.isShowingTrash = true
+        } label: {
             HStack(spacing: 7) {
-                Image(systemName: icon)
+                Image(systemName: "trash")
                     .foregroundStyle(Color("SidebarMuted"))
                     .frame(width: 16)
                     .accessibilityHidden(true)
-                Text(title)
+                Text("Trash")
                     .foregroundStyle(Color("SidebarInk"))
                 Spacer(minLength: 0)
             }
@@ -713,7 +698,6 @@ struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(title))
     }
 
     // MARK: - Helpers
@@ -764,13 +748,14 @@ private struct SidebarGroupLabel: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: group.icon)
-                .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
+                .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
             Text(group.title)
-                .foregroundStyle(highlighted ? .white : Color("SidebarInk"))
+                .fontWeight(.semibold)
+                .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarInk"))
                 .lineLimit(1)
             Spacer(minLength: 0)
             Text("(\(group.notes.count))")
-                .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
+                .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
                 .font(.caption)
         }
         .frame(height: 28)
@@ -833,6 +818,7 @@ private struct NoteRowView: View {
     let notebookName: String?
     let compact: Bool
     var highlighted = false
+    var searchTerms: [String] = []
     let onPrompt: (SidebarPrompt) -> Void
     let onOpenNote: (NoteSummary) -> Void
 
@@ -856,6 +842,24 @@ private struct NoteRowView: View {
         let excerpt = snippet.flatMap { $0.isEmpty ? nil : $0 } ?? note.excerpt
         let preview = excerpt.isEmpty && note.isKanban ? "Kanban" : excerpt
         return [modifiedDate, preview].filter { !$0.isEmpty }.joined(separator: "  ")
+    }
+
+    /// 標出搜尋結果中符合的文字
+    private func marked(_ text: String, size: CGFloat) -> AttributedString {
+        var result = AttributedString(text)
+        for term in searchTerms {
+            var start = text.startIndex
+            while let match = text.range(of: term, options: .caseInsensitive, range: start..<text.endIndex) {
+                // 零寬字元可能得到空的結果，繼續找會停在原地。
+                if match.isEmpty { break }
+                if let range = Range(match, in: result) {
+                    result[range].foregroundColor = Color("AccentColor")
+                    result[range].font = .system(size: size, weight: .semibold)
+                }
+                start = match.upperBound
+            }
+        }
+        return result
     }
 
     private var modifiedDate: String {
@@ -885,35 +889,36 @@ private struct NoteRowView: View {
             HStack(spacing: 5) {
                 if compact {
                     Image(systemName: note.isKanban ? "rectangle.split.3x1" : "doc.text")
-                        .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
+                        .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
+                        .frame(width: 16)
                 }
-                Text(displayTitle)
-                    .font(.system(size: compact ? 13 : 14.5, weight: .medium))
-                    .foregroundStyle(highlighted ? .white : Color("SidebarInk"))
+                Text(marked(displayTitle, size: 14.5))
+                    .font(.system(size: compact ? 13 : 14.5, weight: compact ? .regular : .medium))
+                    .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarInk"))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if note.isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 9))
-                        .foregroundStyle(highlighted ? .white : Color("AccentColor"))
+                        .foregroundStyle(highlighted ? Color("AccentForeground") : Color("AccentColor"))
                 }
                 if isConflictCopy {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(highlighted ? .white : Color("AccentColor"))
+                        .foregroundStyle(highlighted ? Color("AccentForeground") : Color("AccentColor"))
                 }
                 if compact {
                     Spacer(minLength: 0)
                     Text(detail)
                         .font(.caption)
-                        .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
+                        .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
                         .fixedSize()
                 }
             }
             if !compact {
-                Text(detail.isEmpty ? " " : detail)
+                Text(marked(detail.isEmpty ? " " : detail, size: 12.5))
                     .font(.system(size: 12.5))
-                    .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
+                    .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
                     .lineLimit(1)
             }
         }

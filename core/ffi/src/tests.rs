@@ -1155,6 +1155,18 @@ fn search_notes_handles_cjk_terms_front_matter_snippets_limits_and_trash() {
     assert_eq!(hits[1].note.id, body.id);
     assert!(hits[1].snippet.contains("中文 and 筆記"));
     assert!(hits[1].snippet.chars().count() <= 80);
+    core.create_note_with_text(
+        "Tasks".into(),
+        String::new(),
+        "- [ ] Write **release** notes\n\n[site](https://needle.example)",
+    )
+    .unwrap();
+    let snippet = |query: &str| {
+        let hits = core.search_notes(query.into(), 10).unwrap();
+        hits[0].snippet.clone()
+    };
+    assert_eq!(snippet("release"), "Write release notes");
+    assert!(snippet("needle").contains("needle"));
     assert_eq!(core.search_notes("中文 筆記".into(), 1).unwrap().len(), 1);
     assert!(core.search_notes("  \n ".into(), 10).unwrap().is_empty());
     assert!(core.search_notes("中文".into(), 0).unwrap().is_empty());
@@ -1176,6 +1188,7 @@ fn preview_style_is_validated_and_applied_to_export() {
         ("narrow", "36em"),
         ("medium", "80ch"),
         ("medium-ios", "728px"),
+        ("medium-macos", "calc(37.35em + 3rem)"),
         ("full", "none"),
     ] {
         let css = preview_style_css(PreviewStyle {

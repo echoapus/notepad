@@ -216,17 +216,46 @@ li > p:last-child {
   margin-bottom: 0;
 }
 
-li:has(> input[type="checkbox"]) {
+li:has(> input[type="checkbox"], > p:first-child > input[type="checkbox"]) {
   list-style: none;
   margin-left: -1.35em;
 }
 
+/* 抵銷上面的負邊距，子清單才看得出層級 */
+li:has(> input[type="checkbox"], > p:first-child > input[type="checkbox"]) > :is(ul, ol) {
+  padding-left: 3.1em;
+}
+
+/* 表單元件預設字級較小，inherit 才會跟著內文；自己畫外觀，各平台的大小與位置才一致 */
 input[type="checkbox"] {
-  accent-color: var(--accent);
+  -webkit-appearance: none;
+  appearance: none;
+  box-sizing: border-box;
   width: 1em;
   height: 1em;
   margin: 0 0.45em 0 0;
-  vertical-align: -0.12em;
+  border: 1.5px solid var(--muted);
+  border-radius: 0.22em;
+  font-size: inherit;
+  vertical-align: -0.14em;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+}
+
+input[type="checkbox"]:checked::before {
+  content: "";
+  display: block;
+  width: 0.28em;
+  height: 0.55em;
+  margin: 0.04em auto 0;
+  border: solid var(--bg);
+  border-width: 0 0.13em 0.13em 0;
+  transform: rotate(45deg);
 }
 
 /* 引用 */

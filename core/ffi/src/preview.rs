@@ -39,6 +39,7 @@ pub fn preview_style_css(style: PreviewStyle) -> String {
         "wide" => "60em",
         "full" => "none",
         "medium-ios" => "728px", // 680px reading column + 2 × 24px margins
+        "medium-macos" => "calc(37.35em + 3rem)", // 635px at 17px, the default editor column, plus margins
         _ => "80ch",
     };
     // Inject after the shared stylesheet so print uses the same typography and width.

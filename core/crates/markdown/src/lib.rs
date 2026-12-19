@@ -93,6 +93,23 @@ fn split_first_line(s: &str) -> Option<(&str, &str)> {
     Some((line, &s[idx + 1..]))
 }
 
+/// 去掉單行 Markdown 的格式符號，供摘要顯示；整行都是符號時傳回原文。
+pub fn plain_line(line: &str) -> String {
+    let line = line.trim();
+    let options = markdown_options() | Options::ENABLE_WIKILINKS;
+    let text: String = Parser::new_ext(line, options)
+        .filter_map(|event| match event {
+            Event::Text(part) | Event::Code(part) => Some(part.into_string()),
+            _ => None,
+        })
+        .collect();
+    if text.trim().is_empty() {
+        line.to_owned()
+    } else {
+        text
+    }
+}
+
 /// 依出現順序擷取一般文字中的 wiki 連結標題。
 pub fn wiki_links(md: &str) -> Vec<String> {
     let mut titles = Vec::new();
@@ -648,6 +665,23 @@ mod tests {
             .contains("<span class=\"wikilink missing\">One</span>"));
         assert!(render("[One](notepad-note:123)", &RenderOptions::default())
             .contains("<a href=\"notepad-note:123\">One</a>"));
+    }
+
+    #[test]
+    fn plain_line_removes_markdown_markers() {
+        for (line, expected) in [
+            ("    - [ ] Write **release** notes", "Write release notes"),
+            ("> Keep `it` small", "Keep it small"),
+            ("## To Do", "To Do"),
+            (
+                "See [[Plan]] and [docs](https://example.com)",
+                "See Plan and docs",
+            ),
+            ("中文筆記", "中文筆記"),
+            ("---", "---"),
+        ] {
+            assert_eq!(plain_line(line), expected);
+        }
     }
 
     #[test]

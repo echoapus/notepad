@@ -181,7 +181,7 @@ private struct EditorTabContentView: View {
             }
 
             if controller.isLoaded, isEditingTitle || !controller.titleIsFirstHeading(tab.title) {
-                GeometryReader { geometry in
+                TitleColumn(inset: { controller.titleColumnInset(for: $0) }) {
                     NoteTitleField(
                         title: tab.title,
                         isLocked: controller.isNotebookChangeLocked,
@@ -193,9 +193,7 @@ private struct EditorTabContentView: View {
                             }
                         }
                     )
-                    .padding(.horizontal, controller.titleColumnInset(for: geometry.size.width))
                 }
-                .frame(height: 40)
                 .padding(.top, 12)
             }
 
@@ -238,6 +236,28 @@ private struct EditorTabContentView: View {
     }
 }
 
+/// 讓標題對齊內文欄，高度隨標題行數增加
+private struct TitleColumn: Layout {
+    let inset: (CGFloat) -> CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        // SwiftUI 會用無限寬或未指定的寬度試算，這時沒有欄寬可以換行。
+        guard let width = proposal.width, width.isFinite, width > 0 else {
+            return CGSize(width: proposal.width == .infinity ? CGFloat.infinity : 0, height: 40)
+        }
+        let column = ProposedViewSize(width: max(1, width - inset(width) * 2), height: nil)
+        return CGSize(width: width, height: subviews.first?.sizeThatFits(column).height ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let margin = inset(bounds.width)
+        subviews.first?.place(
+            at: CGPoint(x: bounds.minX + margin, y: bounds.minY),
+            proposal: ProposedViewSize(width: max(1, bounds.width - margin * 2), height: bounds.height)
+        )
+    }
+}
+
 private struct NoteTitleField: NSViewRepresentable {
     let title: String
     let isLocked: Bool
@@ -256,8 +276,9 @@ private struct NoteTitleField: NSViewRepresentable {
         field.drawsBackground = false
         field.isEditable = true
         field.isSelectable = true
-        field.cell?.usesSingleLineMode = true
-        field.lineBreakMode = .byTruncatingTail
+        field.cell?.wraps = true
+        field.cell?.isScrollable = false
+        field.lineBreakMode = .byWordWrapping
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.delegate = context.coordinator
         controller.titleField = field
@@ -286,6 +307,19 @@ private struct NoteTitleField: NSViewRepresentable {
         }
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView field: NSTextField, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0, let font = field.font else { return nil }
+        // 編輯中直接讀編輯器的文字，避免打斷輸入法組字。
+        let text = field.currentEditor()?.string ?? field.stringValue
+        let padding: CGFloat = 4 // NSTextFieldCell 左右各留 2 pt
+        let height = ((text.isEmpty ? " " : text) as NSString).boundingRect(
+            with: CGSize(width: max(1, width - padding), height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        ).height
+        return CGSize(width: width, height: max(40, ceil(height) + padding))
+    }
+
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: NoteTitleField
@@ -298,6 +332,10 @@ private struct NoteTitleField: NSViewRepresentable {
             parent.isEditing = true
         }
 
+        func controlTextDidChange(_ notification: Notification) {
+            (notification.object as? NSTextField)?.invalidateIntrinsicContentSize()
+        }
+
         func controlTextDidEndEditing(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }
             defer {
@@ -306,7 +344,9 @@ private struct NoteTitleField: NSViewRepresentable {
                 field.stringValue = parent.controller.pendingTitleDraft ?? parent.title
             }
             guard let originalTitle else { return }
-            let draft = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 多行欄位可以貼上換行，標題只能有一行。
+            let draft = field.stringValue.components(separatedBy: .newlines).joined(separator: " ")
+                .trimmingCharacters(in: .whitespaces)
             parent.controller.pendingTitleDraft = nil
             guard draft != originalTitle.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
             guard !draft.isEmpty, draft != parent.title else { return }

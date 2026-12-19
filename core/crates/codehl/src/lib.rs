@@ -3,14 +3,28 @@
 use std::sync::OnceLock;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle, Style as SyntectStyle, Theme, ThemeSet};
-use syntect::parsing::{SyntaxReference, SyntaxSet};
+use syntect::parsing::{SyntaxDefinition, SyntaxReference, SyntaxSet, SyntaxSetBuilder};
 use syntect::util::LinesWithEndings;
 
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
+static SWIFT_SET: OnceLock<SyntaxSet> = OnceLock::new();
 static THEME_SET: OnceLock<ThemeSet> = OnceLock::new();
 
 fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(SyntaxSet::load_defaults_newlines)
+}
+
+/// 內建語法不含 Swift。另建一組，不必為了加入一種語言而載入並重建全部內建語法。
+fn swift_set() -> &'static SyntaxSet {
+    SWIFT_SET.get_or_init(|| {
+        let source = include_str!("../syntaxes/Swift.sublime-syntax");
+        let mut builder = SyntaxSetBuilder::new();
+        builder.add(
+            SyntaxDefinition::load_from_str(source, true, None)
+                .expect("bundled Swift syntax is valid"),
+        );
+        builder.build()
+    })
 }
 
 fn theme_set() -> &'static ThemeSet {
@@ -81,10 +95,10 @@ pub struct LanguageInfo {
 
 /// 列出所有內建支援的程式語言（依名稱排序），供編輯器語言選單使用。
 pub fn list_languages() -> Vec<LanguageInfo> {
-    let ss = syntax_set();
-    let mut langs: Vec<LanguageInfo> = ss
+    let mut langs: Vec<LanguageInfo> = syntax_set()
         .syntaxes()
         .iter()
+        .chain(swift_set().syntaxes())
         .filter(|s| !s.hidden)
         .map(|s| {
             let mut tokens: Vec<String> = s
@@ -139,18 +153,22 @@ fn resolve_theme(theme_name: &str) -> &'static Theme {
         .expect("syntect default ThemeSet is never empty")
 }
 
-/// 依據語言代碼或名稱解析對應的 `SyntaxReference`。
+/// 依據語言代碼或名稱解析對應的 `SyntaxReference` 與它所屬的 `SyntaxSet`。
 /// 若 `lang` 為空、空白或無法辨識，回傳 `None`（呼叫端退回純等寬文字）。
-fn resolve_syntax(lang: &str) -> Option<&'static SyntaxReference> {
+fn resolve_syntax(lang: &str) -> Option<(&'static SyntaxReference, &'static SyntaxSet)> {
     let trimmed = lang.trim();
     if trimmed.is_empty() {
         return None;
+    }
+    if trimmed.eq_ignore_ascii_case("swift") {
+        let ss = swift_set();
+        return ss.syntaxes().first().map(|syntax| (syntax, ss));
     }
     let ss = syntax_set();
 
     // 1. 直接用 syntect 的 token / 副檔名 / 名稱查找
     if let Some(s) = ss.find_syntax_by_token(trimmed) {
-        return Some(s);
+        return Some((s, ss));
     }
 
     // 2. 常見 Markdown fence 別名映射
@@ -177,17 +195,20 @@ fn resolve_syntax(lang: &str) -> Option<&'static SyntaxReference> {
 
     if let Some(alias) = mapped {
         if let Some(s) = ss.find_syntax_by_token(alias) {
-            return Some(s);
+            return Some((s, ss));
         }
     }
 
     // 3. 不分大小寫比對語法名稱與副檔名
-    ss.syntaxes().iter().find(|s| {
-        s.name.eq_ignore_ascii_case(trimmed)
-            || s.file_extensions
-                .iter()
-                .any(|ext| ext.eq_ignore_ascii_case(trimmed))
-    })
+    ss.syntaxes()
+        .iter()
+        .find(|s| {
+            s.name.eq_ignore_ascii_case(trimmed)
+                || s.file_extensions
+                    .iter()
+                    .any(|ext| ext.eq_ignore_ascii_case(trimmed))
+        })
+        .map(|s| (s, ss))
 }
 
 /// 檢查語言名稱是否能解析到內建語法。
@@ -199,10 +220,9 @@ pub fn is_language_supported(lang: &str) -> bool {
 ///
 /// 未知或未指定的語言不會 panic，會回傳空清單（由編輯器以純等寬樣式顯示）。
 pub fn highlight_spans(code: &str, lang: Option<&str>, theme_name: &str) -> Vec<Span> {
-    let Some(syntax) = lang.and_then(resolve_syntax) else {
+    let Some((syntax, ss)) = lang.and_then(resolve_syntax) else {
         return Vec::new();
     };
-    let ss = syntax_set();
     let theme = resolve_theme(theme_name);
     let mut highlighter = HighlightLines::new(syntax, theme);
 
@@ -269,11 +289,10 @@ pub fn highlight_html(code: &str, lang: Option<&str>, theme_name: &str) -> Strin
 
 /// 產生 `<code>` 內部已逸出且帶行內樣式的 HTML 片段。
 pub fn highlight_html_inner(code: &str, lang: Option<&str>, theme_name: &str) -> String {
-    let Some(syntax) = lang.and_then(resolve_syntax) else {
+    let Some((syntax, ss)) = lang.and_then(resolve_syntax) else {
         return escape_html(code);
     };
 
-    let ss = syntax_set();
     let theme = resolve_theme(theme_name);
     let mut highlighter = HighlightLines::new(syntax, theme);
     let mut out = String::with_capacity(code.len() * 2);
@@ -344,6 +363,32 @@ mod tests {
         assert!(langs.iter().any(|l| l.name == "Rust"));
         assert!(langs.iter().any(|l| l.name == "Python"));
         assert!(langs.iter().any(|l| l.name == "JavaScript"));
+    }
+
+    #[test]
+    fn swift_is_listed_and_highlighted() {
+        assert!(list_languages()
+            .iter()
+            .any(|l| l.name == "Swift" && l.tokens == ["swift"]));
+        let code = "func greet(_ name: String) -> String {\n    \"Hello, \\(name.uppercased())\" // 你好\n}\n";
+        let theme = "base16-ocean.dark";
+        let spans = highlight_spans(code, Some("Swift"), theme);
+        assert_eq!(spans.last().unwrap().end_utf16, code.encode_utf16().count());
+        let colors: std::collections::HashSet<_> =
+            spans.iter().map(|s| s.style.foreground).collect();
+        assert!(colors.len() >= 4, "{colors:?}");
+        // 字串與插值結束後要回到一般程式碼，最後的 } 才會和開頭的 { 同色
+        let color_at = |needle: usize| {
+            spans
+                .iter()
+                .find(|s| (s.start_utf16..s.end_utf16).contains(&needle))
+                .unwrap()
+                .style
+                .foreground
+        };
+        let open = code.find('{').unwrap();
+        let close = code.encode_utf16().count() - 2;
+        assert_eq!(color_at(open), color_at(close));
     }
 
     #[test]
