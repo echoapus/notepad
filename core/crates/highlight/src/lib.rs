@@ -114,12 +114,11 @@ pub fn highlight_with_syntect_theme(text: &str, syntect_theme: &str) -> Highligh
 
     let mut state = Highlighter::new(text, syntect_theme);
 
-    let body_start = if let Some((fm_vis_end, fm_next)) = detect_front_matter(text) {
-        state.push_byte_span(0, fm_vis_end, StyleKind::FrontMatter);
-        fm_next
-    } else {
-        0
-    };
+    let body_start = notepad_frontmatter::end_byte(text);
+    if body_start > 0 {
+        let visible = text[..body_start].trim_end_matches(['\n', '\r']);
+        state.push_byte_span(0, visible.len(), StyleKind::FrontMatter);
+    }
 
     let body = &text[body_start..];
     if !body.is_empty() {
@@ -789,26 +788,6 @@ impl<'a> Highlighter<'a> {
             is_mermaid: cb.is_mermaid,
         });
     }
-}
-
-/// 偵測檔案開頭 YAML front matter 的視覺結束位置與本體起始位置。
-///
-/// 僅比對檔案第 1 行開頭為 `---` 且後續有單獨一行 `---` 或 `...` 關閉的區塊。
-fn detect_front_matter(text: &str) -> Option<(usize, usize)> {
-    let (first, rest) = text.split_once('\n')?;
-    if first.trim_end_matches([' ', '\t', '\r']) != "---" {
-        return None;
-    }
-
-    let mut pos = first.len() + 1;
-    for line in rest.split_inclusive('\n') {
-        let visible = line.trim_end_matches(['\n', '\r']);
-        if matches!(visible.trim_end_matches([' ', '\t']), "---" | "...") {
-            return Some((pos + visible.len(), pos + line.len()));
-        }
-        pos += line.len();
-    }
-    None
 }
 
 fn heading_level_to_u8(level: HeadingLevel) -> u8 {

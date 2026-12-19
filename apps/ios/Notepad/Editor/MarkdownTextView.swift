@@ -275,13 +275,13 @@ final class ReadingTextView: UITextView {
     }
 
     private func separator(before text: String, at location: Int) -> String {
-        NoteEditorController.bodySeparator(
+        TypingHelpers.bodySeparator(
             before: text, at: location, bodyStart: hiddenBodyStart, in: textStorage.string as NSString
         )
     }
 
     private func needsSeparator(at location: Int) -> Bool {
-        NoteEditorController.needsBodySeparator(
+        TypingHelpers.needsBodySeparator(
             at: location, bodyStart: hiddenBodyStart, in: textStorage.string as NSString
         )
     }

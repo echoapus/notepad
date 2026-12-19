@@ -238,7 +238,7 @@ struct TrashView: View {
             }
         } catch {
             guard !Task.isCancelled, activeCore === core else { return }
-            errorMessage = formatError(error, fallback: "Couldn’t load Trash.")
+            errorMessage = appState.formatError(error, fallback: "Couldn’t load Trash.")
         }
         isLoading = false
     }
@@ -268,7 +268,7 @@ struct TrashView: View {
                 appState.handleTrashChanged()
             } catch {
                 guard activeCore === core else { return }
-                errorMessage = formatError(error, fallback: "Couldn’t restore “\(title)”.")
+                errorMessage = appState.formatError(error, fallback: "Couldn’t restore “\(title)”.")
             }
         }
     }
@@ -291,7 +291,7 @@ struct TrashView: View {
                 appState.handleTrashChanged()
             } catch {
                 guard activeCore === core else { return }
-                errorMessage = formatError(error, fallback: "Couldn’t empty Trash. Try again later.")
+                errorMessage = appState.formatError(error, fallback: "Couldn’t empty Trash. Try again later.")
             }
         }
     }
@@ -323,35 +323,13 @@ struct TrashView: View {
                 await loadEntries()
             } catch {
                 guard activeCore === core else { return }
-                errorMessage = formatError(error, fallback: "Couldn’t delete “\(title)”.")
+                errorMessage = appState.formatError(error, fallback: "Couldn’t delete “\(title)”.")
             }
         }
     }
 
     private func displayTitle(for entry: TrashEntry) -> String {
         entry.title.isEmpty ? "Untitled Note" : entry.title
-    }
-
-    private func formatError(_ error: Error, fallback: String) -> String {
-        if let coreError = error as? CoreError {
-            switch coreError {
-            case .NotFound(let message):
-                return "Item not found: \(message)"
-            case .InvalidInput(let message):
-                return "Invalid input: \(message)"
-            case .Io(let message):
-                return "File error: \(message)"
-            case .Sync(let message):
-                return "Sync failed: \(message)"
-            case .Auth(let message):
-                return "Authentication failed: \(message)"
-            case .MassDeletion(let message, _, _, _, _, _):
-                return "Sync paused: \(message)"
-            case .Unsupported(let message):
-                return "Unsupported on this platform: \(message)"
-            }
-        }
-        return fallback
     }
 }
 

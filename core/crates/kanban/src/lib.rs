@@ -165,23 +165,12 @@ pub fn is_board(text: &str) -> bool {
 }
 
 fn board_body(text: &str) -> Option<&str> {
-    let (first, header) = text.split_once('\n')?;
-    if first.trim_end_matches(['\r', ' ', '\t']) != "---" {
-        return None;
-    }
-    let mut marked = false;
-    let mut offset = 0;
-    for line in header.split_inclusive('\n') {
-        offset += line.len();
-        let line = line_text(line);
-        if matches!(line.trim_end_matches([' ', '\t']), "---" | "...") {
-            return marked.then(|| &header[offset..]);
-        }
-        if let Some((key, value)) = line.split_once(':') {
-            marked |= key.trim() == "kanban" && value.trim().eq_ignore_ascii_case("true");
-        }
-    }
-    None
+    let (header, body) = notepad_frontmatter::split(text)?;
+    header
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .any(|(key, value)| key.trim() == "kanban" && value.trim().eq_ignore_ascii_case("true"))
+        .then_some(body)
 }
 
 fn line_text(line: &str) -> &str {

@@ -1,5 +1,6 @@
 //! Line-based parsing and editing of Markdown todo-list notes and daily note metadata.
 
+use notepad_frontmatter::{scalar, split};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 #[cfg(test)]
@@ -68,11 +69,11 @@ pub fn daily_template(date: &str) -> Result<String> {
 }
 
 pub fn is_todo_list(text: &str) -> bool {
-    front_matter(text).is_some_and(|(header, _)| has_todo_flag(header))
+    split(text).is_some_and(|(header, _)| has_todo_flag(header))
 }
 
 pub fn daily_date(text: &str) -> Option<String> {
-    let (header, _) = front_matter(text)?;
+    let (header, _) = split(text)?;
     front_matter_scalar(header, "daily").filter(|value| valid_date(value))
 }
 
@@ -234,94 +235,16 @@ pub fn delete(text: &str, index: usize) -> Result<String> {
     Ok(output)
 }
 
-fn front_matter(text: &str) -> Option<(&str, &str)> {
-    let (first, rest) = text.split_once('\n')?;
-    if first.trim_end_matches(['\r', ' ', '\t']) != "---" {
-        return None;
-    }
-    let mut offset = 0;
-    for line in rest.split_inclusive('\n') {
-        let line_start = offset;
-        offset += line.len();
-        if matches!(line_text(line).trim_end_matches([' ', '\t']), "---" | "...") {
-            return Some((&rest[..line_start], &rest[offset..]));
-        }
-    }
-    None
-}
-
 fn front_matter_scalar(header: &str, target: &str) -> Option<String> {
-    let mut found = None;
-    for line in header.split_inclusive('\n') {
-        if let Some((key, value)) = line_text(line).split_once(':') {
-            if key == target {
-                found = scalar(value);
-            }
-        }
-    }
-    found
+    header
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .rfind(|(key, _)| *key == target)
+        .and_then(|(_, value)| scalar(value))
 }
 
 fn has_todo_flag(header: &str) -> bool {
     front_matter_scalar(header, "todo").is_some_and(|value| value.eq_ignore_ascii_case("true"))
-}
-
-// Single-line YAML scalar parsing consistent with notepad-vault front matter.
-fn scalar(value: &str) -> Option<String> {
-    let value = value.trim();
-    let tail = |text: &str| {
-        text.trim().is_empty()
-            || (text.starts_with([' ', '\t']) && text.trim_start().starts_with('#'))
-    };
-    if let Some(value) = value.strip_prefix('"') {
-        let mut chars = value.chars();
-        let mut result = String::new();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '"' => return tail(chars.as_str()).then_some(result),
-                '\\' => result.push(match chars.next()? {
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    '"' => '"',
-                    '\\' => '\\',
-                    'u' => {
-                        let mut code = 0;
-                        for _ in 0..4 {
-                            code = code * 16 + chars.next()?.to_digit(16)?;
-                        }
-                        char::from_u32(code)?
-                    }
-                    _ => return None,
-                }),
-                _ => result.push(ch),
-            }
-        }
-        None
-    } else if let Some(mut value) = value.strip_prefix('\'') {
-        let mut result = String::new();
-        while let Some((head, rest)) = value.split_once('\'') {
-            result.push_str(head);
-            if let Some(rest) = rest.strip_prefix('\'') {
-                result.push('\'');
-                value = rest;
-            } else {
-                return tail(rest).then_some(result);
-            }
-        }
-        None
-    } else if value.starts_with('#') {
-        Some(String::new())
-    } else {
-        let comment = value
-            .match_indices('#')
-            .find(|(i, _)| value[..*i].ends_with(char::is_whitespace));
-        Some(
-            value[..comment.map_or(value.len(), |(i, _)| i)]
-                .trim_end()
-                .to_owned(),
-        )
-    }
 }
 
 fn line_text(line: &str) -> &str {
@@ -380,7 +303,7 @@ fn format_insertion(
 }
 
 fn scan(text: &str) -> Option<Scanned> {
-    let (header, body) = front_matter(text)?;
+    let (header, body) = split(text)?;
     if !has_todo_flag(header) {
         return None;
     }

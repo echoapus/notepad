@@ -1,5 +1,6 @@
 use std::time::SystemTime;
 
+use notepad_frontmatter::{scalar, split};
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
@@ -37,35 +38,25 @@ impl<'a> FrontMatter<'a> {
             header: "",
             body: text,
         };
-        if let Some((_, header)) = text
-            .split_once('\n')
-            .filter(|(first, _)| first.trim_end_matches([' ', '\t']) == "---")
-        {
-            let mut offset = 0;
-            for line in header.split_inclusive('\n') {
-                if matches!(line.trim_end_matches(['\n', ' ', '\t']), "---" | "...") {
-                    parsed.header = &header[..offset];
-                    parsed.body = &header[offset + line.len()..];
-                    for field in parsed.header.lines() {
-                        match field.split_once(':') {
-                            Some(("title", value)) => parsed.title = scalar(value),
-                            Some(("notebook", value)) => {
-                                parsed.notebook = scalar(value).filter(|value| !value.is_empty());
-                            }
-                            Some(("pinned", value)) => {
-                                parsed.pinned = scalar(value)
-                                    .is_some_and(|value| value.eq_ignore_ascii_case("true"));
-                            }
-                            Some(("created", value)) => {
-                                parsed.created = scalar(value)
-                                    .filter(|value| OffsetDateTime::parse(value, &Rfc3339).is_ok());
-                            }
-                            _ => {}
-                        }
+        if let Some((header, body)) = split(text) {
+            parsed.header = header;
+            parsed.body = body;
+            for field in header.lines() {
+                match field.split_once(':') {
+                    Some(("title", value)) => parsed.title = scalar(value),
+                    Some(("notebook", value)) => {
+                        parsed.notebook = scalar(value).filter(|value| !value.is_empty());
                     }
-                    break;
+                    Some(("pinned", value)) => {
+                        parsed.pinned =
+                            scalar(value).is_some_and(|value| value.eq_ignore_ascii_case("true"));
+                    }
+                    Some(("created", value)) => {
+                        parsed.created = scalar(value)
+                            .filter(|value| OffsetDateTime::parse(value, &Rfc3339).is_ok());
+                    }
+                    _ => {}
                 }
-                offset += line.len();
             }
         }
         parsed
@@ -158,61 +149,6 @@ fn quote(value: &str) -> String {
     }
     quoted.push('"');
     quoted
-}
-
-// shortcut: single-line YAML scalars, use a YAML parser when supporting multiline metadata.
-fn scalar(value: &str) -> Option<String> {
-    let value = value.trim();
-    let tail = |text: &str| text.trim().is_empty() || text.trim_start().starts_with('#');
-    if let Some(value) = value.strip_prefix('"') {
-        let mut chars = value.chars();
-        let mut result = String::new();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '"' => return tail(chars.as_str()).then_some(result),
-                '\\' => result.push(match chars.next()? {
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    '"' => '"',
-                    '\\' => '\\',
-                    'u' => {
-                        let mut code = 0;
-                        for _ in 0..4 {
-                            code = code * 16 + chars.next()?.to_digit(16)?;
-                        }
-                        char::from_u32(code)?
-                    }
-                    _ => return None,
-                }),
-                _ => result.push(ch),
-            }
-        }
-        None
-    } else if let Some(mut value) = value.strip_prefix('\'') {
-        let mut result = String::new();
-        while let Some((head, rest)) = value.split_once('\'') {
-            result.push_str(head);
-            if let Some(rest) = rest.strip_prefix('\'') {
-                result.push('\'');
-                value = rest;
-            } else {
-                return tail(rest).then_some(result);
-            }
-        }
-        None
-    } else if value.starts_with('#') {
-        Some(String::new())
-    } else {
-        let comment = value
-            .match_indices('#')
-            .find(|(i, _)| value[..*i].ends_with(char::is_whitespace));
-        Some(
-            value[..comment.map_or(value.len(), |(i, _)| i)]
-                .trim_end()
-                .to_owned(),
-        )
-    }
 }
 
 pub fn note_text(text: &str, fallback_title: &str, created: &str, title: &str) -> (String, String) {

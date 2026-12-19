@@ -24,6 +24,19 @@ enum TypingHelpers {
         UserDefaults.standard.object(forKey: "pasteWebContentAsMarkdown") as? Bool ?? true
     }
 
+    static func bodySeparator(before replacement: String, at location: Int, bodyStart: Int, in text: NSString) -> String {
+        if needsBodySeparator(at: location, bodyStart: bodyStart, in: text),
+           !replacement.isEmpty, !replacement.hasPrefix("\n"), !replacement.hasPrefix("\r\n") {
+            return "\n"
+        }
+        return ""
+    }
+
+    static func needsBodySeparator(at location: Int, bodyStart: Int, in text: NSString) -> Bool {
+        // 結束分隔線在 EOF 時，先補換行再插入正文。
+        bodyStart > 0 && location == bodyStart && location == text.length && text.character(at: location - 1) != 10
+    }
+
     static func linkPaste(plainText: String, selection: String) -> String? {
         guard !selection.isEmpty, selection.rangeOfCharacter(from: .newlines) == nil,
               httpURL(selection) == nil, let url = httpURL(plainText) else { return nil }

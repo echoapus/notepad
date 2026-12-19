@@ -1471,6 +1471,7 @@ dependencies = [
  "htmd",
  "notepad-codehl",
  "notepad-format",
+ "notepad-frontmatter",
  "notepad-highlight",
  "notepad-index",
  "notepad-kanban",
@@ -1490,14 +1491,20 @@ dependencies = [
 name = "notepad-format"
 version = "0.1.0"
 dependencies = [
+ "notepad-frontmatter",
  "notepad-highlight",
 ]
+
+[[package]]
+name = "notepad-frontmatter"
+version = "0.1.0"
 
 [[package]]
 name = "notepad-highlight"
 version = "0.1.0"
 dependencies = [
  "notepad-codehl",
+ "notepad-frontmatter",
  "notepad-theme",
  "pulldown-cmark",
 ]
@@ -1519,6 +1526,7 @@ dependencies = [
 name = "notepad-kanban"
 version = "0.1.0"
 dependencies = [
+ "notepad-frontmatter",
  "pulldown-cmark",
  "thiserror",
 ]
@@ -1528,6 +1536,7 @@ name = "notepad-markdown"
 version = "0.1.0"
 dependencies = [
  "notepad-codehl",
+ "notepad-frontmatter",
  "notepad-theme",
  "pulldown-cmark",
 ]
@@ -1545,6 +1554,7 @@ dependencies = [
 name = "notepad-stats"
 version = "0.1.0"
 dependencies = [
+ "notepad-frontmatter",
  "unicode-segmentation",
 ]
 
@@ -1581,6 +1591,7 @@ dependencies = [
 name = "notepad-todo"
 version = "0.1.0"
 dependencies = [
+ "notepad-frontmatter",
  "pulldown-cmark",
  "thiserror",
 ]
@@ -1589,6 +1600,7 @@ dependencies = [
 name = "notepad-vault"
 version = "0.1.0"
 dependencies = [
+ "notepad-frontmatter",
  "notify",
  "percent-encoding",
  "pulldown-cmark",

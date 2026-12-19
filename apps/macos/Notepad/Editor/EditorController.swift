@@ -333,14 +333,14 @@ final class EditorController: ObservableObject {
         noteID: String,
         core: NotepadCore,
         themeID: String,
-        editorFontFamily: String? = nil,
-        baseFontSize: CGFloat? = nil,
-        lineSpacing: CGFloat? = nil,
-        limitLineWidth: Bool? = nil,
-        maxLineWidth: Int? = nil,
-        smartQuotes: Bool? = nil,
-        smartDashes: Bool? = nil,
-        spellCheck: Bool? = nil,
+        editorFontFamily: String = "",
+        baseFontSize: CGFloat = EditorController.defaultFontSize,
+        lineSpacing: CGFloat = EditorController.defaultLineSpacing,
+        limitLineWidth: Bool = true,
+        maxLineWidth: Int = EditorController.defaultMaxLineWidth,
+        smartQuotes: Bool = false,
+        smartDashes: Bool = false,
+        spellCheck: Bool = false,
         isFolderAvailable: @escaping () -> Bool = { true },
         onError: ((Error) -> Void)? = nil,
         onSaved: ((NoteSummary) -> Void)? = nil
@@ -349,45 +349,14 @@ final class EditorController: ObservableObject {
         self.core = core
         self.themeID = themeID
         self.palette = editorColors(themeId: themeID)
-        let rawFontFamily = editorFontFamily ?? UserDefaults.standard.string(forKey: "editorFontFamily") ?? ""
-        self.editorFontFamily = rawFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedFontSize: CGFloat
-        if let baseFontSize {
-            resolvedFontSize = Self.clampedFontSize(baseFontSize)
-        } else if let stored = UserDefaults.standard.object(forKey: "editorFontSize") as? NSNumber {
-            resolvedFontSize = Self.clampedFontSize(CGFloat(stored.doubleValue))
-        } else {
-            resolvedFontSize = Self.defaultFontSize
-        }
-        self.baseFontSize = resolvedFontSize
-        if let lineSpacing {
-            self.lineSpacing = Self.normalizedLineSpacing(lineSpacing)
-        } else if let stored = UserDefaults.standard.object(forKey: "editorLineSpacing") as? NSNumber {
-            self.lineSpacing = Self.normalizedLineSpacing(CGFloat(stored.doubleValue))
-        } else {
-            self.lineSpacing = Self.defaultLineSpacing
-        }
-        if let limitLineWidth {
-            self.limitLineWidth = limitLineWidth
-        } else {
-            self.limitLineWidth = (UserDefaults.standard.object(forKey: "limitLineWidth") as? Bool) ?? true
-        }
-        if let maxLineWidth {
-            self.maxLineWidth = Self.clampedMaxLineWidth(maxLineWidth)
-        } else if let stored = UserDefaults.standard.object(forKey: "editorMaxLineWidth") as? NSNumber {
-            self.maxLineWidth = Self.clampedMaxLineWidth(stored.intValue)
-        } else {
-            self.maxLineWidth = Self.defaultMaxLineWidth
-        }
+        self.editorFontFamily = editorFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.baseFontSize = Self.clampedFontSize(baseFontSize)
+        self.lineSpacing = Self.normalizedLineSpacing(lineSpacing)
+        self.limitLineWidth = limitLineWidth
+        self.maxLineWidth = Self.clampedMaxLineWidth(maxLineWidth)
         self.smartQuotes = smartQuotes
-            ?? (UserDefaults.standard.object(forKey: "editorSmartQuotes") as? Bool)
-            ?? false
         self.smartDashes = smartDashes
-            ?? (UserDefaults.standard.object(forKey: "editorSmartDashes") as? Bool)
-            ?? false
         self.spellCheck = spellCheck
-            ?? (UserDefaults.standard.object(forKey: "editorSpellCheck") as? Bool)
-            ?? false
         self.isFolderAvailable = isFolderAvailable
         self.onError = onError
         self.onSaved = onSaved

@@ -5,7 +5,7 @@ struct CalendarView: View {
     @EnvironmentObject private var appState: AppState
 
     @Binding var selectedDate: Date
-    @State private var notes = CalendarNotes()
+    @State private var notes = CalendarDays()
     @State private var isCreatingDailyNote = false
 
     private let weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -43,7 +43,7 @@ struct CalendarView: View {
             let summaries = appState.notes
             let order = appState.treeOrder
             let loadedNotes = await Task.detached(priority: .userInitiated) { [calendar] in
-                CalendarNotes(notes: NoteOrder.sorted(summaries, by: order), calendar: calendar)
+                CalendarDays.grouped(notes: NoteOrder.sorted(summaries, by: order), in: calendar)
             }.value
             guard !Task.isCancelled, appState.vaultRevision == revision else { return }
             notes = loadedNotes
@@ -195,46 +195,5 @@ struct CalendarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-private struct CalendarNotes: Sendable {
-    struct Activity: Identifiable, Sendable {
-        let note: NoteSummary
-        let created: Bool
-
-        var id: String { note.id }
-    }
-
-    var daily: [String: NoteSummary] = [:]
-    var activity: [String: [Activity]] = [:]
-
-    init(notes: [NoteSummary] = [], calendar: Calendar = VaultDates.calendar) {
-        let creationDates = VaultDates.creationDates(notes)
-        for note in notes {
-            if !note.daily.isEmpty {
-                if let current = daily[note.daily] {
-                    let date = creationDates[note.id] ?? .distantFuture
-                    let earliest = creationDates[current.id] ?? .distantFuture
-                    if date < earliest || (date == earliest && note.id < current.id) {
-                        daily[note.daily] = note
-                    }
-                } else {
-                    daily[note.daily] = note
-                }
-            }
-
-            var createdDay: String?
-            if let date = creationDates[note.id] {
-                let key = VaultDates.key(for: date, in: calendar)
-                createdDay = key
-                activity[key, default: []].append(Activity(note: note, created: true))
-            }
-            let modified = Date(timeIntervalSince1970: TimeInterval(note.modifiedUnix))
-            let key = VaultDates.key(for: modified, in: calendar)
-            if key != createdDay {
-                activity[key, default: []].append(Activity(note: note, created: false))
-            }
-        }
     }
 }

@@ -268,23 +268,24 @@ struct KanbanBoardView: View {
                         },
                         onMoveCardUp: { cardIndex, cardText in
                             commitActiveCardEditIfNeeded()
-                            moveCardWithinColumn(
-                                target: KanbanCardTarget(column: colIndex, index: cardIndex, originalText: cardText),
-                                toIndex: cardIndex - 1
+                            moveCard(
+                                KanbanCardTarget(column: colIndex, index: cardIndex, originalText: cardText),
+                                toColumn: colIndex, slot: cardIndex - 1
                             )
                         },
                         onMoveCardDown: { cardIndex, cardText in
                             commitActiveCardEditIfNeeded()
-                            moveCardWithinColumn(
-                                target: KanbanCardTarget(column: colIndex, index: cardIndex, originalText: cardText),
-                                toIndex: cardIndex + 1
+                            // 原位置的下一格等於不動，往下一張要再加一。
+                            moveCard(
+                                KanbanCardTarget(column: colIndex, index: cardIndex, originalText: cardText),
+                                toColumn: colIndex, slot: cardIndex + 2
                             )
                         },
                         onMoveCardToColumn: { cardIndex, cardText, targetColumn in
                             commitActiveCardEditIfNeeded()
-                            moveCardToColumn(
-                                target: KanbanCardTarget(column: colIndex, index: cardIndex, originalText: cardText),
-                                toColumn: targetColumn
+                            moveCard(
+                                KanbanCardTarget(column: colIndex, index: cardIndex, originalText: cardText),
+                                toColumn: targetColumn, slot: cardCount(inColumn: targetColumn)
                             )
                         },
                         onOpenLink: { href in
@@ -512,62 +513,19 @@ struct KanbanBoardView: View {
         }
     }
 
-    private func moveCardWithinColumn(target: KanbanCardTarget, toIndex newIndex: Int) {
-        guard newIndex >= 0, newIndex != target.index else { return }
-        guard cardMatches(
-            column: target.column,
-            index: target.index,
+    /// 選單搬移：`slot` 是搬移前的插入位置，與拖曳相同
+    private func moveCard(_ target: KanbanCardTarget, toColumn targetColumn: Int, slot: Int) {
+        moveCard(
+            from: DragPayload.CardLocation(noteID: noteID, column: target.column, index: target.index),
             expectedText: target.originalText,
-            in: controller.text
-        ),
-              let board = controller.kanbanBoard,
-              newIndex < board.columns[target.column].cards.count
-        else {
-            appState.presentError(KanbanStaleContentError())
-            return
-        }
-
-        let autoDone = appState.kanbanAutoDone
-        applyKanbanMutation(actionName: "Move Card") { current in
-            try kanbanMoveCard(
-                text: current,
-                fromColumn: UInt32(clamping: target.column),
-                fromIndex: UInt32(clamping: target.index),
-                toColumn: UInt32(clamping: target.column),
-                toIndex: UInt32(clamping: newIndex),
-                autoDone: autoDone
-            )
-        }
+            toColumn: targetColumn,
+            rawSlot: slot
+        )
     }
 
-    private func moveCardToColumn(target: KanbanCardTarget, toColumn targetColumn: Int) {
-        guard target.column != targetColumn else { return }
-        guard cardMatches(
-            column: target.column,
-            index: target.index,
-            expectedText: target.originalText,
-            in: controller.text
-        ),
-              let board = controller.kanbanBoard,
-              targetColumn >= 0,
-              targetColumn < board.columns.count
-        else {
-            appState.presentError(KanbanStaleContentError())
-            return
-        }
-
-        let destinationIndex = board.columns[targetColumn].cards.count
-        let autoDone = appState.kanbanAutoDone
-        applyKanbanMutation(actionName: "Move Card") { current in
-            try kanbanMoveCard(
-                text: current,
-                fromColumn: UInt32(clamping: target.column),
-                fromIndex: UInt32(clamping: target.index),
-                toColumn: UInt32(clamping: targetColumn),
-                toIndex: UInt32(clamping: destinationIndex),
-                autoDone: autoDone
-            )
-        }
+    private func cardCount(inColumn index: Int) -> Int {
+        guard let columns = controller.kanbanBoard?.columns, columns.indices.contains(index) else { return 0 }
+        return columns[index].cards.count
     }
 
     private func addColumn(title rawTitle: String) {

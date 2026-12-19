@@ -18,6 +18,7 @@ base64 = "0.23.1"
 htmd = "0.8"
 notepad-codehl = { version = "0.1.0", path = "../crates/codehl" }
 notepad-format = { version = "0.1.0", path = "../crates/format" }
+notepad-frontmatter = { version = "0.1.0", path = "../crates/frontmatter" }
 notepad-highlight = { version = "0.1.0", path = "../crates/highlight" }
 notepad-index = { version = "0.1.0", path = "../crates/index" }
 notepad-kanban = { version = "0.1.0", path = "../crates/kanban" }

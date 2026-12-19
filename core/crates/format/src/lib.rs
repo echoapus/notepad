@@ -616,38 +616,20 @@ fn apply_heading(text: &str, sel_start: usize, sel_end: usize, level: u8) -> Edi
                 .iter()
                 .all(|l| parse_heading_prefix(l).is_some_and(|(_, lvl, _)| lvl == target));
 
+        let new_prefix = if remove_all {
+            String::new()
+        } else {
+            format!("{} ", "#".repeat(usize::from(target)))
+        };
+
         lines
             .iter()
             .map(|line| {
-                if remove_all {
-                    if let Some((lead, _, total_len)) = parse_heading_prefix(line) {
-                        LineEdit {
-                            indent: lead,
-                            old_prefix_len: total_len - lead,
-                            new_prefix: String::new(),
-                        }
-                    } else {
-                        LineEdit {
-                            indent: 0,
-                            old_prefix_len: 0,
-                            new_prefix: String::new(),
-                        }
-                    }
-                } else {
-                    let prefix = format!("{} ", "#".repeat(usize::from(target)));
-                    if let Some((lead, _, total_len)) = parse_heading_prefix(line) {
-                        LineEdit {
-                            indent: lead,
-                            old_prefix_len: total_len - lead,
-                            new_prefix: prefix,
-                        }
-                    } else {
-                        LineEdit {
-                            indent: 0,
-                            old_prefix_len: 0,
-                            new_prefix: prefix,
-                        }
-                    }
+                let (indent, _, total_len) = parse_heading_prefix(line).unwrap_or_default();
+                LineEdit {
+                    indent,
+                    old_prefix_len: total_len - indent,
+                    new_prefix: new_prefix.clone(),
                 }
             })
             .collect()
@@ -872,36 +854,9 @@ fn apply_mermaid(text: &str, sel_start: usize, sel_end: usize) -> Edit {
     make_minimal_edit(text, sel_start, sel_end, out, sel_start_u16, sel_end_u16)
 }
 
-/// 偵測檔案開頭 YAML front matter 的結束位元組位置（不含 front matter 時回傳 `0`）。
-fn front_matter_end_byte(text: &str) -> usize {
-    let bytes = text.as_bytes();
-    let first_line_end = if bytes.starts_with(b"---\n") {
-        4
-    } else if bytes.starts_with(b"---\r\n") {
-        5
-    } else {
-        return 0;
-    };
-
-    let mut pos = first_line_end;
-    while pos < text.len() {
-        let rest = &text[pos..];
-        let (line, next_pos) = match rest.find('\n') {
-            Some(idx) => (&rest[..idx], pos + idx + 1),
-            None => (rest, text.len()),
-        };
-        let trimmed = line.strip_suffix('\r').unwrap_or(line);
-        if trimmed == "---" || trimmed == "..." {
-            return next_pos;
-        }
-        pos = next_pos;
-    }
-    0
-}
-
 /// 判斷游標是否落在 YAML front matter 或 fenced code block（含圍欄行）內部。
 fn in_front_matter_or_fenced_code(text: &str, cursor: usize) -> bool {
-    let fm_end = front_matter_end_byte(text);
+    let fm_end = notepad_frontmatter::end_byte(text);
     if fm_end > 0 && cursor < fm_end {
         return true;
     }
@@ -1677,6 +1632,11 @@ mod tests {
             "---\ntitle: # not heading\n---\n\n```python\n# com".len(),
         );
         assert_eq!(format_state(doc, in_cb), FormatState::default());
+
+        // 分隔線後面有空白時，與其他模組一樣視為 front matter
+        let spaced = "--- \n# comment\n--- \n";
+        let in_spaced = utf8_to_utf16(spaced, "--- \n# ".len());
+        assert_eq!(format_state(spaced, in_spaced), FormatState::default());
 
         let real_h = utf8_to_utf16(doc, doc.len());
         assert_eq!(

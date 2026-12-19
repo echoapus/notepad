@@ -29,109 +29,7 @@ final class PreviewWKWebView: WKWebView {
     }
 }
 
-/// 從 App bundle 的 `Preview/preview.html` 組合完整預覽頁面，保持內嵌腳本原封不動以維持 CSP SHA-256 雜湊有效
-private enum PreviewHTMLBuilder {
-    private struct BundleTemplate {
-        let html: String
-        let baseURL: URL
-    }
-
-    private static let cachedTemplate: BundleTemplate? = {
-        guard let templateURL = Bundle.main.url(
-            forResource: "preview",
-            withExtension: "html",
-            subdirectory: "Preview"
-        ),
-        let html = try? String(contentsOf: templateURL, encoding: .utf8)
-        else {
-            return nil
-        }
-        let folderURL = templateURL.deletingLastPathComponent().standardizedFileURL
-        return BundleTemplate(html: html, baseURL: folderURL)
-    }()
-
-    static func buildPage(
-        content: PreviewContent, fontCSS: String, displayTitle: String
-    ) -> (html: String, baseURL: URL?) {
-        let safeDataTheme = content.dataTheme == "dark" ? "dark" : "light"
-        let title = displayTitle
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-        // 保持 Markdown 大綱與 HTML 標題的索引一致。
-        let titleHTML = title.isEmpty ? "" :
-            "<div role=\"heading\" aria-level=\"1\" style=\"font-size:30px;font-weight:700;line-height:1.25;margin-bottom:1em\">\(title)</div>"
-        let bodyHTML = titleHTML + content.bodyHtml
-
-        guard let template = cachedTemplate else {
-            return (fallbackHTML(content: content, dataTheme: safeDataTheme, fontCSS: fontCSS, bodyHTML: bodyHTML), nil)
-        }
-
-        var page = template.html
-
-        // 1. 僅替換 <html> 開頭標籤中的 data-theme（只取代第一次出現，避免改動正文或內嵌腳本）
-        if let range = page.range(of: "data-theme=\"light\"") {
-            page.replaceSubrange(range, with: "data-theme=\"\(safeDataTheme)\"")
-        } else if let range = page.range(of: "data-theme=\"dark\"") {
-            page.replaceSubrange(range, with: "data-theme=\"\(safeDataTheme)\"")
-        }
-
-        // 2. 替換主題 CSS 變數佔位符
-        if let range = page.range(of: "/*THEME_VARS*/") {
-            page.replaceSubrange(range, with: content.themeCss + fontCSS)
-        }
-
-        // 3. 最後替換正文 HTML，確保筆記原文含上述佔位字樣時不會干擾前面替換
-        if let range = page.range(of: "<!--BODY-->") {
-            page.replaceSubrange(range, with: bodyHTML)
-        }
-
-        return (page, template.baseURL)
-    }
-
-    private static func fallbackHTML(
-        content: PreviewContent, dataTheme: String, fontCSS: String, bodyHTML: String
-    ) -> String {
-        """
-        <!DOCTYPE html>
-        <html lang="en" data-theme="\(dataTheme)">
-        <head>
-          <meta charset="utf-8" />
-          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src vault: data:;" />
-          <title>Note Preview</title>
-          <style>
-            \(content.themeCss)
-            body {
-              margin: 0;
-              padding: 2rem 1.5rem;
-              background: var(--bg, #ffffff);
-              color: var(--fg, #2a2320);
-              font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif;
-              font-size: 17px;
-              line-height: 1.85;
-            }
-            main#content {
-              max-width: 80ch;
-              margin: 0 auto;
-            }
-            \(fontCSS)
-          </style>
-        </head>
-        <body>
-          <main id="content">\(bodyHTML)</main>
-        </body>
-        </html>
-        """
-    }
-}
-
 /// 將 `WKWebView` 包裝為 SwiftUI 預覽檢視，支援非同步渲染、主題切換、捲動位置保留、外部連結攔截與列印
-/// 要求預覽捲到第 `index` 個標題；每次點選都是新的 `id`
-struct PreviewHeadingJump {
-    let id = UUID()
-    let index: Int
-}
-
 struct PreviewView: NSViewRepresentable {
     /// 所有預覽共用同一個暫存資料區，避免每次切換預覽都新建一個
     @MainActor private static let dataStore = WKWebsiteDataStore.nonPersistent()
@@ -432,7 +330,7 @@ struct PreviewView: NSViewRepresentable {
                 }
 
                 self.renderTask = nil
-                let built = PreviewHTMLBuilder.buildPage(content: content, fontCSS: fontCSS, displayTitle: displayTitle)
+                let built = PreviewHTMLBuilder.buildPage(content: content, extraCSS: fontCSS, displayTitle: displayTitle)
                 guard self.lastLoadedHTML != built.html || self.lastLoadedBackgroundHex != backgroundHex
                 else {
                     self.schedulePrintAfterLoad()
@@ -626,12 +524,12 @@ struct PreviewView: NSViewRepresentable {
                     decisionHandler(.cancel)
                     return
                 }
-                if isVaultMarkdownLink(requestURL) {
+                if PreviewLinks.isVaultMarkdownLink(requestURL) {
                     handleVaultMarkdownLink(requestURL)
                     decisionHandler(.cancel)
                     return
                 }
-                if isSameDocumentAnchor(requestURL, currentURL: webView.url) {
+                if PreviewLinks.isSameDocumentAnchor(requestURL, currentURL: webView.url, baseURL: previewBaseURL) {
                     decisionHandler(.allow)
                     scheduleScrollCapture()
                     return
@@ -640,7 +538,7 @@ struct PreviewView: NSViewRepresentable {
                 return
             }
 
-            if isAllowedInitialLoad(requestURL) {
+            if PreviewLinks.isAllowedInitialLoad(requestURL, baseURL: previewBaseURL) {
                 decisionHandler(.allow)
                 return
             }
@@ -664,7 +562,7 @@ struct PreviewView: NSViewRepresentable {
                 } else if url.scheme?.lowercased() == "notepad-note",
                           navigationAction.navigationType == .linkActivated {
                     openWikiLink(url)
-                } else if isVaultMarkdownLink(url) {
+                } else if PreviewLinks.isVaultMarkdownLink(url) {
                     handleVaultMarkdownLink(url)
                 }
             }
@@ -680,75 +578,12 @@ struct PreviewView: NSViewRepresentable {
             }
         }
 
-        private func isVaultMarkdownLink(_ url: URL) -> Bool {
-            guard url.scheme?.lowercased() == VaultSchemeHandler.scheme else {
-                return false
-            }
-            let absolute = url.absoluteString
-            let schemeColon = "\(VaultSchemeHandler.scheme):"
-            guard absolute.count > schemeColon.count,
-                  absolute.prefix(schemeColon.count).caseInsensitiveCompare(schemeColon) == .orderedSame
-            else {
-                return false
-            }
-            var rawPath = String(absolute.dropFirst(schemeColon.count))
-            if rawPath.hasPrefix("//") {
-                rawPath = String(rawPath.dropFirst(2))
-            }
-            if let cutIndex = rawPath.firstIndex(where: { $0 == "#" || $0 == "?" }) {
-                rawPath = String(rawPath[..<cutIndex])
-            }
-            let decoded = rawPath.removingPercentEncoding ?? rawPath
-            return decoded.lowercased().hasSuffix(".md")
-        }
-
         private func handleVaultMarkdownLink(_ url: URL) {
             if let onOpenNoteLink {
                 onOpenNoteLink(url.absoluteString)
             } else {
                 appState?.openNoteLink(href: url.absoluteString, allowExternalHTTP: false)
             }
-        }
-
-        private func isAllowedInitialLoad(_ url: URL) -> Bool {
-            if url.absoluteString == "about:blank" {
-                return true
-            }
-            guard let previewBaseURL,
-                  let stripped = urlWithoutFragment(url),
-                  stripped.isFileURL
-            else {
-                return false
-            }
-            return stripped.standardizedFileURL.path == previewBaseURL.standardizedFileURL.path
-        }
-
-        private func isSameDocumentAnchor(_ url: URL, currentURL: URL?) -> Bool {
-            guard url.fragment != nil,
-                  let strippedTarget = urlWithoutFragment(url)
-            else {
-                return false
-            }
-            if let previewBaseURL, strippedTarget.isFileURL {
-                if strippedTarget.standardizedFileURL.path == previewBaseURL.standardizedFileURL.path {
-                    return true
-                }
-            }
-            if let currentURL, let strippedCurrent = urlWithoutFragment(currentURL) {
-                if strippedTarget.isFileURL && strippedCurrent.isFileURL {
-                    return strippedTarget.standardizedFileURL.path == strippedCurrent.standardizedFileURL.path
-                }
-                return strippedTarget == strippedCurrent
-            }
-            return false
-        }
-
-        private func urlWithoutFragment(_ url: URL) -> URL? {
-            guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
-                return nil
-            }
-            components.fragment = nil
-            return components.url
         }
     }
 }

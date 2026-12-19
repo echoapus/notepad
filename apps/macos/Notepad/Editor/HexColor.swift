@@ -1,6 +1,12 @@
+#if os(iOS)
 import UIKit
+typealias PlatformColor = UIColor
+#else
+import AppKit
+typealias PlatformColor = NSColor
+#endif
 
-extension UIColor {
+extension PlatformColor {
     /// 解析 `#RGB`、`#RRGGBB` 或 `#RRGGBBAA` 十六進位色碼（不區分大小寫）
     convenience init?(hex: String) {
         var cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -36,6 +42,10 @@ extension UIColor {
             return nil
         }
 
+        #if os(iOS)
         self.init(red: r, green: g, blue: b, alpha: a)
+        #else
+        self.init(srgbRed: r, green: g, blue: b, alpha: a)
+        #endif
     }
 }

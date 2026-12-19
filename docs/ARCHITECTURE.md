@@ -319,7 +319,8 @@ fn main() {
 
 | 模組 | 負責 | 主要套件 |
 |---|---|---|
-| `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter（手寫解析 `title`、`created`、`notebook`）；UTF-8＋LF 正規化與原子寫入；筆記本（`.notebooks/`）；垃圾桶（移入、救回、逐筆永久刪除、30 天清理）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` |
+| `frontmatter` | 找出 front matter 的範圍、解析單行 YAML 值；其他模組共用 | — |
+| `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter 的 `title`、`created`、`notebook`、`pinned`；UTF-8＋LF 正規化與原子寫入；筆記本（`.notebooks/`）；垃圾桶（移入、救回、逐筆永久刪除、30 天清理）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` |
 | `index` | SQLite：筆記清單、標題、單行正文摘要、建立時間、修改時間、雜湊值、同步狀態、看板／待辦／每日筆記標記、所屬筆記本；可刪除重建 | `rusqlite` 0.44（`bundled`）、`time` |
 | `todo` | 辨識待辦清單筆記（`todo: true`）與每日筆記（`daily: YYYY-MM-DD`）；解析與編輯待辦項目、到期日；保留原始 Markdown | `pulldown-cmark` |
 | `kanban` | 辨識看板筆記、解析與編輯欄及卡片、擷取卡片連結；保留原始 Markdown | `pulldown-cmark` |
@@ -356,7 +357,7 @@ markdown ──► codehl、theme
 highlight ──► codehl、theme
 format ──► highlight（UTF-16 位置換算）
 theme ··► codehl（僅測試）
-stats：純文字處理，不相依其他模組
+vault、markdown、highlight、format、stats、todo、kanban ──► frontmatter（不相依其他模組）
 ffi ──► 核心模組（公開 API 由 FFI 統一提供）
 ```
 
@@ -619,7 +620,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 | 項目 | iOS／iPadOS |
 |---|---|
 | 編輯器 | SwiftUI 包裝 `UITextView`，用文字屬性套用上色與程式碼區塊背景，鍵盤上方的 `inputAccessoryView` 提供可橫向捲動的格式工具列 |
-| 預覽 | WKWebView，與 macOS 共用預覽資源及 `VaultSchemeHandler` |
+| 預覽 | WKWebView，與 macOS 共用預覽資源、頁面組合、連結判斷及 `VaultSchemeHandler` |
 | 綁定 | 與 macOS 共用 UniFFI 產生的 Swift 綁定，Rust 函式庫使用對應的 iOS XCFramework slice |
 | 同步 | 共用 `SyncController` 與 `SyncSettings`；回到前景時啟動，進入背景時停止排程 |
 | 鑰匙圈 | `apple-native-keyring-store` 的受保護儲存區，由 `keyring-core` 存取 WebDAV 密碼 |
@@ -663,6 +664,7 @@ GitHub 儲存庫 `echoapus/notepad` 為公開儲存庫。Rust workspace 版本�
 notepad/
 ├── core/                    ← Rust workspace
 │   ├── crates/
+│   │   ├── frontmatter/
 │   │   ├── vault/
 │   │   ├── markdown/
 │   │   ├── highlight/
@@ -688,9 +690,10 @@ notepad/
 │   │   └── Notepad/         ← AppState、Sidebar、Tabs、Editor/、Preview/、Sync/
 │   │       ├── Kanban/      ← 看板介面
 │   │       └── Shortcuts/   ← Calendar，以及與 iOS 共用的待辦與日期邏輯
-│   │           ├── TodoEntry.swift   ← 待辦項目，與 iOS 共用
-│   │           └── VaultDates.swift  ← 日期邏輯，與 iOS 共用
-│   ├── ios/                 ← iPhone／iPad App，共用 macOS 的綁定、同步、預覽資源處理及上述兩個 Shortcuts 檔案
+│   │           ├── TodoEntry.swift     ← 待辦項目，與 iOS 共用
+│   │           ├── CalendarDays.swift  ← 行事曆每天的內容，與 iOS 共用
+│   │           └── VaultDates.swift    ← 日期邏輯，與 iOS 共用
+│   ├── ios/                 ← iPhone／iPad App，共用 macOS 的綁定、同步、預覽頁組合、色碼解析及上述三個 Shortcuts 檔案
 │   │   ├── project.yml      ← XcodeGen 專案設定
 │   │   ├── Notepad/         ← AppModel、平面筆記清單、Todo 畫面、Editor/、Preview/、設定
 │   │   ├── NotepadWidget/   ← 待辦事項 Widget 與 App Intent
@@ -769,6 +772,7 @@ CI 建置暫停中，目前沒有可下載的安裝程式。從原始碼建置�
 | 2026-12-19 | 全面更新文件：移除過時說法、測試數量與已被取代的變更紀錄。 |
 | 2026-12-19 | 移除舊版相容程式：資料夾轉筆記本、索引原地升級、預覽字級沿用及中文衝突標題。修正 iOS 關閉筆記後編輯器可能無法釋放、macOS 看板復原記錄的循環參照；清除沒有使用的程式。 |
 | 2026-12-19 | 縮小 macOS App：Release 移除符號表，Rust 核心啟用 LTO。 |
+| 2026-12-19 | 合併重複的程式：各 Rust 模組共用 `frontmatter`；macOS 與 iOS 共用預覽頁組合、連結判斷、行事曆分組、色碼解析與 WebDAV 設定檢查。分隔線後有空白的 front matter 在格式工具列也能正確辨識。 |
 
 ---
 

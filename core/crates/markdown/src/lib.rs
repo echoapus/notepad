@@ -63,34 +63,7 @@ impl RenderOptions<'_> {
 /// 若開頭沒有完整閉合的 front matter，回傳移除可選 UTF-8 BOM 後的原文。
 pub fn strip_front_matter(md: &str) -> &str {
     let s = md.strip_prefix('\u{feff}').unwrap_or(md);
-    let Some((first_line, rest)) = split_first_line(s) else {
-        return s;
-    };
-    if first_line.trim_end_matches([' ', '\t']) != "---" {
-        return s;
-    }
-
-    let mut remaining = rest;
-    while !remaining.is_empty() {
-        let (line, next) = match split_first_line(remaining) {
-            Some((l, n)) => (l, n),
-            None => (remaining, ""),
-        };
-        let trimmed = line.trim_end_matches([' ', '\t']);
-        if trimmed == "---" || trimmed == "..." {
-            return next;
-        }
-        remaining = next;
-    }
-
-    s
-}
-
-/// 依 `\r\n` 或 `\n` 切出第一行（不含換行符）與剩餘切片。
-fn split_first_line(s: &str) -> Option<(&str, &str)> {
-    let idx = s.find('\n')?;
-    let line = s[..idx].strip_suffix('\r').unwrap_or(&s[..idx]);
-    Some((line, &s[idx + 1..]))
+    notepad_frontmatter::split(s).map_or(s, |(_, body)| body)
 }
 
 /// 去掉單行 Markdown 的格式符號，供摘要顯示；整行都是符號時傳回原文。

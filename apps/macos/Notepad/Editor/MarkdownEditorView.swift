@@ -90,17 +90,11 @@ final class MarkdownNSTextView: NSTextView {
     }
 
     private func needsBodySeparator(at location: Int) -> Bool {
-        hiddenBodyStart > 0 && location == hiddenBodyStart
-            && location == (string as NSString).length
-            && (string as NSString).character(at: location - 1) != 10
+        TypingHelpers.needsBodySeparator(at: location, bodyStart: hiddenBodyStart, in: string as NSString)
     }
 
     private func bodySeparator(for replacement: String, at location: Int) -> String {
-        if needsBodySeparator(at: location), !replacement.isEmpty,
-           !replacement.hasPrefix("\n"), !replacement.hasPrefix("\r\n") {
-            return "\n"
-        }
-        return ""
+        TypingHelpers.bodySeparator(before: replacement, at: location, bodyStart: hiddenBodyStart, in: string as NSString)
     }
 
     func allowsBodyEdit(in range: NSRange, replacement: String?) -> Bool {

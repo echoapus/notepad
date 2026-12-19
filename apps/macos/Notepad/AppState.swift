@@ -1744,7 +1744,7 @@ final class AppState: ObservableObject {
         isShowingError = true
     }
 
-    private func formatError(_ error: Error) -> String {
+    func formatError(_ error: Error, fallback: String? = nil) -> String {
         if let coreError = error as? CoreError {
             switch coreError {
             case .NotFound(let message):
@@ -1763,7 +1763,7 @@ final class AppState: ObservableObject {
                 return "Unsupported on this platform: \(message)"
             }
         }
-        return error.localizedDescription
+        return fallback ?? error.localizedDescription
     }
 
     // MARK: - Private Helpers

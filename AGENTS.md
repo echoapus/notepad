@@ -50,7 +50,7 @@ context; Codex and `agy` both read `AGENTS.md` natively.
 ## Project Structure
 
 - `apps/macos/Notepad/Shortcuts/` — macOS 左欄捷徑的 Calendar，以及與 iOS 共用的待辦與日期邏輯
-- `apps/ios/` — iOS 17+ App（XcodeGen），共用 `apps/macos/Notepad/` 的 `Sync/`、`Preview/VaultSchemeHandler.swift`、`Shortcuts/TodoEntry.swift`、`Shortcuts/VaultDates.swift` 及 `Generated/`
+- `apps/ios/` — iOS 17+ App（XcodeGen），與 macOS 共用的檔案列在 `apps/ios/project.yml`（路徑為 `../macos/Notepad/…`）
 - `apps/ios/NotepadWidget/` — WidgetKit 待辦 Widget 與 App Intent
 - `apps/ios/Shared/` — iOS App 與 Widget 共用的 App Group 快照及待處理佇列
 - `apps/windows/` — 獨立 Cargo workspace，Tauri 2 後端、Leptos WASM 介面與共用 serde API

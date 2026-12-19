@@ -1288,7 +1288,7 @@ fn preview_and_palette_use_the_resolved_theme() {
 #[test]
 fn word_stats_range_uses_utf16_and_excludes_front_matter() {
     let text = "---\ntitle: skip\n---\n中😀 English";
-    let body_start = notepad_stats::front_matter_end_byte(text) as u32;
+    let body_start = notepad_frontmatter::end_byte(text) as u32;
     let range = word_stats_range(text.into(), 0, body_start + 3);
     assert_eq!(
         (range.total, range.cjk, range.words, range.chars),

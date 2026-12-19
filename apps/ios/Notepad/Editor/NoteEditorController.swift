@@ -72,13 +72,13 @@ final class NoteEditorController: ObservableObject {
                     if remote != draft.text {
                         let merged = mergeNoteText(base: draft.base, local: draft.text, remote: remote)
                         if merged.conflicted {
-                            try preserveRecoveredDraft(draft, core: core)
+                            try saveCopy(title: draft.title, notebook: draft.notebook, text: draft.text, core: core)
                         } else {
                             _ = try core.saveNoteIfUnchanged(id: draft.noteID, text: merged.text, expected: remote)
                         }
                     }
                 } else {
-                    try preserveRecoveredDraft(draft, core: core)
+                    try saveCopy(title: draft.title, notebook: draft.notebook, text: draft.text, core: core)
                 }
                 try FileManager.default.removeItem(at: url)
             } catch {
@@ -88,17 +88,22 @@ final class NoteEditorController: ObservableObject {
         if let firstError { throw firstError }
     }
 
-    nonisolated private static func preserveRecoveredDraft(_ draft: RecoveryDraft, core: NotepadCore) throws {
-        let title = "\(draft.title) (Unsaved Edits)"
+    /// 把草稿另存成新筆記；原筆記本已不存在時放到 Unfiled
+    @discardableResult
+    nonisolated private static func saveCopy(
+        title: String, notebook: String, text: String, core: NotepadCore
+    ) throws -> NoteSummary {
+        let copyTitle = "\(title) (Unsaved Edits)"
         let copy: NoteSummary
         do {
-            copy = try core.createNote(title: title, notebook: draft.notebook)
+            copy = try core.createNote(title: copyTitle, notebook: notebook)
         } catch {
-            guard !draft.notebook.isEmpty else { throw error }
-            copy = try core.createNote(title: title, notebook: "")
+            guard !notebook.isEmpty else { throw error }
+            copy = try core.createNote(title: copyTitle, notebook: "")
         }
-        _ = try core.saveNote(id: copy.id, text: draft.text)
-        _ = try core.renameNote(id: copy.id, title: title)
+        _ = try core.saveNote(id: copy.id, text: text)
+        // 草稿的 front matter 帶著原標題，改回副本標題
+        return try core.renameNote(id: copy.id, title: copyTitle)
     }
 
     // MARK: - Published State
@@ -708,7 +713,7 @@ final class NoteEditorController: ObservableObject {
         guard start >= hiddenBodyStart else { return }
         let end = max(start, min(Int(edit.end), currentText.length))
         let range = NSRange(location: start, length: end - start)
-        let separator = Self.bodySeparator(before: edit.newText, at: start, bodyStart: hiddenBodyStart, in: currentText)
+        let separator = TypingHelpers.bodySeparator(before: edit.newText, at: start, bodyStart: hiddenBodyStart, in: currentText)
         let replacement = separator + edit.newText
 
         if range.length > 0 || !replacement.isEmpty {
@@ -1218,26 +1223,15 @@ final class NoteEditorController: ObservableObject {
             return
         }
         guard isLoaded, editVersion != lastSavedVersion, let core else { return }
-        let draft = text
         let title = summary?.title ?? "Note"
         let notebook = summary?.notebook ?? ""
         do {
-            let copyTitle = "\(title) (Unsaved Edits)"
-            let copy: NoteSummary
-            do {
-                copy = try core.createNote(title: copyTitle, notebook: notebook)
-            } catch {
-                guard !notebook.isEmpty else { throw error }
-                copy = try core.createNote(title: copyTitle, notebook: "")
-            }
-            _ = try core.saveNote(id: copy.id, text: draft)
-            // 草稿的 front matter 帶著原標題，改回副本標題
-            let renamed = try core.renameNote(id: copy.id, title: copyTitle)
+            let copy = try Self.saveCopy(title: title, notebook: notebook, text: text, core: core)
             lastSavedVersion = editVersion
             isDirty = false
             hasSaveConflict = false
             clearRecoveryDraft()
-            onSaved?(renamed)
+            onSaved?(copy)
         } catch {
             onError?(error)
         }
@@ -1569,19 +1563,6 @@ final class NoteEditorController: ObservableObject {
         let end = start + max(0, min(range.length, utf16Length - start))
         let location = max(min(bodyStart, utf16Length), start)
         return NSRange(location: location, length: max(0, end - location))
-    }
-
-    static func bodySeparator(before replacement: String, at location: Int, bodyStart: Int, in text: NSString) -> String {
-        if needsBodySeparator(at: location, bodyStart: bodyStart, in: text),
-           !replacement.isEmpty, !replacement.hasPrefix("\n"), !replacement.hasPrefix("\r\n") {
-            return "\n"
-        }
-        return ""
-    }
-
-    static func needsBodySeparator(at location: Int, bodyStart: Int, in text: NSString) -> Bool {
-        // 結束分隔線在 EOF 時，先補換行再插入正文。
-        bodyStart > 0 && location == bodyStart && location == text.length && text.character(at: location - 1) != 10
     }
 
     private func restoredSelection(_ range: NSRange, previousBodyStart: Int) -> NSRange {

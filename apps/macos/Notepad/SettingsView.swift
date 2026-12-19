@@ -365,7 +365,7 @@ struct SettingsView: View {
         panel.title = "Choose Sync Folder"
         panel.prompt = "Choose"
 
-        let currentPath = normalizedDraft().localDirPath
+        let currentPath = draft.normalized.localDirPath
         if !currentPath.isEmpty {
             panel.directoryURL = URL(fileURLWithPath: currentPath, isDirectory: true)
         }
@@ -376,7 +376,7 @@ struct SettingsView: View {
 
     private func refreshStoredPasswordStatus(debounce: Bool) {
         passwordCheckTask?.cancel()
-        let settings = normalizedDraft()
+        let settings = draft.normalized
         guard settings.kind == .webdav,
               !settings.webdavURL.isEmpty,
               !settings.webdavUsername.isEmpty
@@ -401,46 +401,14 @@ struct SettingsView: View {
         }
     }
 
-    private func normalizedDraft() -> SyncSettings {
-        var settings = draft
-        settings.webdavURL = settings.webdavURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        settings.webdavUsername = settings.webdavUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-        settings.localDirPath = (settings.localDirPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString)
-            .expandingTildeInPath
-        return settings
-    }
-
     private func validateWebdav(_ settings: SyncSettings) -> Bool {
-        guard let url = URLComponents(string: settings.webdavURL),
-              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-              let host = url.host, !host.isEmpty,
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
-            accountMessage = StatusMessage(
-                kind: .error,
-                text: "Enter a valid HTTPS server URL and fill in the username and password separately. HTTP is allowed for localhost."
-            )
-            return false
-        }
-        guard scheme == "https" || Self.isLoopbackHost(host) else {
-            accountMessage = StatusMessage(
-                kind: .error,
-                text: "Use HTTPS for the server URL. HTTP is allowed for localhost."
-            )
-            return false
-        }
-        guard !settings.webdavUsername.isEmpty else {
-            accountMessage = StatusMessage(kind: .error, text: "Enter your WebDAV username.")
-            return false
-        }
-        return true
-    }
-
-    private static func isLoopbackHost(_ host: String) -> Bool {
-        ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host.lowercased())
+        guard let problem = settings.webdavProblem else { return true }
+        accountMessage = StatusMessage(kind: .error, text: problem)
+        return false
     }
 
     private func testConnection() {
-        let settings = normalizedDraft()
+        let settings = draft.normalized
         guard validateWebdav(settings) else { return }
         let password = self.password
         guard !password.isEmpty else {
@@ -456,7 +424,7 @@ struct SettingsView: View {
     }
 
     private func saveAccount() {
-        let settings = normalizedDraft()
+        let settings = draft.normalized
         if settings.kind == .webdav && !validateWebdav(settings) { return }
         if settings.kind == .localDir && !settings.localDirPath.hasPrefix("/") {
             accountMessage = StatusMessage(kind: .error, text: "Enter the full path to the sync folder.")

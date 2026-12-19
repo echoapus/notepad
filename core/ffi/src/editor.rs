@@ -385,7 +385,7 @@ pub fn note_outline(markdown: String) -> Vec<OutlineItem> {
 
 #[uniffi::export]
 pub fn body_start_utf16(text: String) -> u32 {
-    let end = notepad_stats::front_matter_end_byte(&text);
+    let end = notepad_frontmatter::end_byte(&text);
     count_u32(text[..end].encode_utf16().count())
 }
 

@@ -15,30 +15,9 @@ pub struct Stats {
     pub chars: usize,
 }
 
-/// 偵測文件開頭 YAML front matter 的結束位元組位置（不含 front matter 時回傳 `0`）。
-///
-/// front matter 必須從檔案第 1 行以 `---` 開頭，並以單獨一行的 `---` 或 `...` 結束。
-pub fn front_matter_end_byte(text: &str) -> usize {
-    let Some((first, rest)) = text.split_once('\n') else {
-        return 0;
-    };
-    if first.trim_end_matches([' ', '\t', '\r']) != "---" {
-        return 0;
-    }
-    let mut end = first.len() + 1;
-    for line in rest.split_inclusive('\n') {
-        end += line.len();
-        let delimiter = line.trim_end_matches(['\n', '\r', ' ', '\t']);
-        if matches!(delimiter, "---" | "...") {
-            return end;
-        }
-    }
-    0
-}
-
 /// 統計整份 Markdown 文件的字數（會自動略過開頭 front matter 與常見 Markdown 標記）。
 pub fn count(text: &str) -> Stats {
-    let fm_end = front_matter_end_byte(text);
+    let fm_end = notepad_frontmatter::end_byte(text);
     count_body(&text[fm_end..])
 }
 
@@ -60,7 +39,7 @@ pub fn count_range_utf16(text: &str, start_utf16: usize, end_utf16: usize) -> St
     if start_byte >= end_byte {
         return Stats::default();
     }
-    let fm_end = front_matter_end_byte(text);
+    let fm_end = notepad_frontmatter::end_byte(text);
     let effective_start = start_byte.max(fm_end);
     if effective_start >= end_byte {
         return Stats::default();

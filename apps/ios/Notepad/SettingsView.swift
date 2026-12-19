@@ -93,16 +93,9 @@ struct SettingsView: View {
             }
         }
         .interactiveDismissDisabled(isWorking)
-        .task(id: normalizedDraft) {
-            await refreshPasswordStatus(for: normalizedDraft)
+        .task(id: draft.normalized) {
+            await refreshPasswordStatus(for: draft.normalized)
         }
-    }
-
-    private var normalizedDraft: SyncSettings {
-        var settings = draft
-        settings.webdavURL = settings.webdavURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        settings.webdavUsername = settings.webdavUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-        return settings
     }
 
     private static func themeName(_ family: String) -> String {
@@ -131,24 +124,13 @@ struct SettingsView: View {
     }
 
     private func validateWebDAV(_ settings: SyncSettings) -> Bool {
-        guard let url = URLComponents(string: settings.webdavURL),
-              let scheme = url.scheme?.lowercased(),
-              let host = url.host?.lowercased(), !host.isEmpty,
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-              scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host))
-        else {
-            message = "Enter a valid HTTPS server URL. HTTP is allowed for localhost."
-            return false
-        }
-        guard !settings.webdavUsername.isEmpty else {
-            message = "Enter your WebDAV username."
-            return false
-        }
-        return true
+        guard let problem = settings.webdavProblem else { return true }
+        message = problem
+        return false
     }
 
     private func testConnection() {
-        let settings = normalizedDraft
+        let settings = draft.normalized
         let password = self.password
         guard validateWebDAV(settings) else { return }
         guard !password.isEmpty else {
@@ -164,7 +146,7 @@ struct SettingsView: View {
     }
 
     private func saveSettings() {
-        let settings = normalizedDraft
+        let settings = draft.normalized
         let password = self.password
         guard settings.kind != .webdav || validateWebDAV(settings) else { return }
         perform {

@@ -26,15 +26,21 @@ targets:
         group: Shared/Preview
       - path: ../macos/Notepad/Preview/PreviewPreferences.swift
         group: Shared/Preview
+      - path: ../macos/Notepad/Preview/PreviewSupport.swift
+        group: Shared/Preview
       - path: ../macos/Notepad/QuickOpenRanking.swift
         group: Shared/Editor
       - path: ../macos/Notepad/Editor/TypingHelpers.swift
+        group: Shared/Editor
+      - path: ../macos/Notepad/Editor/HexColor.swift
         group: Shared/Editor
       - path: ../macos/Notepad/Editor/ImageImport.swift
         group: Shared/Editor
       - path: ../macos/Notepad/Editor/WikiLinkCompletion.swift
         group: Shared/Editor
       - path: ../macos/Notepad/Shortcuts/TodoEntry.swift
+        group: Shared/Shortcuts
+      - path: ../macos/Notepad/Shortcuts/CalendarDays.swift
         group: Shared/Shortcuts
       - path: ../macos/Notepad/Shortcuts/VaultDates.swift
         group: Shared/Shortcuts
