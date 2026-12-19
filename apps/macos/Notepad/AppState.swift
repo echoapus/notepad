@@ -1528,6 +1528,15 @@ final class AppState: ObservableObject {
             guard canWrite() else { return }
 
             let includesNote: (String) -> Bool = { noteIDs?.contains($0) ?? true }
+            // 未存的修改要等同步結束合併後才能寫入；先等再鎖，避免編輯器和看板整段同步期間都不能用。
+            while self.isSyncing, self.editorControllers.values.contains(where: {
+                includesNote($0.noteID) && $0.isDirty
+            }) {
+                try? await Task.sleep(nanoseconds: 25_000_000)
+                // 同步剛結束時合併可能還沒開始，先做完合併才能鎖定。
+                if !self.isSyncing { await self.reconcileEditorsAfterSync() }
+            }
+            guard self.core === core, self.vaultOpenGeneration == generation, canWrite() else { return }
             self.notebookChangeIncludesNote = includesNote
             let controllers = self.editorControllers.values.filter { includesNote($0.noteID) }
             for controller in controllers {

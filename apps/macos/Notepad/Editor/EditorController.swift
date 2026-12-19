@@ -599,6 +599,8 @@ final class EditorController: ObservableObject {
                         diskConflict = .modified
                         return
                     }
+                    // 看板的復原會還原整篇舊文字，合併後再復原會蓋掉同步進來的內容。
+                    clearBoardUndoActions()
                     if merged.text != text {
                         guard applyMergedText(merged.text) else { return }
                     }
@@ -730,7 +732,7 @@ final class EditorController: ObservableObject {
         _ edit: TextEdit, undoManager: UndoManager? = nil, actionName: String? = nil,
         replacingDocument: Bool = false
     ) {
-        guard isLoaded, !isNotebookChangeLocked, (!Self.isSyncLocked || undoManager == nil) else { return }
+        guard isLoaded, !isNotebookChangeLocked else { return }
 
         if let textView {
             let currentLength = (textView.string as NSString).length
