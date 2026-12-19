@@ -33,7 +33,7 @@ macOS／iOS／Windows Markdown 筆記 App，Rust 核心＋SwiftUI（Apple）／T
 - 代理寫程式時：**每寫好一個檔案就先存檔**，不要等到最後才一次寫出（時限到時已寫好的檔案才會保留）
 - 派工規則與經驗見 `docs/WORKPLAN.md`「開發與驗證」
 - 派給 Codex 的模型：一般功能、同步和存檔用 `gpt-6.2-sol`；文件、文字、小修正用 `gpt-6-luna`；思考強度都用 `medium`
-- 派給 agy 的模型：一般功能、同步和存檔（含審查）用 `Gemini 4 Neon (Medium)`；文件、文字、小修正用 `Gemini 4 Hydrogen (Medium)`
+- 派給 agy 的模型：一般功能、同步和存檔（含審查）用 `Gemini Neon (Medium)`；文件、文字、小修正用 `Gemini Hydrogen (Medium)`
 - 大功能先拆成較小的工作再派，避免一次用掉大半額度
 - Codex 額度用完時由 Claude 接手寫程式，不必等重置；Claude 寫的程式仍交給 agy 審查
 
