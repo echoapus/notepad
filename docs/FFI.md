@@ -304,7 +304,7 @@ impl NotepadCore {
 
 ## 9. 待辦清單與每日筆記
 
-格式見 `docs/ARCHITECTURE.md` 5.7（待辦清單筆記）與 10.2、13（行事曆介面）。與看板相同：純函式輸入整篇筆記文字、回傳修改後的整篇文字（front matter 不動），由 Swift 走一般的條件儲存。沒有修改的部分逐位元組保留。
+格式見 `docs/ARCHITECTURE.md` 5.7（獨立待辦清單與待辦筆記）與 10.2、13（行事曆介面）。純函式接受獨立待辦或待辦筆記的完整 Markdown，回傳修改後的完整文字（front matter 不動）。沒有修改的部分逐位元組保留。
 
 ```rust
 #[derive(uniffi::Record)] pub struct TodoItem { pub text: String, pub done: bool, pub due: String }
@@ -313,7 +313,7 @@ impl NotepadCore {
 // index：項目索引，依出現順序從 0 起算；超出範圍回 InvalidInput。
 // item_text：去除首尾空白後不可空白、不可含換行，結尾也不可帶有「 📅 YYYY-MM-DD」到期日標記（請改用到期日欄位設定），否則回 InvalidInput。
 // due："" 或合法的 YYYY-MM-DD 日期（例如 2026-02-30 不合法），否則回 InvalidInput。
-#[uniffi::export] pub fn todo_parse(text: String) -> Option<Vec<TodoItem>>;   // 不是待辦清單筆記（沒有頂層 `todo: true`）回 None；沒有項目回空陣列
+#[uniffi::export] pub fn todo_parse(text: String) -> Option<Vec<TodoItem>>;   // 沒有頂層 `todo: true` 回 None；沒有項目回空陣列
 #[uniffi::export] pub fn todo_add(text: String, item_text: String, due: String) -> Result<String, CoreError>;   // 未完成；加在最後一個項目之後，沒有項目時加在本文最後，必要時以空行分隔 HTML 區塊。無法插入有效項目時回 InvalidInput
 #[uniffi::export] pub fn todo_edit(text: String, index: u32, item_text: String) -> Result<String, CoreError>;  // 只換文字，保留勾選、到期日與清單項目的後續行
 #[uniffi::export] pub fn todo_set_done(text: String, index: u32, done: bool) -> Result<String, CoreError>;
@@ -322,6 +322,8 @@ impl NotepadCore {
 
 #[uniffi::export]
 impl NotepadCore {
+    pub fn read_todos(&self) -> Result<String, CoreError>;
+    pub fn save_todos_if_unchanged(&self, text: String, expected: String) -> Result<String, CoreError>;
     pub fn create_todo_list(&self, title: String, notebook: String) -> Result<NoteSummary, CoreError>;  // front matter 加 `todo: true`，本文空白
     pub fn open_daily_note(&self, date: String, notebook: String) -> Result<NoteSummary, CoreError>;
     // date：YYYY-MM-DD，不合法回 InvalidInput。已有 `daily: <date>` 的筆記時回傳建立時間最早的那篇（不改動任何檔案）；
@@ -329,6 +331,10 @@ impl NotepadCore {
 }
 ```
 
-- 待辦清單筆記與每日筆記都是一般筆記：出現在 `list_vault`、可搬到任何筆記本、可在一般分頁編輯。
-- macOS 和 iOS App 用 `list_vault` 的 `is_todo` 找出所有待辦清單筆記、`read_note` 取全文再 `todo_parse`，需要自動建立清單時傳入標題 `Todo` 和筆記本 `""`（Unfiled）。
+- Swift 使用 `readTodos()` 取得獨立待辦檔案 `.todos/todo.md` 的全文。檔案不存在時回傳空清單模板 `"---\ntodo: true\n---\n"`，讀取不建立檔案。
+- 使用純函式修改文字後，呼叫 `saveTodosIfUnchanged(text:expected:)`，其中 `expected` 為編輯前取得的完整文字。比較時正規化 BOM 與換行；若已被其他裝置或程式改寫，回傳 `Io`，訊息以 "This todo list was modified elsewhere." 開頭（Swift 依此前綴重讀重試）。無法解析為待辦清單的輸入回傳 `InvalidInput`。成功時在 Vault 鎖內原子寫入並回傳實際儲存的正規化文字，觸發自動同步排程。
+- `VaultListener.on_vault_changed` 可回報相對路徑 `.todos/todo.md` 或 `.todos` 資料夾的變更；Swift 的 `onVaultChanged(paths:)` 可沿用現有的 Vault 重新載入機制，在 `vaultRevision` 變更時呼叫 `readTodos()` 更新清單。如有未儲存編輯，依條件儲存結果處理合併。同步無法自動合併時，另一版本存成 Vault 根目錄的衝突筆記「Standalone Todo (conflict YYYY-MM-DD)」（移除 `todo: true`），可在 `Sync Conflicts` 手動合併。
+- 獨立待辦不出現在 `list_vault` 或筆記索引，因此也不會成為筆記搜尋、反向連結、wiki 連結、垃圾桶或行事曆筆記活動的一部分。
+- 既有待辦清單筆記與每日筆記都是一般筆記，可透過 `list_vault` 列出、搬至任何筆記本及在一般分頁編輯。
+- iOS／Windows 沿用 `list_vault` 的 `is_todo`、`read_note`、`todo_parse` 及一般條件儲存；建立待辦筆記時仍可用 `create_todo_list`，自動建立清單時傳入標題 `Todo` 和筆記本 `""`（Unfiled）。macOS 改用獨立待辦 API。
 - macOS 與 iOS 行事曆用 `NoteSummary.created`、`modified_unix`、`daily` 與待辦的 `due` 在本機時區分組；沒有當日筆記時，以 `open_daily_note` 在 `""` 筆記本建立。iOS App 在前景用 `todo_set_done` 與 `save_note_if_unchanged` 套用 Widget 的待處理操作，Widget 只讀寫 App Group。

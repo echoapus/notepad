@@ -207,11 +207,12 @@ impl Vault {
                     .join(original.strip_prefix("assets").expect("image path"));
             }
         } else if original.starts_with(crate::notebook::NOTEBOOKS)
+            || crate::is_todos_path(&original)
             || !self
                 .path(original.parent().expect("original path"))?
                 .is_dir()
         {
-            // `.notebooks` was an ordinary folder before M7; it now holds definitions only.
+            // Restore notes from newly reserved folders to the root.
             original = PathBuf::from(original.file_name().expect("original filename"));
             // An imported filename has a path-derived ID. Keep the ID when assets use it.
             if crate::note_id(&original) != id

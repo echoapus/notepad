@@ -49,7 +49,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS、Windows 與 Linux 的 Markdown �
 | 編輯模式 | 原始 Markdown＋語法上色＋格式指令與快捷鍵 | 好讀、好操作，不用記 Markdown 語法 |
 | 介面語言 | macOS、iOS、Windows、Linux、共用預覽、Rust 錯誤訊息與 CLI 輸出使用英文。App 顯示名稱為 `HamsterNut`；舊版空白資料夾移轉沿用「未命名」（5.4） | 各平台的 App 標籤、選單、預設名稱與日期顯示一致 |
 | 看板 | 一般 Markdown 筆記以 front matter 的 `kanban: true` 標記。欄是 `##` 標題，卡片是欄內的頂層待辦項目。新看板的初始欄名可自訂，預設為 `To Do`、`In Progress`、`Done` | 沿用筆記的編輯、儲存與同步流程 |
-| 待辦與行事曆 | 待辦筆記以 front matter 的 `todo: true` 標記，每日筆記以 `daily: YYYY-MM-DD` 標記。四平台行事曆顯示筆記活動、到期待辦及每日筆記 | 沿用筆記的編輯、儲存、同步與三方合併。各平台介面見 3.8、10.2、10.4 與第 13 章 |
+| 待辦與行事曆 | macOS 每個 Vault 有一份獨立待辦清單 `.todos/todo.md`，既有 `todo: true` 筆記維持一般筆記；iOS、Windows 與 Linux 仍使用待辦筆記。行事曆顯示筆記活動、到期待辦及每日筆記 | 核心共用待辦解析、條件儲存及三方合併；獨立待辦排除於筆記索引。各平台介面見 3.8、10.2、10.4 與第 13 章 |
 | 預覽模式 | 按按鈕切換；Rust 把 Markdown 轉成 HTML，放進 webview 顯示 | App 與 CLI 共用 HTML／CSS |
 | 流程圖／Mermaid | 用 Mermaid（RFP 第 4、5 點合併），在預覽用的 webview 裡直接渲染 | 一個功能滿足兩點；不需要額外的渲染流程 |
 | Code box | 程式碼區塊以方框顯示、依程式語言上色、語言標籤、複製按鈕 | 寫技術筆記時容易閱讀 |
@@ -271,19 +271,17 @@ fn main() {
 
 | 捷徑 | 行為 |
 |---|---|
-| `Todo` | 右側開啟「Todo」分頁（同一時間只有一個），以雙欄介面切換待辦清單及顯示所選清單的項目 |
+| `Todo` | 右側開啟「Todo」分頁（同一時間只有一個），顯示 Vault 的單一獨立待辦清單 |
 | `Calendar` | 右側開啟「Calendar」分頁（同一時間只有一個），顯示月曆 |
 | `Kanban` | 清除搜尋，樹狀列表只顯示看板筆記（`kanban: true`）及其筆記本，沿用 `Sort By`。再次點擊恢復完整樹狀列表 |
 | `More → Trash` | 列出已刪除的筆記，可還原或永久刪除 |
 
 **Todo**
-- 待辦清單是一篇一般筆記，front matter 有 `todo: true`（格式見 5.7）。打開 `Todo` 且 Vault 裡沒有清單時，App 等同步閒置，並等已啟用的同步目標完成首次同步，再在 `Unfiled` 建立 `Todo`
-- 左欄依建立時間排列待辦清單筆記，顯示標題及未完成項目數，記住所選清單；找不到原先選取的清單時，選取建立時間最早的一篇。底部的 `New List` 可輸入名稱（預設 `Untitled List`），在 `Unfiled` 建立清單後選取它。清單右鍵選單提供 `Open as Note` 與 `Rename…`，清單刪除由筆記側欄處理
-- 右欄上方顯示所選清單標題，項目只取自該清單。新增項目寫入所選清單；未指定清單、指定的筆記不存在或已非待辦清單時，寫入建立時間最早的待辦清單，沒有清單才在 `Unfiled` 建立 `Todo`
-- 每列顯示勾選框、文字、到期日（沒有到期日時顯示設定按鈕）及刪除按鈕。順序：未完成在上、已完成在下；未完成依到期日（沒到期日的排最後），同日依原本順序；已完成依原本順序。已過期的到期日用警示色
-- 操作：右欄上方輸入框新增（可選到期日）；勾選／取消；點文字就地編輯；設定或清除到期日；刪除（不另外確認，可用 ⌘＋Z 復原）；右欄標題旁可隱藏已完成項目
-- 待辦清單筆記也能在一般分頁以 Markdown 編輯。待辦分頁與該筆記的編輯分頁同時開著時，以筆記檔案為準：任一邊儲存後另一邊重新載入
-- 每次修改待辦項目都用 Rust 純函式產生新的全文，再走一般的條件儲存。遇到條件儲存衝突時最多重讀重試兩次。如果全文已有變更，編輯既有項目須能在原文與新全文唯一比對文字、完成狀態與到期日
+- 每個 Vault 有一份獨立待辦清單 `.todos/todo.md`（格式見 5.7），開啟分頁時載入，尚無檔案時顯示空清單，首次新增才建立檔案。既有 `todo: true` 筆記在 macOS 維持一般筆記，無須移轉；iOS、Windows 與 Linux 暫時沿用待辦筆記。
+- 上方顯示 `Todo` 標題及 `Hide Completed` 開關，輸入框可新增待辦並選擇到期日。清單中每列顯示勾選框、文字、到期日（沒有到期日時顯示設定按鈕）及刪除按鈕。
+- 未完成項目在上、已完成在下；未完成依到期日排列（沒有到期日的排最後），同日及已完成項目保留檔案原順序。已過期的到期日用警示色。
+- 支援勾選／取消、點文字就地編輯、設定或清除到期日及刪除（可用 ⌘＋Z 復原）。復原時比對刪除後的全文，符合才還原刪除前的全文。
+- 修改項目透過 Rust 純函式產生新全文，再以獨立待辦的條件儲存寫入。遇到儲存衝突最多重讀重試兩次，每次編輯既有項目均核對原索引處的文字、完成狀態及到期日。同步中暫停寫入，Vault 變更時重新載入清單。
 
 **Calendar**
 - 月曆：上方英文月份切換（如「‹ December 2026 ›」）與「Today」按鈕；週一開始；今天加框
@@ -291,7 +289,7 @@ fn main() {
 - 日期以本機時區計算：建立日期取 front matter `created` 換算成本機日期；修改日期取檔案修改時間
 - 點某一天，月曆下方列出：
   1. 每日筆記：有就顯示並可開啟；沒有就顯示建立每日筆記按鈕
-  2. 當天到期的待辦：可直接勾選完成
+  2. 獨立清單中當天到期的待辦：可直接勾選／取消與復原變更
   3. 當天建立的筆記、當天修改的筆記（同一篇只列一次，標示建立或修改）
 - 每日筆記是一般筆記：標題為日期（`2026-12-13`）、front matter `daily: 2026-12-13`、放在「Unfiled」。同一天有多篇時開啟建立時間最早的那篇
 
@@ -324,19 +322,19 @@ fn main() {
 
 | 模組 | 負責 | 主要套件 | 測試 |
 |---|---|---|---|
-| `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter（手寫解析 `title`、`created`、`notebook`）；UTF-8＋LF 正規化與原子寫入；筆記本（`.notebooks/`）與資料夾移轉；垃圾桶（移入、救回、逐筆永久刪除、30 天清理）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` | 14 |
+| `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter（手寫解析 `title`、`created`、`notebook`）；UTF-8＋LF 正規化與原子寫入；獨立待辦（`.todos/todo.md`）；筆記本（`.notebooks/`）與資料夾移轉；垃圾桶（移入、救回、逐筆永久刪除、30 天清理）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` | 17 |
 | `index` | SQLite：筆記清單、標題、單行正文摘要、建立時間、修改時間、雜湊值、同步狀態、看板／待辦／每日筆記標記、所屬筆記本；可刪除重建 | `rusqlite` 0.44（`bundled`）、`time` | 8 |
-| `todo` | 辨識待辦清單筆記（`todo: true`）與每日筆記（`daily: YYYY-MM-DD`）；解析與編輯待辦項目、到期日；保留原始 Markdown | `pulldown-cmark` | 14 |
+| `todo` | 提供獨立待辦清單的初始模板；辨識獨立待辦與既有待辦筆記共用的 `todo: true` 格式，以及每日筆記（`daily: YYYY-MM-DD`）；解析與編輯待辦項目、到期日；保留原始 Markdown，由 `vault` 負責獨立檔案的讀寫 | `pulldown-cmark` | 14 |
 | `kanban` | 辨識看板筆記、解析與編輯欄及卡片、擷取卡片連結；保留原始 Markdown | `pulldown-cmark` | 11 |
 | `merge` | 三方合併文字；產生衝突副本標題 `<title> (conflict YYYY-MM-DD)`，由 FFI 辨識新舊命名 | `diffy` | 6 |
-| `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；單檔純大小寫更名；排程（5 秒延遲、可設定的週期）；`Credentials` 帳密存取 | `reqwest`、`rustls` 0.23.49（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（macOS、Windows、Linux）、`keyring-core` ＋ `apple-native-keyring-store`（iOS） | 59 |
+| `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；單檔純大小寫更名；排程（5 秒延遲、可設定的週期）；`Credentials` 帳密存取 | `reqwest`、`rustls` 0.23.49（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（macOS、Windows、Linux）、`keyring-core` ＋ `apple-native-keyring-store`（iOS） | 60 |
 | `markdown` | Markdown 轉 HTML（略過 front matter，支援 wiki 連結）；` ```mermaid ` → `<pre class="mermaid">`；code box（語言標籤＋複製按鈕，交給 `codehl` 上色）；相對路徑改成 `vault://`；原始 HTML 一律跳脫、`javascript:` 連結失效 | `pulldown-cmark` | 15 |
 | `highlight` | 編輯模式上色區段與 code box 範圍，位置用 **UTF-16**；code box 內容交給 `codehl` | `pulldown-cmark`（`into_offset_iter`） | 13 |
 | `codehl` | 依程式語言上色：上色區段（編輯）或 HTML（預覽）；語言清單 | `syntect`（`default-fancy`，純 Rust） | 6 |
 | `format` | 浮動格式列及格式選單指令（切換式、最小替換範圍）；游標所在位置的格式狀態 | —（使用 `highlight` 的位置換算） | 14 |
 | `theme` | 6 個 TOML 主題（default／solarized／nord × 淺／深）：Markdown 上色顏色、`syntect` 主題、預覽 CSS 變數 | `serde`、`toml` | 5 |
 | `stats` | 字數統計（中文以字計、英文以詞計） | `unicode-segmentation` | 5 |
-| `ffi` | 對外 API（`NotepadCore` 物件與獨立函式），規格見 `docs/FFI.md`；剪貼簿 HTML 轉 Markdown；`bindgen` 功能才編譯 `uniffi-bindgen`（只在 Mac 產生 Swift 綁定時用） | `uniffi` 0.33、`htmd` 0.8 | 38 |
+| `ffi` | 對外 API（`NotepadCore` 物件與獨立函式），規格見 `docs/FFI.md`；剪貼簿 HTML 轉 Markdown；`bindgen` 功能才編譯 `uniffi-bindgen`（只在 Mac 產生 Swift 綁定時用） | `uniffi` 0.33、`htmd` 0.8 | 39 |
 
 預覽資源（`resources/`）：`preview.html`（`data-theme="light"`、`/*THEME_VARS*/`、`<!--BODY-->` 三個替換點；CSP 以 SHA-256 允許內嵌腳本，改腳本必須更新雜湊）、`style.css`（含 `@media print`）、`mermaid.min.js`（Mermaid 11.17.2，版本與雜湊見 `resources/README.md`）、`themes/*.toml`。由 App 與 CLI 共用，打包在 App 裡。
 
@@ -357,6 +355,7 @@ sync ──► merge ──► vault
   │                  ▲
   └────► index ──────┘
 index ──► kanban、todo
+vault ──► todo
 markdown ──► codehl、theme
 highlight ──► codehl、theme
 format ──► highlight（UTF-16 位置換算）
@@ -379,6 +378,8 @@ MyNotes/                                   ← Vault（使用者自選位置；�
 ├── 01JE9A0B1C2D3E4F5G6H7J8K9M.md          ← front matter 有 notebook: 01JF3K…
 ├── .notebooks/                            ← 筆記本（會同步）
 │   └── 01JF3K2M4N6P8Q0R2S4T6V8W0X.md       ← 一個筆記本一個檔案
+├── .todos/
+│   └── todo.md                            ← 獨立待辦（會同步）
 ├── 工作/                                  ← 舊版的資料夾（移轉後保留，不影響分組）
 │   └── 01JE7X…….md
 ├── assets/                                ← 圖片／附件
@@ -443,7 +444,7 @@ created: 2026-12-12T10:00:00+08:00
 
 ### 5.4 從資料夾移轉（一次性）
 
-舊版用實體資料夾當筆記本。每台裝置第一次用新版開啟 Vault 時（`.notepad/notebooks-migrated` 不存在），核心檢查根目錄以外（不含 `assets/`、`.trash/`、`.notebooks/`、`.notepad/`）的資料夾：
+舊版用實體資料夾當筆記本。每台裝置第一次用新版開啟 Vault 時（`.notepad/notebooks-migrated` 不存在），核心檢查根目錄以外（不含 `assets/`、`.trash/`、`.notebooks/`、`.todos/`、`.notepad/`）的資料夾：
 
 1. 每個直接含筆記、或是空的資料夾，對應一個筆記本，名稱為相對路徑（巢狀以 `/` 連接，例如 `工作/會議`；去掉前後空白，空白名稱改為「未命名」）。已有同名筆記本（不分大小寫）就沿用；否則建立新的，**ID 由資料夾路徑算出固定值**，所以兩台裝置各自移轉會得到同一個筆記本
 2. 資料夾裡還沒有 `notebook` 的筆記補上 `notebook`。**檔案留在原位不搬動**：筆記本與位置無關，不搬檔案就不會在同步上產生搬移、誤判大量刪除，舊連結與外部檔名的 ID 也維持不變；新筆記一律建在根目錄
@@ -467,12 +468,17 @@ created: 2026-12-12T10:00:00+08:00
 - 設定中的 `Clean Up Unused Images…` 會掃描每則筆記的 `assets/<筆記ULID>/`，列出沒有被引用且檔名為 ULID 的圖片
 - 使用者確認後移到 `.trash/`（仍可救回）
 
-### 5.7 待辦清單筆記
+### 5.7 獨立待辦清單與待辦筆記
+
+- 每個 Vault 有一份獨立待辦清單，完整 Markdown 存於保留資料夾 `.todos/todo.md`。尚無檔案時讀取回傳 `notepad_todo::TEMPLATE`（僅含 `todo: true` 的 front matter），首次成功儲存才建立檔案及資料夾。
+- `.todos/` 排除於筆記掃描及資料夾移轉；獨立待辦不參與筆記索引、列表、搜尋、反向連結、wiki 連結解析、垃圾桶及行事曆筆記活動，待辦到期日仍可供行事曆顯示。
+- 儲存時在 Vault 鎖內比較正規化後的全文與預期版本，驗證 `todo_parse` 可解析後原子寫入。同步沿用 WebDAV 與文字三方合併機制，無法合併時將另一版本儲存為 Vault 根目錄的衝突筆記，可從 `Sync Conflicts` 開啟。
+- 既有含 `todo: true` 的待辦筆記維持一般筆記的行為，包含 `title`、`created` 等筆記屬性；不移轉到獨立待辦檔案。macOS 介面使用獨立待辦清單，iOS、Windows 與 Linux 沿用待辦筆記。
+
+獨立待辦檔案範例（待辦筆記共用同一項目格式）。
 
 ```markdown
 ---
-title: Todo
-created: 2026-12-13T09:00:00+08:00
 todo: true
 ---
 - [ ] 買牛奶 📅 2026-12-20
@@ -580,6 +586,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 - 比對與合併前一律先轉成 UTF-8＋LF，避免換行差異造成假衝突
 - 因為檔名永不改變，改標題在同步上只是一般的內容修改；刪除則是「移到 `.trash/`」，同步上就是檔案搬移
 - 筆記本檔案（`.notebooks/*.md`）兩邊都改且三方合併衝突時**不另存衝突副本**（副本會變成多一個空的筆記本），改成保留本機版本並上傳，以最後同步的裝置為準
+- 獨立待辦檔案（`.todos/todo.md`）沿用一般文字三方合併；衝突時將另一版本存成 Vault 根目錄的衝突筆記「Standalone Todo (conflict YYYY-MM-DD)」（移除 `todo: true`）並同步，透過 `Sync Conflicts` 開啟以手動合併。
 - 改筆記本名稱和搬移筆記改的是不同檔案，兩台裝置同時做也不會衝突
 - 在 macOS、iOS 與 Windows 上，同步會對路徑逐字元套用單字元大寫對映（展開為多字元者如 `ß`、`ᾀ` 保留原字元）後再轉小寫，藉此檢查本機、遠端與 `.notepad/base/` 的所有路徑與上層資料夾（保留 `K`／`K`、`σ`／`ς`、`ᾀ`／`ᾈ` 等大小寫別名碰撞，同時維持 `straße` 與 `strasse` 區別）。單一檔案的上層路徑拼法完全相同，且基準只有一個舊檔名時，僅本機更名會請遠端搬移檔案，再更新基準（需遠端接受純大小寫搬移）；僅遠端更名會更新本機及基準；兩端都已使用同一個新檔名時只更新基準。更名依當前清單判定，本機與基準的中斷更名可從含目標檔名的暫存檔復原；若目的地已被佔用，保留暫存檔並中止。重新列出路徑後再合併內容，更名不計為刪除。資料夾更名、同端有多種拼法、一端已刪除、無法辨認唯一舊名或新名，以及新檔名的十六進位編碼超過 200 位元組時，仍以 `paths differ only by case` 錯誤中止同步
 
@@ -778,6 +785,8 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-18 | 共用 Tauri App 新增 Linux `.deb` 建置、預設 Vault、資料夾開啟、WebKitGTK 預覽 scheme 與 zbus Secret Service 帳密儲存。 |
 | 2026-12-18 | macOS 與 Windows 左欄改為可展開的筆記本樹狀列表，加入釘選群組、記住收合狀態、筆記拖曳搬移及鍵盤導覽。 |
 | 2026-12-18 | macOS Todo 分頁改為雙欄介面，左欄顯示待辦清單與未完成項目數，可新增及重新命名清單，右欄顯示所選清單並將新項目寫入該清單。 |
+| 2026-12-19 | Rust 核心新增每個 Vault 一份可同步的獨立待辦清單（`.todos/todo.md`）及條件儲存 FFI，排除於筆記索引及相關操作；保留既有待辦筆記，macOS 介面接入留待下一階段。 |
+| 2026-12-19 | macOS Todo 分頁改為獨立單一待辦清單，Calendar 從同一清單讀取到期日；既有待辦筆記保留為一般筆記，iOS、Windows 與 Linux 沿用待辦筆記。 |
 
 ---
 

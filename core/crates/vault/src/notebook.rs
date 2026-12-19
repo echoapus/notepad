@@ -233,7 +233,7 @@ impl Vault {
         }
         let mut known = self.list_notebooks()?;
         self.migrate_legacy_notebooks_folder(&mut known)?;
-        let entries = fs::walk(self.root(), &["assets", ".trash", NOTEBOOKS])?;
+        let entries = fs::walk(self.root(), &["assets", ".trash", NOTEBOOKS, crate::TODOS])?;
         let parents: BTreeSet<&Path> = entries
             .iter()
             .filter_map(|(path, _)| path.parent())

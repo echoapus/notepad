@@ -7,7 +7,7 @@ struct CalendarView: View {
 
     @Binding var selectedDate: Date
     @State private var notes = CalendarNotes()
-    @State private var todos: [TodoEntry] = []
+    @State private var todos: [StandaloneTodo] = []
     @State private var isCreatingDailyNote = false
 
     private let weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -41,10 +41,11 @@ struct CalendarView: View {
         // Text(_:format:) takes the environment locale over the format's own.
         .environment(\.locale, Locale(identifier: "en_US"))
         .environment(\.calendar, calendar)
+        .onDisappear { appState.clearTodoUndoActions() }
         .task(id: appState.vaultRevision) {
             let revision = appState.vaultRevision
             let summaries = appState.notes
-            async let loadedTodos = appState.loadTodos()
+            async let loadedTodos = appState.loadStandaloneTodos()
             let loadedNotes = await Task.detached(priority: .userInitiated) { [calendar] in
                 CalendarNotes(notes: summaries, calendar: calendar)
             }.value
@@ -82,7 +83,7 @@ struct CalendarView: View {
 
     @ViewBuilder
     private func monthGrid(
-        in calendar: Calendar, today: String, selectedDay: String, due: [String: [TodoEntry]]
+        in calendar: Calendar, today: String, selectedDay: String, due: [String: [StandaloneTodo]]
     ) -> some View {
         if let month = calendar.dateInterval(of: .month, for: selectedDate),
            let days = calendar.range(of: .day, in: .month, for: month.start) {
@@ -154,7 +155,7 @@ struct CalendarView: View {
         Circle().fill(color).frame(width: 5, height: 5)
     }
 
-    private func dayDetails(_ day: String, due: [TodoEntry]) -> some View {
+    private func dayDetails(_ day: String, due: [StandaloneTodo]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(selectedDate, format: dayFormat)
                 .font(.headline)
@@ -178,7 +179,7 @@ struct CalendarView: View {
                     .accessibilityAddTraits(.isHeader)
                 ForEach(due) { entry in
                     HStack {
-                        TodoCheckbox(entry: entry)
+                        TodoCheckbox(entry: entry, registerCompletionUndo: true)
                         Text(entry.item.text)
                             .strikethrough(entry.item.done)
                             .accessibilityHidden(true)

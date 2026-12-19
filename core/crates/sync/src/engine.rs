@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use notepad_index::{Entry, Index, SyncState};
-use notepad_merge::{conflict_text, merge, MergeResult};
+use notepad_merge::{conflict_text, conflict_title, merge, MergeResult};
 use notepad_vault::{
     canonical_id, fs as vault_fs, is_markdown, normalize, note_id, portable_path, stem, NoteId,
     Vault,
@@ -275,7 +275,9 @@ impl Engine<'_> {
             for entry in self.index.entries()? {
                 let path = portable_path(&entry.path);
                 // A filesystem lookup can still find an old spelling after a case rename.
-                let exists = if self.case_insensitive && !local.files.contains(&path) {
+                let exists = if first_component(&path).eq_ignore_ascii_case(".todos") {
+                    false
+                } else if self.case_insensitive && !local.files.contains(&path) {
                     has_exact_file(self.vault.root(), &path)?
                 } else {
                     checked(self.vault.root(), &path)?.is_file()
@@ -727,13 +729,30 @@ impl Engine<'_> {
     fn conflict_copy(&self, path: &str, destination: &str, bytes: &[u8]) -> Result<ConflictCopy> {
         let original = Path::new(path);
         let mut parent = Path::new(destination).parent().expect("relative path");
-        if first_component(destination).eq_ignore_ascii_case(".trash") || trash_metadata(path) {
+        // 獨立待辦的衝突副本放到根目錄當一般衝突筆記，Sync Conflicts 才看得到。
+        let standalone_todos = first_component(path).eq_ignore_ascii_case(".todos");
+        if first_component(destination).eq_ignore_ascii_case(".trash")
+            || trash_metadata(path)
+            || standalone_todos
+        {
             parent = Path::new("");
         }
         let copy_path = new_copy_path(parent, original);
+        // 不用「Todo」，避免衝突處理把副本配對到同名的一般筆記。
+        let title = if standalone_todos { "Standalone Todo" } else { stem(original) };
         let bytes = match as_text(path, bytes) {
             Some(text) if is_markdown(original) && !attachment(path) => {
-                conflict_text(text, stem(original), SystemTime::now()).into_bytes()
+                if standalone_todos {
+                    // shortcut: 只移除範本寫法的 `todo: true`，讓副本不被 iOS／Windows 當成待辦筆記；手改成其他寫法時仍保留旗標。
+                    let text = text.replacen("\ntodo: true\n", "\n", 1);
+                    // 標題固定，不採用檔案裡的標題，避免與一般筆記配對。
+                    let created = notepad_vault::timestamp(SystemTime::now());
+                    let (date, _) = created.split_once('T').expect("RFC3339 date");
+                    let title = conflict_title(title, date);
+                    notepad_vault::note_text(&text, &title, &created, &title).1.into_bytes()
+                } else {
+                    conflict_text(text, title, SystemTime::now()).into_bytes()
+                }
             }
             _ => bytes.to_vec(),
         };
@@ -836,7 +855,7 @@ impl Engine<'_> {
     fn checkpoint_index(&self, path: &str, bytes: Option<&[u8]>) -> Result<()> {
         let relative = Path::new(path);
         if !is_markdown(relative)
-            || ["assets", ".trash", ".notebooks"]
+            || ["assets", ".trash", ".notebooks", ".todos"]
                 .iter()
                 .any(|name| first_component(path).eq_ignore_ascii_case(name))
         {
@@ -1306,6 +1325,9 @@ fn normalize_bytes(path: &str, bytes: Vec<u8>) -> Vec<u8> {
 }
 
 fn move_key(path: &str) -> Option<(NoteId, String)> {
+    if first_component(path).eq_ignore_ascii_case(".todos") {
+        return None;
+    }
     let path = Path::new(path);
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     let id = if is_markdown(path) {

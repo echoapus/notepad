@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+notepad-todo = { path = "../todo" }
 notify = "9.0.0"
 thiserror.workspace = true
 ulid = { version = "3.0.0", features = ["std"] }
