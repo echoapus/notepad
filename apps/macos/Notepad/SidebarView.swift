@@ -129,7 +129,6 @@ struct SidebarView: View {
     }
 
     @EnvironmentObject private var appState: AppState
-    @AppStorage("notepad.sidebar.moreExpanded") private var isMoreExpanded = false
     @AppStorage("notepad.sidebar.collapsedIDs") private var collapsedJSON = "[]"
     @State private var kanbanOnly = false
     @State private var treeSelection: SidebarTreeRow?
@@ -168,7 +167,7 @@ struct SidebarView: View {
             } else {
                 noteList
             }
-            moreDisclosure
+            trashButton
         }
         .padding(10)
         .background(Color("SidebarBackground").ignoresSafeArea())
@@ -677,33 +676,18 @@ struct SidebarView: View {
         }
     }
 
-    // MARK: - More
+    // MARK: - Trash
 
-    private var moreDisclosure: some View {
-        VStack(spacing: 2) {
-            shortcutRow("More", icon: isMoreExpanded ? "chevron.down" : "chevron.right") {
-                isMoreExpanded.toggle()
-            }
-            .accessibilityValue(Text(isMoreExpanded ? "Expanded" : "Collapsed"))
-
-            if isMoreExpanded {
-                shortcutRow("Trash", icon: "trash") {
-                    appState.isShowingTrash = true
-                }
-            }
-        }
-    }
-
-    private func shortcutRow(
-        _ title: String, icon: String, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
+    private var trashButton: some View {
+        Button {
+            appState.isShowingTrash = true
+        } label: {
             HStack(spacing: 7) {
-                Image(systemName: icon)
+                Image(systemName: "trash")
                     .foregroundStyle(Color("SidebarMuted"))
                     .frame(width: 16)
                     .accessibilityHidden(true)
-                Text(title)
+                Text("Trash")
                     .foregroundStyle(Color("SidebarInk"))
                 Spacer(minLength: 0)
             }
@@ -713,7 +697,6 @@ struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(title))
     }
 
     // MARK: - Helpers

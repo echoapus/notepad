@@ -32,6 +32,7 @@ struct SettingsView: View {
     @State private var isWorkingOnVault = false
     @State private var imageCleanup: ImageCleanup?
     @State private var isConfirmingEmptyTrash = false
+    @State private var isConfirmingReset = false
     @State private var trashConfirmationCore: NotepadCore?
 
     private let changeVault: (() -> Void)?
@@ -299,6 +300,17 @@ struct SettingsView: View {
             }
             .disabled(appState.core == nil || appState.isVaultMissing || isWorkingOnVault)
 
+            Section {
+                Button("Reset HamsterNut…", role: .destructive) { isConfirmingReset = true }
+                    .disabled(isWorkingOnVault || isWorkingOnAccount)
+                    .alert("Reset HamsterNut?", isPresented: $isConfirmingReset) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Reset and Quit", role: .destructive, action: reset)
+                    } message: {
+                        Text("This clears all settings, signs out of sync, and forgets your notes folder. Your notes stay in their folder and on the sync server. HamsterNut will quit; open it again to start over.")
+                    }
+            }
+
             if isWorkingOnVault {
                 ProgressView().controlSize(.small)
             }
@@ -332,6 +344,22 @@ struct SettingsView: View {
             }
         } message: { _ in
             Text("This can’t be undone. The deletions will sync to your other devices.")
+        }
+    }
+
+    private func reset() {
+        isWorkingOnVault = true
+        // 重設期間也不能改同步帳號
+        isWorkingOnAccount = true
+        vaultMessage = nil
+        Task {
+            defer {
+                isWorkingOnVault = false
+                isWorkingOnAccount = false
+            }
+            if let failure = await appState.resetAndQuit() {
+                vaultMessage = StatusMessage(kind: .error, text: failure)
+            }
         }
     }
 

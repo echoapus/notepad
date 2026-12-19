@@ -430,6 +430,7 @@ final class AppState: ObservableObject {
     private var syncStatusChanges: AnyCancellable?
     private var lastSyncStatus: SyncController.Status = .idle
     private var hasAttemptedRestore = false
+    private var isResetting = false
     private var activeSecurityScopedURL: URL?
     private var vaultWatcher: VaultWatcherBridge?
     private var watcherDebounceTask: Task<Void, Never>?
@@ -1784,6 +1785,35 @@ final class AppState: ObservableObject {
         return isUnavailable || saveEditors()
     }
 
+    /// 登出同步、清除所有設定後結束 App；筆記檔案與同步端的資料不動。失敗時回傳原因，設定維持不變
+    func resetAndQuit() async -> String? {
+        await vaultReopenTask?.value
+        commitTitleEditing()
+        // 等待期間仍可編輯，也可能又開始同步；都處理完才繼續。
+        repeat {
+            guard await waitForSyncAndSaveBeforeTermination() else {
+                return "Reset canceled. Some changes aren’t saved yet."
+            }
+            commitTitleEditing()
+        } while isSyncing || hasPendingVaultChanges
+        // 以下不再 await：存檔後到結束前不能再有新的修改。
+        let account = SyncSettings.load()
+        if !account.webdavURL.isEmpty, !account.webdavUsername.isEmpty {
+            try? removeWebdavPassword(url: account.webdavURL, username: account.webdavUsername)
+            guard !hasWebdavPassword(url: account.webdavURL, username: account.webdavUsername) else {
+                return "Couldn’t remove the WebDAV password from Keychain. Nothing was reset."
+            }
+        }
+        stopVaultResources()
+        // 作廢進行中的開啟資料夾工作，免得又寫回資料夾位置。
+        vaultOpenGeneration &+= 1
+        unsavedDrafts = []
+        core = nil
+        isResetting = true
+        NSApp.terminate(nil)
+        return nil
+    }
+
     private func saveEditors() -> Bool {
         guard notebookChangeIncludesNote == nil else { return false }
         for controller in editorControllers.values {
@@ -1845,7 +1875,12 @@ final class AppState: ObservableObject {
 
     private func shutdown() {
         stopActiveVaultResources()
-        persistTabs()
+        // 重設時到最後一刻才清除，執行中的物件才不會把舊設定寫回去。
+        if isResetting, let domain = Bundle.main.bundleIdentifier {
+            UserDefaults.standard.removePersistentDomain(forName: domain)
+        } else {
+            persistTabs()
+        }
     }
 
     @discardableResult
