@@ -739,7 +739,11 @@ impl Engine<'_> {
         }
         let copy_path = new_copy_path(parent, original);
         // 不用「Todo」，避免衝突處理把副本配對到同名的一般筆記。
-        let title = if standalone_todos { "Standalone Todo" } else { stem(original) };
+        let title = if standalone_todos {
+            "Standalone Todo"
+        } else {
+            stem(original)
+        };
         let bytes = match as_text(path, bytes) {
             Some(text) if is_markdown(original) && !attachment(path) => {
                 if standalone_todos {
@@ -749,7 +753,9 @@ impl Engine<'_> {
                     let created = notepad_vault::timestamp(SystemTime::now());
                     let (date, _) = created.split_once('T').expect("RFC3339 date");
                     let title = conflict_title(title, date);
-                    notepad_vault::note_text(&text, &title, &created, &title).1.into_bytes()
+                    notepad_vault::note_text(&text, &title, &created, &title)
+                        .1
+                        .into_bytes()
                 } else {
                     conflict_text(text, title, SystemTime::now()).into_bytes()
                 }

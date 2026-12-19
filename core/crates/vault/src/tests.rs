@@ -46,8 +46,12 @@ fn standalone_todos_are_conditionally_saved_outside_notes() -> Result<()> {
     assert_eq!(vault.read_todos()?, text);
     assert!(vault.note_files()?.is_empty());
     assert!(vault.list_notes()?.is_empty());
-    assert!(vault.read_note(note_id(Path::new(".todos/todo.md"))).is_err());
-    assert!(vault.delete_note(note_id(Path::new(".todos/todo.md"))).is_err());
+    assert!(vault
+        .read_note(note_id(Path::new(".todos/todo.md")))
+        .is_err());
+    assert!(vault
+        .delete_note(note_id(Path::new(".todos/todo.md")))
+        .is_err());
     assert!(vault.list_trash()?.is_empty());
 
     // A fresh device may have the standalone file before its folder migration.

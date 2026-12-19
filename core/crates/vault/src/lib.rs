@@ -157,10 +157,12 @@ impl Vault {
     }
 
     fn note_paths(&self) -> Result<Vec<PathBuf>> {
-        Ok(fs::walk(self.root(), &["assets", ".trash", NOTEBOOKS, TODOS])?
-            .into_iter()
-            .filter_map(|(path, directory)| (!directory && is_markdown(&path)).then_some(path))
-            .collect())
+        Ok(
+            fs::walk(self.root(), &["assets", ".trash", NOTEBOOKS, TODOS])?
+                .into_iter()
+                .filter_map(|(path, directory)| (!directory && is_markdown(&path)).then_some(path))
+                .collect(),
+        )
     }
 
     /// List active note paths and modification times without opening the files.

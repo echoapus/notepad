@@ -1452,7 +1452,10 @@ fn standalone_todos_use_pure_operations_without_indexing_as_notes() {
         .unwrap()
         .is_empty());
     assert!(core.backlinks(note.id.clone()).unwrap().is_empty());
-    assert_eq!(core.resolve_wiki_link(note.id, "todo".into()).unwrap(), None);
+    assert_eq!(
+        core.resolve_wiki_link(note.id, "todo".into()).unwrap(),
+        None
+    );
     assert!(core.list_trash().unwrap().is_empty());
 }
 
