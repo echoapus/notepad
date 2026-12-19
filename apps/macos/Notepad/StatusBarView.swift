@@ -8,11 +8,12 @@ struct StatusBarView: View {
 
     let openNote: (String) -> Void
 
+    @Environment(\.openSettings) private var openSettings
     @State private var isShowingConflicts = false
 
     var body: some View {
         VStack(spacing: 0) {
-            if !syncController.conflicts.isEmpty || attention != nil {
+            if !syncController.conflicts.isEmpty || attention != nil || syncController.isVaultInTrash {
                 HStack(spacing: 12) {
                     if !syncController.conflicts.isEmpty {
                         Button {
@@ -29,7 +30,18 @@ struct StatusBarView: View {
                         .accessibilityLabel("Review sync conflicts, \(syncController.conflicts.count) found")
                     }
 
-                    if let attention {
+                    if syncController.isVaultInTrash {
+                        Button {
+                            appState.settingsTab = .notesFolder
+                            openSettings()
+                        } label: {
+                            Label("Notes folder is in the Trash", systemImage: "exclamationmark.triangle.fill")
+                                .fontWeight(.semibold)
+                        }
+                        .foregroundStyle(Color.red)
+                        .help("Sync is paused. Click to open Notes Folder settings.")
+                        .accessibilityHint("Opens Notes Folder settings")
+                    } else if let attention {
                         Button {
                             syncController.syncNow()
                         } label: {
@@ -66,12 +78,6 @@ struct StatusBarView: View {
     }
 
     private var attention: (title: String, icon: String, help: String)? {
-        if syncController.isVaultInTrash {
-            return (
-                "Notes folder is in the Trash", "trash.circle.fill",
-                "Move the folder out of the Trash, then choose it in Settings → Notes Folder."
-            )
-        }
         switch syncController.status {
         case .idle, .syncing:
             return nil

@@ -125,6 +125,7 @@ final class AppState: ObservableObject {
     // MARK: - Published State
 
     @Published var core: NotepadCore?
+    @Published var settingsTab = SettingsTab.sync
     @Published var vaultPath: String? {
         didSet {
             if vaultPath != oldValue { selectedNotebookID = nil }
@@ -438,6 +439,7 @@ final class AppState: ObservableObject {
     private var defaultsObserver: NSObjectProtocol?
     private var editorControllers: [String: EditorController] = [:]
     private var notebookChangeTask: Task<Void, Never>?
+    private var pendingVaultChanges = 0
     private var notebookChangeIncludesNote: ((String) -> Bool)?
     private var pendingPrintTabID: String?
     private var activePreviewPrintHandler: (tabID: String, trigger: @MainActor () -> Bool)?
@@ -578,7 +580,19 @@ final class AppState: ObservableObject {
             try? await Task.sleep(nanoseconds: 25_000_000)
         }
         await reconcileEditorsAfterSync()
+        await finishVaultChanges()
         return saveBeforeTermination()
+    }
+
+    func commitTitleEditing() {
+        for controller in editorControllers.values { controller.commitTitleEditing() }
+    }
+
+    var hasPendingVaultChanges: Bool { pendingVaultChanges > 0 }
+
+    /// 等排隊中的改名、搬移等變更寫完，結束 App 或更換資料夾才不會遺失
+    private func finishVaultChanges() async {
+        while hasPendingVaultChanges { await notebookChangeTask?.value }
     }
 
     var isSyncing: Bool {
@@ -593,6 +607,13 @@ final class AppState: ObservableObject {
         hasAttemptedRestore = true
 
         guard let resolved = resolveSavedVaultURL() else { return }
+        // 核心開啟時會建立不存在的資料夾；這裡先擋下，避免用空資料夾取代找不到的筆記。
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.url.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            presentError(message: "Your notes folder can’t be found: \(resolved.url.path)\n\nIt may have been moved or deleted, or its disk may not be connected. Reconnect the disk and reopen HamsterNut, or choose the folder’s new location.")
+            return
+        }
         openVault(at: resolved.url, isSecurityScoped: resolved.isSecurityScoped)
     }
 
@@ -611,7 +632,11 @@ final class AppState: ObservableObject {
         }
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        openVault(at: url, isSecurityScoped: false)
+        commitTitleEditing()
+        Task {
+            await finishVaultChanges()
+            openVault(at: url, isSecurityScoped: false)
+        }
     }
 
     func openVault(at url: URL, isSecurityScoped: Bool = false) {
@@ -1003,6 +1028,7 @@ final class AppState: ObservableObject {
 
     private func flushEditor(for noteID: String?) {
         guard let noteID else { return }
+        editorControllers[noteID]?.commitTitleEditing()
         editorControllers[noteID]?.commitCompositionIfNeeded()
         editorControllers[noteID]?.flushSave()
     }
@@ -1099,6 +1125,7 @@ final class AppState: ObservableObject {
             activePreviewPrintHandler = nil
         }
         if let controller = editorControllers[id] {
+            controller.commitTitleEditing()
             guard controller.flushSaveSync() else {
                 revealConflict(controller)
                 return
@@ -1429,7 +1456,6 @@ final class AppState: ObservableObject {
                 didRename = true
                 if let controller = self.editorControllers[id] {
                     controller.pendingTitleDraft = nil
-                    controller.shouldCommitTitleAfterUnlock = false
                 }
                 if let index = self.tabs.firstIndex(where: { $0.id == id }) {
                     self.tabs[index].title = updated.title
@@ -1525,7 +1551,9 @@ final class AppState: ObservableObject {
         guard let core else { return nil }
         let generation = vaultOpenGeneration
         let previousTask = notebookChangeTask
+        pendingVaultChanges += 1
         let task = Task {
+            defer { self.pendingVaultChanges -= 1 }
             await previousTask?.value
             guard self.core === core, self.vaultOpenGeneration == generation else { return }
             guard canWrite() else { return }

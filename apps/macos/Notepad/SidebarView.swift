@@ -47,6 +47,36 @@ private enum NotebookConfirmation {
     }
 }
 
+/// 側欄與行事曆共用的筆記順序
+enum NoteOrder {
+    /// 與 Finder 相同的標題順序（不分大小寫）；相同時回 nil
+    static func title(_ a: String, _ b: String) -> Bool? {
+        switch a.localizedStandardCompare(b) {
+        case .orderedAscending: return true
+        case .orderedDescending: return false
+        case .orderedSame: return nil
+        }
+    }
+
+    static func sorted(_ notes: [NoteSummary], by order: TreeOrder) -> [NoteSummary] {
+        let creationDates = order == .created ? VaultDates.creationDates(notes) : [:]
+        return notes.sorted { a, b in
+            switch order {
+            case .title:
+                if let isBefore = title(a.title, b.title) { return isBefore }
+            case .created:
+                let left = creationDates[a.id] ?? .distantPast
+                let right = creationDates[b.id] ?? .distantPast
+                if left != right { return left < right }
+            case .modified:
+                if a.modifiedUnix != b.modifiedUnix { return a.modifiedUnix > b.modifiedUnix }
+                if let isBefore = title(a.title, b.title) { return isBefore }
+            }
+            return a.path < b.path
+        }
+    }
+}
+
 private struct SidebarGroup: Identifiable {
     let id: String
     let title: String
@@ -61,40 +91,17 @@ private struct SidebarGroup: Identifiable {
         id == Self.pinnedID ? nil : notebook?.id ?? ""
     }
 
-    /// 與 Finder 相同的標題順序（不分大小寫）；相同時回 nil
-    private static func titleOrder(_ a: String, _ b: String) -> Bool? {
-        switch a.localizedStandardCompare(b) {
-        case .orderedAscending: return true
-        case .orderedDescending: return false
-        case .orderedSame: return nil
-        }
-    }
-
     static func groups(
         notebooks: [NotebookInfo], notes: [NoteSummary], order: TreeOrder, kanbanOnly: Bool
     ) -> [SidebarGroup] {
-        let creationDates = order == .created ? VaultDates.creationDates(notes) : [:]
-        let sorted = notes.filter { !kanbanOnly || $0.isKanban }.sorted { a, b in
-            switch order {
-            case .title:
-                if let isBefore = titleOrder(a.title, b.title) { return isBefore }
-            case .created:
-                let left = creationDates[a.id] ?? .distantPast
-                let right = creationDates[b.id] ?? .distantPast
-                if left != right { return left < right }
-            case .modified:
-                if a.modifiedUnix != b.modifiedUnix { return a.modifiedUnix > b.modifiedUnix }
-                if let isBefore = titleOrder(a.title, b.title) { return isBefore }
-            }
-            return a.path < b.path
-        }
+        let sorted = NoteOrder.sorted(notes.filter { !kanbanOnly || $0.isKanban }, by: order)
         let grouped = Dictionary(grouping: sorted, by: \.notebook)
         let pinned = sorted.filter(\.isPinned)
         var result: [SidebarGroup] = []
         if !pinned.isEmpty {
             result.append(SidebarGroup(id: pinnedID, title: "Pinned", icon: "pin.fill", notebook: nil, notes: pinned))
         }
-        for notebook in notebooks.sorted(by: { titleOrder($0.title, $1.title) ?? ($0.id < $1.id) }) {
+        for notebook in notebooks.sorted(by: { NoteOrder.title($0.title, $1.title) ?? ($0.id < $1.id) }) {
             let children = grouped[notebook.id] ?? []
             if !kanbanOnly || !children.isEmpty {
                 result.append(SidebarGroup(
@@ -740,6 +747,7 @@ struct SidebarView: View {
 
 private struct SidebarGroupLabel: View {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.backgroundProminence) private var prominence
     @State private var isDropTargeted = false
 
     let group: SidebarGroup
@@ -748,12 +756,13 @@ private struct SidebarGroupLabel: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: group.icon)
-                .foregroundStyle(Color("SidebarMuted"))
+                .foregroundStyle(prominence.rowColor("SidebarMuted"))
             Text(group.title)
+                .foregroundStyle(prominence.rowColor("SidebarInk"))
                 .lineLimit(1)
             Spacer(minLength: 0)
             Text("(\(group.notes.count))")
-                .foregroundStyle(Color("SidebarMuted"))
+                .foregroundStyle(prominence.rowColor("SidebarMuted"))
                 .font(.caption)
         }
         .frame(height: 28)
@@ -808,8 +817,16 @@ private struct NoteRowActivation: ViewModifier {
     }
 }
 
+private extension BackgroundProminence {
+    /// List 選取列的底色是強調色，文字與圖示要換成強調色上的前景色才看得清楚
+    func rowColor(_ name: String) -> Color {
+        Color(self == .increased ? "AccentForeground" : name)
+    }
+}
+
 private struct NoteRowView: View {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.backgroundProminence) private var prominence
 
     let note: NoteSummary
     let snippet: String?
@@ -867,35 +884,35 @@ private struct NoteRowView: View {
             HStack(spacing: 5) {
                 if compact {
                     Image(systemName: note.isKanban ? "rectangle.split.3x1" : "doc.text")
-                        .foregroundStyle(Color("SidebarMuted"))
+                        .foregroundStyle(prominence.rowColor("SidebarMuted"))
                 }
                 Text(displayTitle)
                     .font(.system(size: compact ? 13 : 14.5, weight: .medium))
-                    .foregroundStyle(Color("SidebarInk"))
+                    .foregroundStyle(prominence.rowColor("SidebarInk"))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if note.isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 9))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(prominence.rowColor("AccentColor"))
                 }
                 if isConflictCopy {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(prominence.rowColor("AccentColor"))
                 }
                 if compact {
                     Spacer(minLength: 0)
                     Text(detail)
                         .font(.caption)
-                        .foregroundStyle(Color("SidebarMuted"))
+                        .foregroundStyle(prominence.rowColor("SidebarMuted"))
                         .fixedSize()
                 }
             }
             if !compact {
                 Text(detail.isEmpty ? " " : detail)
                     .font(.system(size: 12.5))
-                    .foregroundStyle(Color("SidebarMuted"))
+                    .foregroundStyle(prominence.rowColor("SidebarMuted"))
                     .lineLimit(1)
             }
         }

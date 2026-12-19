@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+enum SettingsTab {
+    case sync, appearance, editor, notesFolder
+}
+
 @MainActor
 struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
@@ -42,15 +46,19 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        TabView {
+        TabView(selection: $appState.settingsTab) {
             syncTab
                 .tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+                .tag(SettingsTab.sync)
             appearanceTab
                 .tabItem { Label("Appearance", systemImage: "paintbrush") }
+                .tag(SettingsTab.appearance)
             editorTab
                 .tabItem { Label("Editor", systemImage: "text.alignleft") }
+                .tag(SettingsTab.editor)
             vaultTab
                 .tabItem { Label("Notes Folder", systemImage: "folder") }
+                .tag(SettingsTab.notesFolder)
         }
         .frame(minWidth: 520, minHeight: 430)
         .environment(\.locale, Locale(identifier: "en_US"))

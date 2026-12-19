@@ -23,7 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if appState?.isSyncing == true {
+        appState?.commitTitleEditing()
+        if appState?.isSyncing == true || appState?.hasPendingVaultChanges == true {
             Task { [weak appState] in
                 let saved = await appState?.waitForSyncAndSaveBeforeTermination() ?? false
                 sender.reply(toApplicationShouldTerminate: saved)

@@ -260,6 +260,7 @@ private struct NoteTitleField: NSViewRepresentable {
         field.lineBreakMode = .byTruncatingTail
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.delegate = context.coordinator
+        controller.titleField = field
         return field
     }
 
@@ -272,17 +273,11 @@ private struct NoteTitleField: NSViewRepresentable {
         if field.currentEditor() == nil {
             field.stringValue = controller.pendingTitleDraft ?? title
         }
-        if !isLocked, controller.shouldFocusNewNoteTitle || controller.shouldCommitTitleAfterUnlock {
+        if !isLocked, controller.shouldFocusNewNoteTitle {
             DispatchQueue.main.async { [weak field, weak coordinator] in
                 guard let field, let coordinator, field.window != nil, field.isEnabled else { return }
                 let parent = coordinator.parent
                 guard !parent.isLocked else { return }
-                if parent.controller.shouldCommitTitleAfterUnlock,
-                   let draft = parent.controller.pendingTitleDraft, field.currentEditor() == nil {
-                    parent.controller.shouldCommitTitleAfterUnlock = false
-                    parent.controller.pendingTitleDraft = nil
-                    if draft != parent.title { parent.onCommit(draft) }
-                }
                 if parent.controller.shouldFocusNewNoteTitle {
                     parent.controller.shouldFocusNewNoteTitle = false
                     field.selectText(nil)
@@ -313,17 +308,11 @@ private struct NoteTitleField: NSViewRepresentable {
             guard let originalTitle else { return }
             let draft = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             parent.controller.pendingTitleDraft = nil
-            parent.controller.shouldCommitTitleAfterUnlock = false
             guard draft != originalTitle.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
             guard !draft.isEmpty, draft != parent.title else { return }
-            if parent.isLocked {
-                parent.controller.shouldCommitTitleAfterUnlock = true
-                parent.controller.pendingTitleDraft = draft
-            } else {
-                // 有未存的修改時，改名會等同步結束才寫入；先保留新標題，避免畫面跳回舊的。
-                parent.controller.pendingTitleDraft = draft
-                parent.onCommit(draft)
-            }
+            // 改名可能要排隊等同步或其他變更；先保留新標題，避免畫面跳回舊的。
+            parent.controller.pendingTitleDraft = draft
+            parent.onCommit(draft)
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -336,7 +325,6 @@ private struct NoteTitleField: NSViewRepresentable {
                 parent.controller.reveal(utf16Offset: parent.controller.bodyStart)
             case #selector(NSResponder.cancelOperation(_:)):
                 originalTitle = nil
-                parent.controller.shouldCommitTitleAfterUnlock = false
                 parent.controller.pendingTitleDraft = nil
                 parent.controller.reveal(utf16Offset: parent.controller.bodyStart)
             default:

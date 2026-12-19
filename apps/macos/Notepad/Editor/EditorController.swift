@@ -52,7 +52,14 @@ final class EditorController: ObservableObject {
     @Published private(set) var showsNoteProperties = false
     var shouldFocusNewNoteTitle = false
     @Published var pendingTitleDraft: String?
-    var shouldCommitTitleAfterUnlock = false
+    weak var titleField: NSTextField?
+
+    /// 結束標題欄的編輯並送出改名。點分頁不會移走焦點，標題欄移除前要先呼叫，否則修改會遺失。
+    func commitTitleEditing() {
+        guard let field = titleField, let editor = field.currentEditor() as? NSTextView else { return }
+        if editor.hasMarkedText() { editor.unmarkText() }
+        field.window?.makeFirstResponder(nil)
+    }
     private var hiddenBodyStart: Int { showsNoteProperties ? 0 : bodyStart }
     @Published var selection: NSRange = NSRange(location: 0, length: 0) {
         didSet {
@@ -667,7 +674,6 @@ final class EditorController: ObservableObject {
         let previousSelection = selection
         let previousBodyStart = bodyStart
         pendingTitleDraft = nil
-        shouldCommitTitleAfterUnlock = false
         text = document.text
         if document.summary.modifiedUnix > 0 {
             lastSaved = Date(timeIntervalSince1970: TimeInterval(document.summary.modifiedUnix))

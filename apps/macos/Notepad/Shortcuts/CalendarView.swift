@@ -41,8 +41,9 @@ struct CalendarView: View {
         .task(id: appState.vaultRevision) {
             let revision = appState.vaultRevision
             let summaries = appState.notes
+            let order = appState.treeOrder
             let loadedNotes = await Task.detached(priority: .userInitiated) { [calendar] in
-                CalendarNotes(notes: summaries, calendar: calendar)
+                CalendarNotes(notes: NoteOrder.sorted(summaries, by: order), calendar: calendar)
             }.value
             guard !Task.isCancelled, appState.vaultRevision == revision else { return }
             notes = loadedNotes
