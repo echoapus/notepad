@@ -670,11 +670,16 @@ final class AppState: ObservableObject {
     }
 
     private func reopenVault(_ path: String) {
+        // 資料夾補回來了，「找不到」的訊息已過時。
+        let closesMessage = isVaultMissing && isShowingError
+        if closesMessage { isShowingError = false }
         // 重新連線時不顯示編輯器，避免建立仍連著舊資料夾的編輯器。
         isVaultMissing = true
         syncController?.stop()
         vaultReopenTask = Task {
             defer { self.vaultReopenTask = nil }
+            // 等訊息收起，開啟後的新訊息才顯示得出來。
+            if closesMessage { try? await Task.sleep(nanoseconds: 400_000_000) }
             await self.finishVaultChanges()
             guard self.vaultPath == path, self.isVaultMissing else { return }
             await self.openVault(at: URL(fileURLWithPath: path, isDirectory: true))?.value
@@ -919,6 +924,7 @@ final class AppState: ObservableObject {
             smartQuotes: editorSmartQuotes,
             smartDashes: editorSmartDashes,
             spellCheck: editorSpellCheck,
+            isFolderAvailable: { [weak self] in self?.vaultFolder == .available },
             onError: { [weak self] error in
                 self?.presentError(error)
             },

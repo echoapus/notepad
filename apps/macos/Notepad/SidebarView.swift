@@ -469,7 +469,7 @@ struct SidebarView: View {
         }
     }
 
-    /// List 只在取得焦點且視窗作用中時用強調色當選取底色，這時文字與圖示要改成白色
+    /// List 只在取得焦點且視窗作用中時用強調色當選取底色，這時文字與圖示要改用強調色上的前景色
     private func isHighlighted(_ row: SidebarTreeRow) -> Bool {
         treeSelection == row && isListFocused && controlActiveState == .key
     }
@@ -764,13 +764,13 @@ private struct SidebarGroupLabel: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: group.icon)
-                .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
+                .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
             Text(group.title)
-                .foregroundStyle(highlighted ? .white : Color("SidebarInk"))
+                .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarInk"))
                 .lineLimit(1)
             Spacer(minLength: 0)
             Text("(\(group.notes.count))")
-                .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
+                .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
                 .font(.caption)
         }
         .frame(height: 28)
@@ -885,35 +885,35 @@ private struct NoteRowView: View {
             HStack(spacing: 5) {
                 if compact {
                     Image(systemName: note.isKanban ? "rectangle.split.3x1" : "doc.text")
-                        .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
+                        .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
                 }
                 Text(displayTitle)
                     .font(.system(size: compact ? 13 : 14.5, weight: .medium))
-                    .foregroundStyle(highlighted ? .white : Color("SidebarInk"))
+                    .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarInk"))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if note.isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 9))
-                        .foregroundStyle(highlighted ? .white : Color("AccentColor"))
+                        .foregroundStyle(highlighted ? Color("AccentForeground") : Color("AccentColor"))
                 }
                 if isConflictCopy {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(highlighted ? .white : Color("AccentColor"))
+                        .foregroundStyle(highlighted ? Color("AccentForeground") : Color("AccentColor"))
                 }
                 if compact {
                     Spacer(minLength: 0)
                     Text(detail)
                         .font(.caption)
-                        .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
+                        .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
                         .fixedSize()
                 }
             }
             if !compact {
                 Text(detail.isEmpty ? " " : detail)
                     .font(.system(size: 12.5))
-                    .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
+                    .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
                     .lineLimit(1)
             }
         }
