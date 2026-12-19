@@ -294,9 +294,30 @@ struct SidebarView: View {
         .disabled(appState.notebooks.count < 2)
 
         Button("Delete Notebook…", role: .destructive) {
-            let noteIDs = Set(appState.notes.lazy.filter { $0.notebook == notebook.id }.map(\.id))
-            notebookConfirmation = .delete(notebook, noteIDs)
+            confirmDeleteNotebook(notebook)
         }
+    }
+
+    @ViewBuilder
+    private func groupActions(_ group: SidebarGroup) -> some View {
+        if let notebook = group.notebook {
+            notebookActions(notebook)
+        } else if group.destination != nil {
+            Button("New Note in Unfiled") {
+                appState.selectedNotebookID = ""
+                appState.createNote()
+            }
+        }
+    }
+
+    private func deletableNotebook(_ groups: [SidebarGroup]) -> NotebookInfo? {
+        guard case .group(let id) = treeSelection else { return nil }
+        return groups.first { $0.id == id }?.notebook
+    }
+
+    private func confirmDeleteNotebook(_ notebook: NotebookInfo) {
+        let noteIDs = Set(appState.notes.lazy.filter { $0.notebook == notebook.id }.map(\.id))
+        notebookConfirmation = .delete(notebook, noteIDs)
     }
 
     private func sortMenuItem(_ title: String, order: TreeOrder) -> some View {
@@ -468,16 +489,6 @@ struct SidebarView: View {
                             setExpanded(collapsedIDs.contains(group.id), group: group)
                             selectGroup(group)
                         }
-                        .contextMenu {
-                            if let notebook = group.notebook {
-                                notebookActions(notebook)
-                            } else if group.destination != nil {
-                                Button("New Note in Unfiled") {
-                                    appState.selectedNotebookID = ""
-                                    appState.createNote()
-                                }
-                            }
-                        }
                     }
                     .tag(SidebarTreeRow.group(group.id))
                     .id(SidebarTreeRow.group(group.id))
@@ -489,6 +500,25 @@ struct SidebarView: View {
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 28)
             .accessibilityLabel("Notes")
+            // macOS 的 List 不會顯示掛在 DisclosureGroup 標題上的右鍵選單，改由 List 依列的 tag 提供。
+            .contextMenu(forSelectionType: SidebarTreeRow.self) { rows in
+                switch rows.first {
+                case .group(let id):
+                    if let group = groups.first(where: { $0.id == id }) {
+                        groupActions(group)
+                    }
+                case .note(_, let id):
+                    if let note = appState.findNote(id: id) {
+                        NoteActions(note: note, appState: appState, onPrompt: { activePrompt = $0 })
+                    }
+                case nil:
+                    EmptyView()
+                }
+            }
+            // 選取筆記本時按 Delete 鍵，與右鍵選單的 Delete Notebook… 相同；其他選取不啟用。
+            .onDeleteCommand(perform: deletableNotebook(groups).map { notebook in
+                { confirmDeleteNotebook(notebook) }
+            })
             .onChange(of: treeSelection) { _, selection in
                 if let selection { proxy.scrollTo(selection) }
                 switch selection {
@@ -887,30 +917,55 @@ private struct NoteRowView: View {
                 .padding(.vertical, 6)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-        .contextMenu {
-            Button("New Note") {
-                appState.createNote()
-            }
-            Button("New Kanban Board") {
-                appState.createBoard()
-            }
-            Button("Rename") {
-                onPrompt(.renameNote(note))
-            }
-            Button(note.isPinned ? "Unpin" : "Pin") {
-                appState.setNotePinned(id: note.id, pinned: !note.isPinned)
-            }
-            Button("Move to Notebook…") {
-                onPrompt(.moveNote(note))
-            }
-            Divider()
-            Button("Show in Finder") {
-                appState.revealNoteInFinder(note)
-            }
-            Divider()
-            Button("Move to Trash", role: .destructive) {
-                appState.deleteNote(id: note.id)
-            }
+        // 樹狀列的選單由 List 的 contextMenu(forSelectionType:) 提供，兩者不能並存。
+        .modifier(SearchRowMenu(
+            enabled: !compact,
+            actions: NoteActions(note: note, appState: appState, onPrompt: onPrompt)
+        ))
+    }
+}
+
+private struct SearchRowMenu: ViewModifier {
+    let enabled: Bool
+    let actions: NoteActions
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.contextMenu { actions }
+        } else {
+            content
+        }
+    }
+}
+
+private struct NoteActions: View {
+    let note: NoteSummary
+    let appState: AppState
+    let onPrompt: (SidebarPrompt) -> Void
+
+    var body: some View {
+        Button("New Note") {
+            appState.createNote()
+        }
+        Button("New Kanban Board") {
+            appState.createBoard()
+        }
+        Button("Rename") {
+            onPrompt(.renameNote(note))
+        }
+        Button(note.isPinned ? "Unpin" : "Pin") {
+            appState.setNotePinned(id: note.id, pinned: !note.isPinned)
+        }
+        Button("Move to Notebook…") {
+            onPrompt(.moveNote(note))
+        }
+        Divider()
+        Button("Show in Finder") {
+            appState.revealNoteInFinder(note)
+        }
+        Divider()
+        Button("Move to Trash", role: .destructive) {
+            appState.deleteNote(id: note.id)
         }
     }
 }
