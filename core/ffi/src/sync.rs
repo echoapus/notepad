@@ -169,13 +169,7 @@ pub fn store_webdav_password(
 
 #[uniffi::export]
 pub fn has_webdav_password(url: String, username: String) -> bool {
-    check_webdav_password(url, username).is_ok()
-}
-
-/// Rust callers can distinguish a missing password from a keyring access failure.
-pub fn check_webdav_password(url: String, username: String) -> Result<(), CoreError> {
-    Credentials::load(&webdav_account(&url, &username))?;
-    Ok(())
+    Credentials::load(&webdav_account(&url, &username)).is_ok()
 }
 
 #[uniffi::export]
@@ -263,22 +257,10 @@ impl From<CredentialError> for CoreError {
         match error {
             CredentialError::Unsupported => Self::Unsupported { message },
             CredentialError::AccountTooLong => Self::InvalidInput { message },
-            #[cfg(any(
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "windows",
-                target_os = "linux"
-            ))]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
             error if error.is_missing() => Self::Auth { message },
-            #[cfg(any(
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "windows",
-                target_os = "linux"
-            ))]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
             CredentialError::Keyring(_) => Self::Io { message },
-            #[cfg(target_os = "linux")]
-            CredentialError::SecretServiceUnavailable => Self::Io { message },
         }
     }
 }

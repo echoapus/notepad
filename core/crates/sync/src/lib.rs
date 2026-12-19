@@ -1,6 +1,6 @@
 //! Resumable synchronization, remote storage backends, and scheduling.
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use keyring::Error as KeyringError;
 #[cfg(target_os = "ios")]
 use keyring_core::Error as KeyringError;
@@ -60,23 +60,15 @@ impl Error {
 /// 帳密存取錯誤。
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialError {
-    /// 只支援 macOS、iOS、Windows 與 Linux 系統帳密儲存區。
+    /// 只支援 macOS、iOS 與 Windows 系統帳密儲存區。
     #[error("credential store is not supported on this platform")]
     Unsupported,
     /// 編碼後的 account 超過 Windows Credential Manager 的使用者欄位上限。
     #[error("the WebDAV address is too long to store its password on Windows")]
     AccountTooLong,
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "windows",
-        target_os = "linux"
-    ))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
     #[error(transparent)]
-    Keyring(KeyringError),
-    #[cfg(target_os = "linux")]
-    #[error("Could not reach the system keyring (Secret Service). Install and unlock a keyring such as GNOME Keyring or KWallet.")]
-    SecretServiceUnavailable,
+    Keyring(#[from] KeyringError),
 }
 
 impl CredentialError {
@@ -84,51 +76,18 @@ impl CredentialError {
     pub fn is_missing(&self) -> bool {
         match self {
             Self::Unsupported | Self::AccountTooLong => false,
-            #[cfg(target_os = "linux")]
-            Self::SecretServiceUnavailable => false,
-            #[cfg(any(
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "windows",
-                target_os = "linux"
-            ))]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
             Self::Keyring(error) => matches!(error, KeyringError::NoEntry),
         }
-    }
-}
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "windows",
-    target_os = "linux"
-))]
-impl From<KeyringError> for CredentialError {
-    fn from(error: KeyringError) -> Self {
-        #[cfg(target_os = "linux")]
-        if matches!(
-            error,
-            KeyringError::NoDefaultStore
-                | KeyringError::PlatformFailure(_)
-                | KeyringError::NoStorageAccess(_)
-        ) {
-            return Self::SecretServiceUnavailable;
-        }
-        Self::Keyring(error)
     }
 }
 
 /// 系統帳密儲存區（service = "notepad"，account 依遠端區分）。
 pub struct Credentials;
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "windows",
-    target_os = "linux"
-))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 impl Credentials {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     fn entry(account: &str) -> std::result::Result<keyring::Entry, CredentialError> {
         Ok(keyring::Entry::new("notepad", account)?)
     }
@@ -166,12 +125,7 @@ impl Credentials {
     }
 }
 
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "windows",
-    target_os = "linux"
-)))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
 impl Credentials {
     pub fn store(_account: &str, _password: &str) -> std::result::Result<(), CredentialError> {
         Err(CredentialError::Unsupported)

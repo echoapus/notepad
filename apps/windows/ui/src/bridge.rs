@@ -105,10 +105,7 @@ function shortcutCommand(event) {
         ? { f: 'focus-search', n: 'new-board', t: 'reopen-tab' }
         : { n: 'new-note', w: 'close-tab', '\\\\': 'toggle-sidebar' })[key];
 }
-function previewOrigin(preview) {
-    return preview.src.startsWith('notepad://localhost/')
-        ? 'notepad://localhost' : 'http://notepad.localhost';
-}
+const previewOrigin = 'http://notepad.localhost';
 export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote, quickOpen, runCommand) {
     const dialogOpen = () => document.querySelector('dialog[open]') !== null;
     const showQuickOpen = () => {
@@ -141,7 +138,7 @@ export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote, quic
     });
     window.addEventListener('message', event => {
         const preview = document.querySelector('iframe.preview');
-        if (preview && !dialogOpen() && event.origin === previewOrigin(preview) &&
+        if (preview && !dialogOpen() && event.origin === previewOrigin &&
             event.source === preview.contentWindow) {
             if (event.data === 'notepad:toggle-preview') togglePreview();
             if (event.data === 'notepad:sync-now') syncNow();
@@ -158,11 +155,11 @@ export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote, quic
 }
 export function printPreview() {
     const preview = document.querySelector('iframe.preview');
-    preview?.contentWindow?.postMessage('notepad:print-preview', previewOrigin(preview));
+    preview?.contentWindow?.postMessage('notepad:print-preview', previewOrigin);
 }
 export function showPreviewHeading(index) {
     const preview = document.querySelector('iframe.preview');
-    preview?.contentWindow?.postMessage({ showHeading: index }, previewOrigin(preview));
+    preview?.contentWindow?.postMessage({ showHeading: index }, previewOrigin);
 }
 // 底層的 <pre> 與輸入區排版相同，用它量出該字的高度。
 function offsetRect(layer, offset) {

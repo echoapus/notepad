@@ -1,6 +1,6 @@
-# HamsterNut for Windows and Linux
+# HamsterNut for Windows
 
-On Windows, the app creates its vault at `%USERPROFILE%\Documents\Notepad` on first launch. It uses the repository's Rust core and stores notes as UTF-8 Markdown.
+The app creates its vault at `%USERPROFILE%\Documents\Notepad` on first launch. It uses the repository's Rust core and stores notes as UTF-8 Markdown.
 
 The interface uses hazel brown in light mode and hamster orange in dark mode. The editor and its highlighting layer both default to 16 px with a 1.8 line height. Markdown preview defaults to 17 px with a 1.85 line height.
 
@@ -41,16 +41,6 @@ Run `cargo tauri build` to build the release UI and package an NSIS installer. F
 
 Open the repository's **Actions → Build** workflow and select a successful run with a **Windows app and installer** job. Builds of the renamed revision package `HamsterNut_0.1.0_x64-setup.exe`. Download the setup executable under **Artifacts** and run it. Artifacts are retained for 14 days. The workflow runs only when manually dispatched.
 
-## Linux (.deb)
-
-Linux uses the same Tauri app and is untested. In the manually dispatched **Actions → Build** workflow, download the `hamsternut_*.deb` artifact from the **Linux app (.deb)** job. On a Debian-based distribution with WebKitGTK 4.1 available, install it with:
-
-```sh
-sudo apt install ./hamsternut_*.deb
-```
-
-The vault is created at `$HOME/Documents/Notepad`. **More → Show Notes Folder** opens it in the desktop file manager. HTML exports go to `$HOME/Downloads`. WebDAV requires an installed and unlocked Secret Service keyring such as GNOME Keyring or KWallet.
-
 ## Manual checklist
 
 - Launch with an empty vault and check **Unfiled** is last. Create notebooks and notes, try each sort order, and check notebook counts, pinned duplicates, icons, short dates and search snippets. Collapse notebooks, **Pinned** and **Unfiled**, restart, and verify their states persist. Select a notebook and check that the pencil button and new-note and new-board shortcuts file items there. Repeat in **Unfiled**. With keyboard focus in the tree, use Up and Down, Left and Right, Enter and Shift+F10 (context menu). Check visible focus and screen-reader announcements of levels, counts, expansion and selection.
@@ -69,7 +59,7 @@ The vault is created at `$HOME/Documents/Notepad`. **More → Show Notes Folder*
 
 - Open **Settings** and check that **Appearance** and **Sync** are the available tabs, in that order. Use Left and Right to switch tabs, Home and End to jump to the ends, and Tab to enter the selected panel. Check screen-reader names, selected state, and visible keyboard focus. Close and reopen Settings with **Sync** selected, then repeat with **Appearance** selected.
 - In **Settings → Sync**, select **WebDAV**, enter a server URL, username, and password, then use **Test Connection** and **Save**. Try an invalid URL, wrong credentials, and a disconnected server. Check **Offline** or the error text, then reconnect and verify the warning clears. Check **Synced** and the last sync time in **Settings → Sync**.
-- Restart the app and save the same WebDAV account with a blank password to verify that the system credential store supplies it (Windows Credential Manager or Secret Service). Inspect the WebView preferences and the vault for passwords. Use **Sign Out** to verify the saved credential is removed, sync is off, and local notes remain.
+- Restart the app and save the same WebDAV account with a blank password to verify that Windows Credential Manager supplies it. Inspect the WebView preferences and the vault for passwords. Use **Sign Out** to verify the saved credential is removed, sync is off, and local notes remain.
 - Select **Local Folder** and enter a full path outside the vault. Verify the app rejects a relative path and the core reports an overlapping folder. Exercise **More → Sync Now** and Ctrl+Shift+S in the editor and preview.
 - In **Settings → Sync**, edit the WebDAV URL and username or the local folder path without saving. Switch to **Appearance** and back to verify the draft remains. Close Settings, reopen it, and verify the saved values or blank fields are restored and the password field is empty.
 - Turn automatic sync on. Verify that an autosave and a note rename each trigger the core’s edit debounce and that the selected interval triggers periodic sync. Turn automatic sync off and verify that startup, **Sync Now**, and a normal window close still attempt sync with the configured target. Restart with a slow server and confirm the local sidebar appears while startup sync is still running.

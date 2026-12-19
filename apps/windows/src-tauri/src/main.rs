@@ -1,4 +1,4 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
 mod convert;
@@ -79,17 +79,10 @@ impl VaultListener for Watcher {
 }
 
 fn user_home() -> Result<PathBuf, Error> {
-    #[cfg(target_os = "linux")]
-    let (variable, message) = ("HOME", "Could not find the home folder (HOME is not set).");
-    #[cfg(not(target_os = "linux"))]
-    let (variable, message) = (
-        "USERPROFILE",
-        "Could not find the Windows user profile folder.",
-    );
-    std::env::var_os(variable)
+    std::env::var_os("USERPROFILE")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| io_error(message))
+        .ok_or_else(|| io_error("Could not find the Windows user profile folder."))
 }
 
 fn default_vault_path() -> Result<PathBuf, Error> {

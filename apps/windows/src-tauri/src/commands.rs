@@ -34,11 +34,7 @@ pub(crate) async fn show_notes_folder(state: State<'_, AppState>) -> Result<()> 
     state.vault.as_ref().map_err(Clone::clone)?;
     background(move || {
         let path = default_vault_path()?;
-        #[cfg(target_os = "linux")]
-        let program = "xdg-open";
-        #[cfg(not(target_os = "linux"))]
-        let program = "explorer.exe";
-        let mut child = std::process::Command::new(program)
+        let mut child = std::process::Command::new("explorer.exe")
             .arg(path)
             .spawn()
             .map_err(|error| io_error(format!("Could not open the notes folder. {error}")))?;
@@ -293,15 +289,6 @@ pub(crate) async fn export_html_to_downloads(
             let _ = std::process::Command::new("explorer.exe")
                 .raw_arg(selection)
                 .spawn();
-        }
-        #[cfg(target_os = "linux")]
-        if let Ok(mut child) = std::process::Command::new("xdg-open")
-            .arg(&downloads)
-            .spawn()
-        {
-            drop(std::thread::spawn(move || {
-                let _ = child.wait();
-            }));
         }
         Ok(path.to_string_lossy().into_owned())
     })

@@ -220,7 +220,7 @@ pub(crate) fn SyncSettingsPanel(app: App, show: RwSignal<bool>) -> impl IntoView
     let sign_out = move || {
         app.confirm(
             "Sign out of WebDAV?",
-            "This turns off WebDAV sync and removes the saved password from the system credential store. Your local notes stay on this device.",
+            "This turns off WebDAV sync and removes the saved password from Windows Credential Manager. Your local notes stay on this device.",
             "Sign Out",
             move || {
                 app.run_sync(move || async move {
