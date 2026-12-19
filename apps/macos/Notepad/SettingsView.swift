@@ -262,6 +262,12 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
+            if syncController.isVaultInTrash {
+                SettingsStatusBanner(message: StatusMessage(
+                    kind: .error,
+                    text: "This folder is in the Trash. Emptying the Trash will delete your notes. Sync is paused until you move the folder and choose it again."
+                ))
+            }
             Button("Change Location…") {
                 if let changeVault {
                     changeVault()

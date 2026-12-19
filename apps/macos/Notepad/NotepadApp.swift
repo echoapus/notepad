@@ -17,6 +17,11 @@ private extension FocusedValues {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // App 有自己的分頁；關掉系統視窗分頁，避免 Window 選單重複出現切換分頁的項目。
+        NSWindow.allowsAutomaticWindowTabbing = false
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if appState?.isSyncing == true {
             Task { [weak appState] in
@@ -79,6 +84,9 @@ struct NotepadApp: App {
             }
 
             NotepadWindowCommands(appState: appState)
+
+            // 沒有說明書，移除只會顯示「Help isn’t available」的選項。
+            CommandGroup(replacing: .help) {}
 
             CommandGroup(replacing: .printItem) {
                 Button("Export as HTML…") {

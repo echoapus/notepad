@@ -173,6 +173,8 @@ struct PreviewView: NSViewRepresentable {
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsLinkPreview = false
+        // 頁面載入前 WKWebView 預設畫白底；改為透明，露出編輯區的主題底色。
+        webView.setValue(false, forKey: "drawsBackground")
         webView.underPageBackgroundColor = NSColor(hex: editorColors(themeId: themeID).background) ?? .textBackgroundColor
         webView.onEffectiveAppearanceChanged = onAppearanceChange
         webView.onUserScrollInteraction = { [weak coordinator = context.coordinator] in

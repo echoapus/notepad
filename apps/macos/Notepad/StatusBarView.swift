@@ -66,6 +66,12 @@ struct StatusBarView: View {
     }
 
     private var attention: (title: String, icon: String, help: String)? {
+        if syncController.isVaultInTrash {
+            return (
+                "Notes folder is in the Trash", "trash.circle.fill",
+                "Move the folder out of the Trash, then choose it in Settings → Notes Folder."
+            )
+        }
         switch syncController.status {
         case .idle, .syncing:
             return nil

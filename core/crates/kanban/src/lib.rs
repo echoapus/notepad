@@ -63,6 +63,9 @@ pub struct Card<'a>(Block<'a>);
 struct Block<'a> {
     first: Cow<'a, str>,
     rest: &'a str,
+    /// Text after a card that is not part of its list item. It stays in the column when
+    /// the card is moved or deleted.
+    tail: Cow<'a, str>,
 }
 
 impl<'a> Block<'a> {
@@ -70,6 +73,7 @@ impl<'a> Block<'a> {
         Self {
             first: first.into(),
             rest: "",
+            tail: "".into(),
         }
     }
 
@@ -84,6 +88,10 @@ impl<'a> Block<'a> {
         }
         output.push_str(&self.first);
         output.push_str(self.rest);
+        if !self.tail.is_empty() && !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output.push_str(&self.tail);
     }
 }
 
@@ -94,6 +102,24 @@ impl<'a> Column<'a> {
 
     fn card_mut(&mut self, index: usize) -> Result<&mut Card<'a>> {
         self.cards.get_mut(index).ok_or(Error::OutOfRange)
+    }
+
+    /// Removes a card, leaving the text that follows it with the preceding block.
+    fn remove_card(&mut self, index: usize) -> Card<'a> {
+        let mut card = self.cards.remove(index);
+        let tail = std::mem::take(&mut card.0.tail);
+        if !tail.is_empty() {
+            let previous = match index.checked_sub(1) {
+                Some(previous) => &mut self.cards[previous].0,
+                None => &mut self.header,
+            };
+            let previous = previous.tail.to_mut();
+            if !previous.is_empty() && !previous.ends_with('\n') {
+                previous.push('\n');
+            }
+            previous.push_str(&tail);
+        }
+        card
     }
 }
 
@@ -159,6 +185,28 @@ fn line_text(line: &str) -> &str {
         .unwrap_or(line)
 }
 
+/// Length of the part of `rest` that belongs to the card. `item_len` is where its list item ends.
+/// Blank lines before unrelated text stay with that text, so it cannot join another card.
+fn card_rest_len(rest: &str, item_len: usize) -> usize {
+    let line_end = |from: usize| {
+        rest[from..]
+            .find('\n')
+            .map_or(rest.len(), |newline| from + newline + 1)
+    };
+    let end = if item_len == 0 || rest[..item_len].ends_with('\n') {
+        item_len
+    } else {
+        line_end(item_len)
+    };
+    if rest[end..].trim().is_empty() {
+        return rest.len();
+    }
+    match rest[..end].trim_end().len() {
+        0 => 0,
+        len => line_end(len),
+    }
+}
+
 fn single_line(text: &str) -> Result<()> {
     if text.contains(['\n', '\r']) {
         Err(Error::Multiline)
@@ -170,16 +218,16 @@ fn single_line(text: &str) -> Result<()> {
 impl<'a> Board<'a> {
     pub fn parse(text: &'a str) -> Option<Self> {
         let body = board_body(text)?;
-        let mut fences = Parser::new(body)
-            .into_offset_iter()
-            .filter_map(|(event, range)| {
-                matches!(
-                    event,
-                    Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
-                )
-                .then_some(range)
-            })
-            .peekable();
+        let mut fences = Vec::new();
+        let mut items = Vec::new();
+        for (event, range) in Parser::new(body).into_offset_iter() {
+            match event {
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => fences.push(range),
+                Event::Start(Tag::Item) => items.push(range),
+                _ => {}
+            }
+        }
+        let mut fences = fences.into_iter().peekable();
         let mut board = Self {
             preamble: "",
             fence_at_end: false,
@@ -188,6 +236,8 @@ impl<'a> Board<'a> {
         let body_offset = text.len() - body.len();
         let mut offset = body_offset;
         let mut rest_start = 0;
+        // End of the current card's list item. Text the parser sees differently stays with the card.
+        let mut item_end = text.len();
         for line in body.split_inclusive('\n') {
             let start = offset;
             offset += line.len();
@@ -203,7 +253,10 @@ impl<'a> Board<'a> {
             }
 
             if line.starts_with("## ") {
-                board.set_rest(&text[rest_start..start]);
+                board.set_rest(
+                    &text[rest_start..start],
+                    item_end.saturating_sub(rest_start),
+                );
                 board.columns.push(Column {
                     header: Block::new(line),
                     cards: Vec::new(),
@@ -213,23 +266,33 @@ impl<'a> Board<'a> {
                     || line.starts_with("- [x] ")
                     || line.starts_with("- [X] "))
             {
-                board.set_rest(&text[rest_start..start]);
+                board.set_rest(
+                    &text[rest_start..start],
+                    item_end.saturating_sub(rest_start),
+                );
                 if let Some(column) = board.columns.last_mut() {
                     column.cards.push(Card(Block::new(line)));
                 }
+                item_end = items
+                    .binary_search_by_key(&body_start, |range| range.start)
+                    .map_or(text.len(), |item| body_offset + items[item].end);
             } else {
                 continue;
             }
             rest_start = offset;
         }
-        board.set_rest(&text[rest_start..]);
+        board.set_rest(&text[rest_start..], item_end.saturating_sub(rest_start));
         Some(board)
     }
 
-    fn set_rest(&mut self, rest: &'a str) {
+    fn set_rest(&mut self, rest: &'a str, item_len: usize) {
         match self.columns.last_mut() {
             Some(column) => match column.cards.last_mut() {
-                Some(card) => card.0.rest = rest,
+                Some(card) => {
+                    let (own, tail) = rest.split_at(card_rest_len(rest, item_len.min(rest.len())));
+                    card.0.rest = own;
+                    card.0.tail = tail.into();
+                }
                 None => column.header.rest = rest,
             },
             None => self.preamble = rest,
@@ -278,11 +341,11 @@ impl<'a> Board<'a> {
     }
 
     pub fn delete_card(&mut self, column: usize, index: usize) -> Result<()> {
-        let cards = &mut self.column_mut(column)?.cards;
-        if index >= cards.len() {
+        let column = self.column_mut(column)?;
+        if index >= column.cards.len() {
             return Err(Error::OutOfRange);
         }
-        cards.remove(index);
+        column.remove_card(index);
         Ok(())
     }
 
@@ -306,7 +369,7 @@ impl<'a> Board<'a> {
             return Err(Error::OutOfRange);
         }
 
-        let mut card = self.columns[from_column].cards.remove(from_index);
+        let mut card = self.columns[from_column].remove_card(from_index);
         if auto_done && from_column != to_column && (from_column == last || to_column == last) {
             card.set_done(to_column == last);
         }

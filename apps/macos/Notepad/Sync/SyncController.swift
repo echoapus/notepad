@@ -12,6 +12,8 @@ final class SyncController: ObservableObject {
     @Published private(set) var lastSyncDate: Date?
     @Published private(set) var conflicts: [ConflictInfo] = []
     @Published private(set) var isEnabled = false
+    /// 筆記資料夾在垃圾桶裡：清空垃圾桶會刪掉筆記，同步可能把刪除擴散到另一端，所以不啟動同步
+    @Published private(set) var isVaultInTrash = false
     @Published private(set) var deletionAlert: PendingDeletion?
     /// 定期同步間隔（分鐘）；變更後立即以新間隔重啟排程
     @Published var intervalMinutes: Int = SyncController.storedIntervalMinutes() {
@@ -101,6 +103,7 @@ final class SyncController: ObservableObject {
     private var conflictTask: Task<Void, Never>?
     private var isStarting = false
     private var isRunning = false
+    private var lastActivationSync = Date.distantPast
     private var pendingDeletion: PendingDeletion?
     private var dismissedDeletionFingerprints: Set<UInt64> = []
 
@@ -110,6 +113,7 @@ final class SyncController: ObservableObject {
     }
 
     var statusText: String {
+        if isVaultInTrash { return "Sync paused. The notes folder is in the Trash." }
         switch status {
         case .idle:
             if !isEnabled { return "Sync is off" }
@@ -152,7 +156,9 @@ final class SyncController: ObservableObject {
 
         self.core = core
         self.settings = settings
-        isEnabled = settings.kind != .none
+        isVaultInTrash = !URL(fileURLWithPath: core.vaultPath()).pathComponents
+            .allSatisfy { $0 != ".Trash" && $0 != ".Trashes" }
+        isEnabled = settings.kind != .none && !isVaultInTrash
         refreshConflicts(core: core)
         guard isEnabled, pendingDeletion == nil else { return }
         startScheduler(core: core, triggerImmediately: true)
@@ -210,6 +216,7 @@ final class SyncController: ObservableObject {
         core = nil
         settings = SyncSettings()
         isEnabled = false
+        isVaultInTrash = false
         lastReport = nil
         lastSyncDate = nil
         conflicts = []
@@ -303,8 +310,11 @@ final class SyncController: ObservableObject {
         status = pendingDeletion == nil ? Self.failureStatus(error) : .pausedForDeletion
     }
 
+    /// 切回 App 時呼叫；間隔太短就略過，避免頻繁切換時一直停在同步中
     func syncIfRunning() {
-        guard let core, isEnabled, isRunning, status != .syncing else { return }
+        guard let core, isEnabled, isRunning, status != .syncing,
+              Date().timeIntervalSince(lastActivationSync) >= 60 else { return }
+        lastActivationSync = Date()
         core.triggerSync()
     }
 

@@ -169,15 +169,10 @@ private struct DiskConflictBanner: View {
 
 private struct EditorTabContentView: View {
     @EnvironmentObject private var appState: AppState
-    @EnvironmentObject private var syncController: SyncController
     @State private var isEditingTitle = false
 
     let tab: NoteTab
     @ObservedObject var controller: EditorController
-
-    private var titleIsLocked: Bool {
-        syncController.status == .syncing || appState.isSyncing || controller.isNotebookChangeLocked
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -189,7 +184,7 @@ private struct EditorTabContentView: View {
                 GeometryReader { geometry in
                     NoteTitleField(
                         title: tab.title,
-                        isLocked: titleIsLocked,
+                        isLocked: controller.isNotebookChangeLocked,
                         controller: controller,
                         isEditing: $isEditingTitle,
                         onCommit: { draft in
@@ -325,6 +320,8 @@ private struct NoteTitleField: NSViewRepresentable {
                 parent.controller.shouldCommitTitleAfterUnlock = true
                 parent.controller.pendingTitleDraft = draft
             } else {
+                // 有未存的修改時，改名會等同步結束才寫入；先保留新標題，避免畫面跳回舊的。
+                parent.controller.pendingTitleDraft = draft
                 parent.onCommit(draft)
             }
         }
@@ -493,9 +490,7 @@ private struct BoardTabContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            BoardToolbar { mode in
-                appState.updateTabMode(id: tab.id, mode: mode)
-            }
+            EditorHeader(controller: controller, tab: tab) { _, _ in }
 
             ZStack {
                 if controller.isLoaded {

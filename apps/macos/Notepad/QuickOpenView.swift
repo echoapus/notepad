@@ -56,6 +56,20 @@ struct QuickOpenView: View {
                 }
             }
             .frame(height: 320)
+            .overlay {
+                if matches.isEmpty {
+                    ContentUnavailableView(
+                        "No Results", systemImage: "magnifyingglass",
+                        description: Text(query.isEmpty ? "There are no notes yet." : "No note titles match “\(query)”.")
+                    )
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
         }
         .padding(18)
         .frame(width: 480)

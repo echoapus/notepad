@@ -107,6 +107,10 @@ struct KanbanBoardView: View {
     @State private var activeDraggedCard: KanbanCardTarget?
     @State private var clearAddCardFocusGeneration: Int = 0
 
+    private var themeBackground: Color {
+        Color(nsColor: NSColor(hex: controller.palette.background) ?? .textBackgroundColor)
+    }
+
     private var cardFontSize: CGFloat {
         let scale = appState.editorFontSize / AppState.defaultEditorFontSize
         return max(10, CGFloat(12.0 * scale))
@@ -131,7 +135,7 @@ struct KanbanBoardView: View {
             }
         }
         .disabled(controller.isNotebookChangeLocked)
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(themeBackground)
         .sheet(item: $linkedNoteTarget) { target in
             KanbanLinkedNoteSheet { title in
                 createLinkedNoteAndAttach(title: title, target: target)
@@ -190,6 +194,7 @@ struct KanbanBoardView: View {
                         allColumns: columnOptions,
                         column: column,
                         cardFontSize: cardFontSize,
+                        background: themeBackground,
                         isRenaming: editingColumnIndex == colIndex,
                         editingCardIndex: editingCard?.column == colIndex ? editingCard?.index : nil,
                         editingCardDraft: $editingCardDraft,
@@ -396,12 +401,20 @@ struct KanbanBoardView: View {
         let sanitized = sanitizeSingleLine(rawText)
         guard !sanitized.isEmpty else { return }
         applyKanbanMutation(actionName: "Add Card") { current in
-            try kanbanAddCard(
-                text: current,
-                column: UInt32(clamping: columnIndex),
-                cardText: sanitized
-            )
+            try addingCard(sanitized, to: columnIndex, in: current)
         }
+    }
+
+    /// 加在欄尾；自動完成開啟時，最後一欄的新卡片直接打勾，與拖曳移入的結果一致
+    private func addingCard(_ cardText: String, to columnIndex: Int, in text: String) throws -> String {
+        let column = UInt32(clamping: columnIndex)
+        let added = try kanbanAddCard(text: text, column: column, cardText: cardText)
+        guard appState.kanbanAutoDone, let columns = kanbanParse(text: added)?.columns,
+              columns.count > 1, columnIndex == columns.count - 1 else { return added }
+        return try kanbanSetCardDone(
+            text: added, column: column,
+            index: UInt32(clamping: columns[columnIndex].cards.count - 1), done: true
+        )
     }
 
     private func editCard(target: KanbanCardTarget, text rawText: String) {
@@ -610,11 +623,7 @@ struct KanbanBoardView: View {
                     try core.noteLink(noteId: droppedNoteID)
                 }.value
                 applyKanbanMutation(actionName: "Add Note Card") { current in
-                    let added = try kanbanAddCard(
-                        text: current,
-                        column: UInt32(clamping: columnIndex),
-                        cardText: link
-                    )
+                    let added = try addingCard(link, to: columnIndex, in: current)
                     guard let board = kanbanParse(text: added),
                           columnIndex >= 0,
                           columnIndex < board.columns.count
@@ -700,6 +709,7 @@ private struct KanbanColumnView: View {
     let allColumns: [KanbanColumnOption]
     let column: KanbanColumn
     let cardFontSize: CGFloat
+    let background: Color
     let isRenaming: Bool
     let editingCardIndex: Int?
     @Binding var editingCardDraft: String
@@ -833,6 +843,7 @@ private struct KanbanColumnView: View {
                                 otherColumns: otherColumns,
                                 card: card,
                                 cardFontSize: cardFontSize,
+                                background: background,
                                 isEditing: editingCardIndex == cardIndex,
                                 editingDraft: $editingCardDraft,
                                 onToggleDone: {
@@ -915,7 +926,7 @@ private struct KanbanColumnView: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
+                .fill(Color.primary.opacity(0.05))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -1068,7 +1079,7 @@ private struct KanbanColumnView: View {
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor))
+                .fill(background)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -1128,6 +1139,7 @@ private struct KanbanCardView: View {
     let otherColumns: [KanbanColumnOption]
     let card: KanbanCard
     let cardFontSize: CGFloat
+    let background: Color
     let isEditing: Bool
     @Binding var editingDraft: String
 
@@ -1218,7 +1230,7 @@ private struct KanbanCardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor))
+                .fill(background)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1318,7 +1330,7 @@ private struct KanbanCardView: View {
         .padding(10)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor))
+                .fill(background)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)

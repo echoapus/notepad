@@ -94,6 +94,10 @@ enum TypingHelpers {
         )
     }
 
+    static func isListLine(_ line: String) -> Bool {
+        !isHorizontalRule(line) && parseListOrTaskMarker(line) != nil
+    }
+
     static func listContinuation(in text: NSString, selection clamped: NSRange) -> EditorKeyEdit? {
         let lineRange = text.lineRange(for: NSRange(location: clamped.location, length: 0))
         let contentLen = lineContentLengthWithoutNewline(in: text, lineRange: lineRange)

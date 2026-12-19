@@ -61,6 +61,15 @@ private struct SidebarGroup: Identifiable {
         id == Self.pinnedID ? nil : notebook?.id ?? ""
     }
 
+    /// 與 Finder 相同的標題順序（不分大小寫）；相同時回 nil
+    private static func titleOrder(_ a: String, _ b: String) -> Bool? {
+        switch a.localizedStandardCompare(b) {
+        case .orderedAscending: return true
+        case .orderedDescending: return false
+        case .orderedSame: return nil
+        }
+    }
+
     static func groups(
         notebooks: [NotebookInfo], notes: [NoteSummary], order: TreeOrder, kanbanOnly: Bool
     ) -> [SidebarGroup] {
@@ -68,14 +77,14 @@ private struct SidebarGroup: Identifiable {
         let sorted = notes.filter { !kanbanOnly || $0.isKanban }.sorted { a, b in
             switch order {
             case .title:
-                if a.title != b.title { return a.title < b.title }
+                if let isBefore = titleOrder(a.title, b.title) { return isBefore }
             case .created:
                 let left = creationDates[a.id] ?? .distantPast
                 let right = creationDates[b.id] ?? .distantPast
                 if left != right { return left < right }
             case .modified:
                 if a.modifiedUnix != b.modifiedUnix { return a.modifiedUnix > b.modifiedUnix }
-                if a.title != b.title { return a.title < b.title }
+                if let isBefore = titleOrder(a.title, b.title) { return isBefore }
             }
             return a.path < b.path
         }
@@ -85,7 +94,7 @@ private struct SidebarGroup: Identifiable {
         if !pinned.isEmpty {
             result.append(SidebarGroup(id: pinnedID, title: "Pinned", icon: "pin.fill", notebook: nil, notes: pinned))
         }
-        for notebook in notebooks.sorted(by: { ($0.title, $0.id) < ($1.title, $1.id) }) {
+        for notebook in notebooks.sorted(by: { titleOrder($0.title, $1.title) ?? ($0.id < $1.id) }) {
             let children = grouped[notebook.id] ?? []
             if !kanbanOnly || !children.isEmpty {
                 result.append(SidebarGroup(
@@ -389,7 +398,10 @@ struct SidebarView: View {
                 appState.openShortcut(.calendar)
             }
             shortcutButton(
-                "Kanban", icon: "rectangle.split.3x1",
+                "Kanban",
+                icon: kanbanOnly
+                    ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle",
+                help: kanbanOnly ? "Show All Notes" : "Show Only Kanban Boards",
                 isSelected: kanbanOnly, showTitle: showTitles
             ) {
                 kanbanOnly.toggle()
@@ -400,7 +412,8 @@ struct SidebarView: View {
     }
 
     private func shortcutButton(
-        _ title: String, icon: String, isSelected: Bool, showTitle: Bool, action: @escaping () -> Void
+        _ title: String, icon: String, help: String? = nil, isSelected: Bool, showTitle: Bool,
+        action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
@@ -424,7 +437,7 @@ struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(title)
+        .help(help ?? title)
         .accessibilityLabel(Text(title))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

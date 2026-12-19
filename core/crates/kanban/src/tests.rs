@@ -111,6 +111,31 @@ fn moves_cards_with_subitems_after_an_unterminated_last_line() {
 }
 
 #[test]
+fn leaves_headings_and_paragraphs_in_place_when_cards_move_or_go() {
+    let text = format!(
+        "{HEADER}## 待辦\n- [ ] 甲\n  - 子項\n\n  說明\n### 小標\n段落\n\n- [ ] 乙\n\n另一段\n## 完成\n"
+    );
+    assert_eq!(Board::parse(&text).unwrap().into_text().unwrap(), text);
+
+    let mut board = Board::parse(&text).unwrap();
+    board.move_card(0, 0, 1, 0, false).unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!(
+            "{HEADER}## 待辦\n### 小標\n段落\n\n- [ ] 乙\n\n另一段\n## 完成\n- [ ] 甲\n  - 子項\n\n  說明\n"
+        )
+    );
+
+    let mut board = Board::parse(&text).unwrap();
+    board.delete_card(0, 1).unwrap();
+    board.delete_card(0, 0).unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## 待辦\n### 小標\n段落\n\n\n另一段\n## 完成\n")
+    );
+}
+
+#[test]
 fn applies_auto_done_only_when_crossing_the_last_column() {
     let text =
         format!("{HEADER}## 待辦\n- [X] 已勾選\n## 進行中\n## 完成\n- [ ] 未勾選\n- [x] 已完成");

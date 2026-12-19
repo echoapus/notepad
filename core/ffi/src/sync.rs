@@ -1,3 +1,4 @@
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::PoisonError;
 use std::time::{Duration, SystemTime};
 
@@ -97,10 +98,16 @@ impl NotepadCore {
         };
         let scheduler = Scheduler::start(schedule, move || {
             listener.on_sync_started();
-            let result = {
+            // A panic must still report an end, or the app would show "Syncing" until it restarts.
+            let result = catch_unwind(AssertUnwindSafe(|| {
                 let _note_gate = note_gate.lock().unwrap_or_else(PoisonError::into_inner);
                 run_sync(&vault, Some(remote.as_ref()), Deletions::Ask, limit)
-            };
+            }))
+            .unwrap_or_else(|_| {
+                Err(CoreError::Sync {
+                    message: "Sync stopped unexpectedly.".into(),
+                })
+            });
             match result {
                 Ok(report) => listener.on_sync_finished(report),
                 Err(error) => listener.on_sync_failed(error),

@@ -3,7 +3,6 @@ import SwiftUI
 @MainActor
 struct CalendarView: View {
     @EnvironmentObject private var appState: AppState
-    @EnvironmentObject private var syncController: SyncController
 
     @Binding var selectedDate: Date
     @State private var notes = CalendarNotes()
@@ -52,11 +51,12 @@ struct CalendarView: View {
 
     private func monthHeader(in calendar: Calendar) -> some View {
         HStack {
+            // 月份名稱長短不一，放在兩顆按鈕後面，按鈕才不會跟著移動。
             monthButton("Previous Month", icon: "chevron.left", offset: -1, calendar: calendar)
+            monthButton("Next Month", icon: "chevron.right", offset: 1, calendar: calendar)
             Text(selectedDate, format: dateFormat.month(.wide).year())
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            monthButton("Next Month", icon: "chevron.right", offset: 1, calendar: calendar)
             Spacer()
             Button("Today") { selectedDate = Date() }
         }
@@ -162,7 +162,7 @@ struct CalendarView: View {
                         isCreatingDailyNote = false
                     }
                 }
-                .disabled(isCreatingDailyNote || syncController.status == .syncing)
+                .disabled(isCreatingDailyNote)
             }
 
             if let activity = notes.activity[day] {
@@ -184,6 +184,8 @@ struct CalendarView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text(note.title.isEmpty ? "Untitled Note" : note.title)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
         .buttonStyle(.link)

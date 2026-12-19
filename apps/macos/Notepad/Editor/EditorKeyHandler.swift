@@ -58,7 +58,55 @@ enum EditorKeyHandler {
 
     // MARK: - Key Handlers
 
-    /// 處理 Tab：於 code box 內插入縮排空白（無選取時插入 4 空白；有選取時將每個選取行前加上縮排）
+    /// 清單每層縮排 4 個空白：`- ` 與編號清單的下一層都適用，不受程式碼的 Tab 寬度影響
+    private static let listIndentWidth = 4
+
+    private static func line(in text: NSString, at location: Int) -> (range: NSRange, content: String, indent: Int) {
+        let range = text.lineRange(for: NSRange(location: location, length: 0))
+        let content = text.substring(with: range).trimmingCharacters(in: .newlines)
+        return (range, content, content.prefix { $0 == " " || $0 == "\t" }.count)
+    }
+
+    private static func isListSelection(_ selection: NSRange, in text: NSString) -> Bool {
+        !CodeFenceHelper.isInFrontMatter(in: text, at: selection.location)
+            && TypingHelpers.isListLine(line(in: text, at: selection.location).content)
+    }
+
+    /// 上方要有同層或更深的清單項目才能再縮排，否則 Markdown 會把這一行當成程式碼區塊
+    private static func canIndentList(at location: Int, in text: NSString) -> Bool {
+        let current = line(in: text, at: location)
+        var start = current.range.location
+        while start > 0 {
+            let previous = line(in: text, at: start - 1)
+            start = previous.range.location
+            if TypingHelpers.isListLine(previous.content) { return previous.indent >= current.indent }
+            // 空行與縮排的說明文字可能屬於更上方的清單項目，繼續往上找。
+            let isBlank = previous.content.trimmingCharacters(in: .whitespaces).isEmpty
+            if !isBlank, previous.indent == 0 { return false }
+        }
+        return false
+    }
+
+    #if DEBUG
+    static func checkListIndent() {
+        func tab(_ text: String, _ location: Int) -> EditorKeyAction {
+            handleTab(
+                in: text as NSString, selection: NSRange(location: location, length: 0),
+                codeBoxes: [], isHighlightUpToDate: true
+            )
+        }
+        if case .edit(let edit) = tab("- a\n- ", 6) {
+            assert(edit.replacement == "    - " && edit.newSelection == NSRange(location: 10, length: 0))
+        } else {
+            assertionFailure("Tab must nest an empty list item")
+        }
+        if case .consumeOnly = tab("- a", 2) {} else { assertionFailure("The first item cannot be nested") }
+        if case .passThrough = tab("text", 2) {} else { assertionFailure("Tab outside lists is unchanged") }
+    }
+    #endif
+
+    /// 處理 Tab：於 code box 內插入縮排空白（無選取時插入 4 空白；有選取時將每個選取行前加上縮排）；
+    /// 游標或選取從清單項目開始時，將整行縮排成下一層
     static func handleTab(
         in text: NSString,
         selection: NSRange,
@@ -67,19 +115,21 @@ enum EditorKeyHandler {
         tabWidth: Int = configuredTabWidth
     ) -> EditorKeyAction {
         let clamped = clampedRange(selection, maxLength: text.length)
-        guard isSelectionInsideCodeBox(
+        let isInCode = isSelectionInsideCodeBox(
             clamped,
             in: text,
             codeBoxes: codeBoxes,
             isHighlightUpToDate: isHighlightUpToDate
-        ) else {
-            return .passThrough
+        )
+        if !isInCode {
+            guard isListSelection(clamped, in: text) else { return .passThrough }
+            guard canIndentList(at: clamped.location, in: text) else { return .consumeOnly }
         }
 
-        let width = max(1, tabWidth)
+        let width = isInCode ? max(1, tabWidth) : listIndentWidth
         let indent = String(repeating: " ", count: width)
 
-        if clamped.length == 0 {
+        if clamped.length == 0, isInCode {
             return .edit(
                 EditorKeyEdit(
                     replaceRange: clamped,
@@ -109,7 +159,7 @@ enum EditorKeyHandler {
             cursor = nextCursor
         }
 
-        let newSelStart = clamped.location == blockRange.location
+        let newSelStart = clamped.length > 0 && clamped.location == blockRange.location
             ? blockRange.location
             : clamped.location + width
         let newSelEnd = NSMaxRange(clamped) + lineCount * width
@@ -123,7 +173,7 @@ enum EditorKeyHandler {
         )
     }
 
-    /// 處理 ⇧Tab：於 code box 內減少游標行或所有選取行的前導縮排（每行最多移除 tabWidth 個空白，或 1 個前導 Tab）
+    /// 處理 ⇧Tab：於 code box 或清單內減少游標行或所有選取行的前導縮排（每行最多移除 tabWidth 個空白，或 1 個前導 Tab）
     static func handleBacktab(
         in text: NSString,
         selection: NSRange,
@@ -132,12 +182,13 @@ enum EditorKeyHandler {
         tabWidth: Int = configuredTabWidth
     ) -> EditorKeyAction {
         let clamped = clampedRange(selection, maxLength: text.length)
-        guard isSelectionInsideCodeBox(
+        let isInCode = isSelectionInsideCodeBox(
             clamped,
             in: text,
             codeBoxes: codeBoxes,
             isHighlightUpToDate: isHighlightUpToDate
-        ) else {
+        )
+        guard isInCode || isListSelection(clamped, in: text) else {
             return .passThrough
         }
 
@@ -146,7 +197,7 @@ enum EditorKeyHandler {
             return .consumeOnly
         }
 
-        let width = max(1, tabWidth)
+        let width = isInCode ? max(1, tabWidth) : listIndentWidth
         let blockEnd = NSMaxRange(blockRange)
         let selStart = clamped.location
         let selEnd = NSMaxRange(clamped)

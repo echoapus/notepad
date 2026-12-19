@@ -81,7 +81,9 @@ struct EditorHeader: View {
         HStack(spacing: 4) {
             Spacer(minLength: 8)
 
-            OutlineButton(controller: controller, onSelect: onSelectHeading)
+            if tab.mode != .board {
+                OutlineButton(controller: controller, onSelect: onSelectHeading)
+            }
 
             if appState.isKanbanNote(id: tab.noteID) {
                 KanbanModeSwitcher(activeMode: tab.mode, onSelectMode: selectMode)
@@ -157,7 +159,7 @@ struct EditorHeader: View {
             }
 
             Button("Rename…") { activeSheet = .rename }
-                .disabled(appState.findNote(id: tab.noteID) == nil || appState.isSyncing || controller.isNotebookChangeLocked)
+                .disabled(appState.findNote(id: tab.noteID) == nil || controller.isNotebookChangeLocked)
 
             let note = appState.findNote(id: tab.noteID)
             Button(note?.isPinned == true ? "Unpin" : "Pin") {
@@ -239,21 +241,6 @@ extension EditorController {
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
         insertImage(fromPath: url.path)
-    }
-}
-
-/// 看板模式上方的精簡工具列（隱藏 Markdown 格式按鈕，僅保留模式切換）
-struct BoardToolbar: View {
-    let onSelectMode: (TabMode) -> Void
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Spacer(minLength: 8)
-
-            KanbanModeSwitcher(activeMode: .board, onSelectMode: onSelectMode)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 34)
     }
 }
 

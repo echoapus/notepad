@@ -500,6 +500,7 @@ final class AppState: ObservableObject {
         assert(Self.parseKanbanColumns(" , ， ").isEmpty)
         assert(Self.parseKanbanColumns("To Do, In Progress，Done, ") == ["To Do", "In Progress", "Done"])
         assert(Self.parseKanbanColumns("To Do\nIn Progress") == ["To Do", "In Progress"])
+        EditorKeyHandler.checkListIndent()
         #endif
 
         terminateObserver = NotificationCenter.default.addObserver(
@@ -661,6 +662,9 @@ final class AppState: ObservableObject {
                 UserDefaults.standard.set(canonicalPath, forKey: DefaultsKey.vaultPath)
 
                 self.syncController?.start(core: openedCore, settings: SyncSettings.load())
+                if self.syncController?.isVaultInTrash == true {
+                    self.presentError(message: "Your notes folder is in the Trash: \(canonicalPath)\n\nEmptying the Trash will delete your notes. Sync is paused. In Finder, move the folder somewhere else, then choose it in Settings → Notes Folder.")
+                }
                 self.restoreTabs(forVaultPath: canonicalPath, using: listing.notes)
                 self.startWatchingVault(openedCore)
             } catch {
@@ -1299,9 +1303,8 @@ final class AppState: ObservableObject {
     // MARK: - Note & Notebook Operations
 
     func createDailyNote(on date: String) async {
-        guard syncController?.status != .syncing else { return }
         let task = performVaultChange(
-            noteIDs: [], refreshEditors: false, canWrite: { self.syncController?.status != .syncing },
+            noteIDs: [], refreshEditors: false,
             onSuccess: { [weak self] summary in
                 guard let self, self.selectedTab?.mode == .calendar else { return }
                 self.openNote(summary, initialMode: .edit)
@@ -1421,7 +1424,7 @@ final class AppState: ObservableObject {
 
         var didRename = false
         let task = performVaultChange(
-            noteIDs: [id], refreshEditors: true, canWrite: { !self.isSyncing },
+            noteIDs: [id], refreshEditors: true,
             onSuccess: { updated in
                 didRename = true
                 if let controller = self.editorControllers[id] {
