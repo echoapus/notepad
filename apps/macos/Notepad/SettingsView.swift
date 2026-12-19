@@ -115,11 +115,8 @@ struct SettingsView: View {
                 // 同步關閉時，以下設定都不會生效。
                 if savedSettings.kind != .none {
                     LabeledContent("Last Sync") {
-                        if let date = syncController.lastSyncDate {
-                            let calendar = Calendar(identifier: .gregorian)
-                            Text(date, format: Date.FormatStyle(
-                                locale: Locale(identifier: "en_US"), calendar: calendar, timeZone: calendar.timeZone
-                            ).year().month().day().hour().minute())
+                        if let lastSync = syncController.lastSyncText {
+                            Text(lastSync)
                         } else {
                             Text("Never synced").foregroundStyle(.secondary)
                         }

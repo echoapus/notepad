@@ -167,7 +167,10 @@ struct SidebarView: View {
             } else {
                 noteList
             }
-            trashButton
+            HStack(spacing: 4) {
+                trashButton
+                SyncStatusButton()
+            }
         }
         .padding(10)
         .background(Color("SidebarBackground").ignoresSafeArea())

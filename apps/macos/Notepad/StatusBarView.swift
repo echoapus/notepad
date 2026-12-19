@@ -90,3 +90,50 @@ struct StatusBarView: View {
         }
     }
 }
+
+/// 左欄底部的同步狀態圖示；點擊開啟 Sync 設定
+@MainActor
+struct SyncStatusButton: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var syncController: SyncController
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Button {
+            appState.settingsTab = .sync
+            openSettings()
+        } label: {
+            Group {
+                if syncController.status == .syncing {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: icon)
+                        .foregroundStyle(needsAttention ? Color.orange : Color("SidebarMuted"))
+                }
+            }
+            .font(.callout)
+            .frame(width: 28, height: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+        .accessibilityLabel("Sync Status")
+        .accessibilityValue(helpText)
+        .accessibilityHint("Opens Sync settings")
+    }
+
+    private var needsAttention: Bool {
+        syncController.isVaultInTrash || (syncController.status != .idle && syncController.status != .syncing)
+    }
+
+    private var icon: String {
+        if needsAttention { return "exclamationmark.triangle" }
+        if !syncController.isEnabled { return "circle.slash" }
+        return syncController.lastSyncDate == nil ? "arrow.triangle.2.circlepath" : "checkmark.circle"
+    }
+
+    private var helpText: String {
+        guard let lastSync = syncController.lastSyncText else { return syncController.statusText }
+        return "\(syncController.statusText)\nLast sync: \(lastSync)"
+    }
+}

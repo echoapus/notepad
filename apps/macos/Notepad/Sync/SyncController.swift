@@ -109,6 +109,14 @@ final class SyncController: ObservableObject {
         return !isEnabled || lastSyncDate != nil
     }
 
+    var lastSyncText: String? {
+        guard let lastSyncDate else { return nil }
+        let calendar = Calendar(identifier: .gregorian)
+        return lastSyncDate.formatted(Date.FormatStyle(
+            locale: Locale(identifier: "en_US"), calendar: calendar, timeZone: calendar.timeZone
+        ).year().month().day().hour().minute())
+    }
+
     var statusText: String {
         if isVaultInTrash { return "Sync paused. The notes folder is in the Trash." }
         switch status {
