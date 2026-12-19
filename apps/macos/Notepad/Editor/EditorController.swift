@@ -28,6 +28,33 @@ private final class SaveState: @unchecked Sendable {
     }
 }
 
+/// 筆記資料夾消失時還沒存到的文字與標題，等下一次開啟資料夾再寫回
+struct UnsavedDraft: Sendable {
+    let id: String
+    let title: String
+    /// 只改標題時是 nil
+    let text: String?
+    let expected: String
+    let newTitle: String?
+
+    /// 筆記還在且沒被改過就存回原筆記，否則另存成新筆記
+    func write(to core: NotepadCore) -> Bool {
+        var target = id
+        if let text, (try? core.saveNoteIfUnchanged(id: id, text: text, expected: expected)) == nil {
+            guard let created = try? core.createNote(title: title, notebook: ""),
+                  let document = try? core.readNote(id: created.id),
+                  (try? core.saveNoteIfUnchanged(id: created.id, text: text, expected: document.text)) != nil
+            else { return false }
+            target = created.id
+        }
+        if let newTitle, (try? core.renameNote(id: target, title: newTitle)) == nil {
+            // 原筆記不在這個資料夾時，沒有內容可寫，只剩標題就不另建筆記。
+            return text != nil || (try? core.readNote(id: target)) == nil
+        }
+        return true
+    }
+}
+
 /// 封裝全域 FFI 函式 `formatState(text:cursor:)`，避免在 `EditorController` 內被同名屬性遮蔽
 private func queryFormatState(text: String, cursor: UInt32) -> FormatStateInfo {
     formatState(text: text, cursor: cursor)
@@ -1133,6 +1160,17 @@ final class EditorController: ObservableObject {
 
     func commitCompositionIfNeeded() {
         if textView?.hasMarkedText() == true { textView?.unmarkText() }
+    }
+
+    func unsavedDraft(title: String) -> UnsavedDraft? {
+        commitCompositionIfNeeded()
+        let hasText = isLoaded && editVersion != lastSavedVersion
+        guard hasText || pendingTitleDraft != nil else { return nil }
+        let state = saveState
+        return UnsavedDraft(
+            id: noteID, title: title, text: hasText ? text : nil,
+            expected: state.queue.sync { state.diskText }, newTitle: pendingTitleDraft
+        )
     }
 
     /// 關閉分頁、結束 App 或切換 Vault 前同步寫檔。

@@ -156,8 +156,9 @@ final class SyncController: ObservableObject {
 
         self.core = core
         self.settings = settings
-        isVaultInTrash = !URL(fileURLWithPath: core.vaultPath()).pathComponents
-            .allSatisfy { $0 != ".Trash" && $0 != ".Trashes" }
+        let vaultPath = core.vaultPath()
+        isVaultInTrash = FileManager.default.fileExists(atPath: vaultPath)
+            && !URL(fileURLWithPath: vaultPath).pathComponents.allSatisfy { $0 != ".Trash" && $0 != ".Trashes" }
         isEnabled = settings.kind != .none && !isVaultInTrash
         refreshConflicts(core: core)
         guard isEnabled, pendingDeletion == nil else { return }

@@ -6,7 +6,7 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            if appState.core == nil {
+            if appState.core == nil || appState.isVaultMissing {
                 WelcomeView()
             } else {
                 NavigationSplitView(columnVisibility: $appState.columnVisibility) {

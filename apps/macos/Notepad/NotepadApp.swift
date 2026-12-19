@@ -211,7 +211,7 @@ private struct NotepadWindowCommands: Commands {
     private var closesTab: Bool {
         guard let window = NSApp.keyWindow else { return false }
         return isNotepadWindow == true && window.isMainWindow
-            && window.attachedSheet == nil && appState.selectedTab != nil
+            && window.attachedSheet == nil && appState.selectedTab != nil && !appState.isVaultMissing
     }
 }
 

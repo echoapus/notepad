@@ -140,6 +140,7 @@ struct SidebarView: View {
     @State private var activePrompt: SidebarPrompt?
     @State private var notebookConfirmation: NotebookConfirmation?
     @FocusState private var isListFocused: Bool
+    @Environment(\.controlActiveState) private var controlActiveState
     @FocusState private var isSearchFocused: Bool
 
     private var trimmedFilter: String {
@@ -468,6 +469,11 @@ struct SidebarView: View {
         }
     }
 
+    /// List 只在取得焦點且視窗作用中時用強調色當選取底色，這時文字與圖示要改成白色
+    private func isHighlighted(_ row: SidebarTreeRow) -> Bool {
+        treeSelection == row && isListFocused && controlActiveState == .key
+    }
+
     private var noteTree: some View {
         let groups = SidebarGroup.groups(
             notebooks: appState.notebooks, notes: appState.notes,
@@ -486,6 +492,7 @@ struct SidebarView: View {
                         ForEach(group.notes, id: \.id) { note in
                             NoteRowView(
                                 note: note, snippet: nil, notebookName: nil, compact: true,
+                                highlighted: isHighlighted(.note(group: group.id, id: note.id)),
                                 onPrompt: { activePrompt = $0 },
                                 onOpenNote: {
                                     treeSelection = .note(group: group.id, id: $0.id)
@@ -501,7 +508,8 @@ struct SidebarView: View {
                     } label: {
                         SidebarGroupLabel(
                             group: group,
-                            selected: treeSelection == .group(group.id)
+                            selected: treeSelection == .group(group.id),
+                            highlighted: isHighlighted(.group(group.id))
                         )
                         .onTapGesture {
                             setExpanded(collapsedIDs.contains(group.id), group: group)
@@ -747,22 +755,22 @@ struct SidebarView: View {
 
 private struct SidebarGroupLabel: View {
     @EnvironmentObject private var appState: AppState
-    @Environment(\.backgroundProminence) private var prominence
     @State private var isDropTargeted = false
 
     let group: SidebarGroup
     let selected: Bool
+    let highlighted: Bool
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: group.icon)
-                .foregroundStyle(prominence.rowColor("SidebarMuted"))
+                .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
             Text(group.title)
-                .foregroundStyle(prominence.rowColor("SidebarInk"))
+                .foregroundStyle(highlighted ? .white : Color("SidebarInk"))
                 .lineLimit(1)
             Spacer(minLength: 0)
             Text("(\(group.notes.count))")
-                .foregroundStyle(prominence.rowColor("SidebarMuted"))
+                .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
                 .font(.caption)
         }
         .frame(height: 28)
@@ -817,21 +825,14 @@ private struct NoteRowActivation: ViewModifier {
     }
 }
 
-private extension BackgroundProminence {
-    /// List 選取列的底色是強調色，文字與圖示要換成強調色上的前景色才看得清楚
-    func rowColor(_ name: String) -> Color {
-        Color(self == .increased ? "AccentForeground" : name)
-    }
-}
-
 private struct NoteRowView: View {
     @EnvironmentObject private var appState: AppState
-    @Environment(\.backgroundProminence) private var prominence
 
     let note: NoteSummary
     let snippet: String?
     let notebookName: String?
     let compact: Bool
+    var highlighted = false
     let onPrompt: (SidebarPrompt) -> Void
     let onOpenNote: (NoteSummary) -> Void
 
@@ -884,35 +885,35 @@ private struct NoteRowView: View {
             HStack(spacing: 5) {
                 if compact {
                     Image(systemName: note.isKanban ? "rectangle.split.3x1" : "doc.text")
-                        .foregroundStyle(prominence.rowColor("SidebarMuted"))
+                        .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
                 }
                 Text(displayTitle)
                     .font(.system(size: compact ? 13 : 14.5, weight: .medium))
-                    .foregroundStyle(prominence.rowColor("SidebarInk"))
+                    .foregroundStyle(highlighted ? .white : Color("SidebarInk"))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if note.isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 9))
-                        .foregroundStyle(prominence.rowColor("AccentColor"))
+                        .foregroundStyle(highlighted ? .white : Color("AccentColor"))
                 }
                 if isConflictCopy {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(prominence.rowColor("AccentColor"))
+                        .foregroundStyle(highlighted ? .white : Color("AccentColor"))
                 }
                 if compact {
                     Spacer(minLength: 0)
                     Text(detail)
                         .font(.caption)
-                        .foregroundStyle(prominence.rowColor("SidebarMuted"))
+                        .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
                         .fixedSize()
                 }
             }
             if !compact {
                 Text(detail.isEmpty ? " " : detail)
                     .font(.system(size: 12.5))
-                    .foregroundStyle(prominence.rowColor("SidebarMuted"))
+                    .foregroundStyle(highlighted ? .white : Color("SidebarMuted"))
                     .lineLimit(1)
             }
         }

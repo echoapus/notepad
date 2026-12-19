@@ -270,7 +270,12 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
-            if syncController.isVaultInTrash {
+            if appState.isVaultMissing {
+                SettingsStatusBanner(message: StatusMessage(
+                    kind: .error,
+                    text: "This folder can’t be found. Put it back, or choose its new location."
+                ))
+            } else if syncController.isVaultInTrash {
                 SettingsStatusBanner(message: StatusMessage(
                     kind: .error,
                     text: "This folder is in the Trash. Emptying the Trash will delete your notes. Sync is paused until you move the folder and choose it again."
@@ -292,7 +297,7 @@ struct SettingsView: View {
                     isConfirmingEmptyTrash = trashConfirmationCore != nil
                 }
             }
-            .disabled(appState.core == nil || isWorkingOnVault)
+            .disabled(appState.core == nil || appState.isVaultMissing || isWorkingOnVault)
 
             if isWorkingOnVault {
                 ProgressView().controlSize(.small)
@@ -478,7 +483,7 @@ struct SettingsView: View {
         draft = settings
         password = ""
         refreshStoredPasswordStatus(debounce: false)
-        if let core = appState.core {
+        if let core = appState.core, !appState.isVaultMissing {
             syncController.start(core: core, settings: settings)
         } else {
             syncController.stop()

@@ -126,6 +126,8 @@ final class AppState: ObservableObject {
 
     @Published var core: NotepadCore?
     @Published var settingsTab = SettingsTab.sync
+    /// App 開著時資料夾不見了，或正在重新連線；畫面改用選擇資料夾的畫面，編輯器內容先留著
+    @Published private(set) var isVaultMissing = false
     @Published var vaultPath: String? {
         didSet {
             if vaultPath != oldValue { selectedNotebookID = nil }
@@ -440,6 +442,9 @@ final class AppState: ObservableObject {
     private var editorControllers: [String: EditorController] = [:]
     private var notebookChangeTask: Task<Void, Never>?
     private var pendingVaultChanges = 0
+    private var vaultFolderNumber: Int?
+    private var vaultReopenTask: Task<Void, Never>?
+    private var unsavedDrafts: [UnsavedDraft] = []
     private var notebookChangeIncludesNote: ((String) -> Bool)?
     private var pendingPrintTabID: String?
     private var activePreviewPrintHandler: (tabID: String, trigger: @MainActor () -> Bool)?
@@ -521,7 +526,7 @@ final class AppState: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.syncController?.syncIfRunning()
+                self?.checkVaultOnActivation()
             }
         }
 
@@ -607,14 +612,80 @@ final class AppState: ObservableObject {
         hasAttemptedRestore = true
 
         guard let resolved = resolveSavedVaultURL() else { return }
-        // 核心開啟時會建立不存在的資料夾；這裡先擋下，避免用空資料夾取代找不到的筆記。
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: resolved.url.path, isDirectory: &isDirectory),
-              isDirectory.boolValue else {
-            presentError(message: "Your notes folder can’t be found: \(resolved.url.path)\n\nIt may have been moved or deleted, or its disk may not be connected. Reconnect the disk and reopen HamsterNut, or choose the folder’s new location.")
-            return
-        }
         openVault(at: resolved.url, isSecurityScoped: resolved.isSecurityScoped)
+    }
+
+    private enum VaultFolder { case available, missing, replaced }
+
+    private var vaultFolder: VaultFolder {
+        guard let vaultPath else { return .available }
+        guard let number = Self.folderNumber(vaultPath) else { return .missing }
+        let isSame = number == vaultFolderNumber && FileManager.default.fileExists(atPath: vaultPath + "/.notepad")
+        return isSame ? .available : .replaced
+    }
+
+    /// 資料夾的檔案系統編號；不存在或不是資料夾時回 nil
+    private static func folderNumber(_ path: String) -> Int? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              attributes[.type] as? FileAttributeType == .typeDirectory else { return nil }
+        return attributes[.systemFileNumber] as? Int
+    }
+
+    /// 寫入前確認資料夾還在：不見了就請使用者選位置，補回來了就重新連線（此時也回 false）
+    private func isVaultReady() -> Bool {
+        guard core != nil, let vaultPath, vaultReopenTask == nil else { return false }
+        switch vaultFolder {
+        case .available where !isVaultMissing:
+            return true
+        case .missing:
+            showVaultMissing(vaultPath)
+        default:
+            reopenVault(vaultPath)
+        }
+        return false
+    }
+
+    private func vaultReady() async -> Bool {
+        if isVaultReady() { return true }
+        await vaultReopenTask?.value
+        return core != nil && !isVaultMissing
+    }
+
+    private func checkVaultOnActivation() {
+        // 已經提示過，還沒補回來就不重複跳訊息。
+        if isVaultMissing, vaultFolder == .missing { return }
+        if isVaultReady() { syncController?.syncIfRunning() }
+    }
+
+    private func showVaultMissing(_ path: String) {
+        if core != nil, !isVaultMissing {
+            isVaultMissing = true
+            isShowingTrash = false
+            isShowingQuickOpen = false
+            syncController?.stop()
+            commitTitleEditing()
+        }
+        let retry = core == nil ? "reopen HamsterNut" : "return to HamsterNut"
+        presentError(message: "Your notes folder can’t be found: \(path)\n\nIt may have been moved or deleted, or its disk may not be connected. Put it back or reconnect the disk and \(retry), or choose the folder’s new location.")
+    }
+
+    private func reopenVault(_ path: String) {
+        // 重新連線時不顯示編輯器，避免建立仍連著舊資料夾的編輯器。
+        isVaultMissing = true
+        syncController?.stop()
+        vaultReopenTask = Task {
+            defer { self.vaultReopenTask = nil }
+            await self.finishVaultChanges()
+            guard self.vaultPath == path, self.isVaultMissing else { return }
+            await self.openVault(at: URL(fileURLWithPath: path, isDirectory: true))?.value
+        }
+        commitTitleEditing()
+    }
+
+    private func collectUnsavedDrafts() -> [UnsavedDraft] {
+        editorControllers.values.compactMap { controller in
+            controller.unsavedDraft(title: tabs.first { $0.id == controller.noteID }?.title ?? "Untitled Note")
+        }
     }
 
     func chooseVault() {
@@ -634,13 +705,28 @@ final class AppState: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         commitTitleEditing()
         Task {
+            await vaultReopenTask?.value
             await finishVaultChanges()
             openVault(at: url, isSecurityScoped: false)
         }
     }
 
-    func openVault(at url: URL, isSecurityScoped: Bool = false) {
-        guard stopActiveVaultResources() else { return }
+    @discardableResult
+    func openVault(at url: URL, isSecurityScoped: Bool = false) -> Task<Void, Never>? {
+        // 核心開啟時會建立不存在的資料夾；這裡先擋下，避免用空資料夾取代找不到的筆記。
+        guard Self.folderNumber(url.path) != nil else {
+            showVaultMissing(url.path)
+            return nil
+        }
+        if isVaultMissing || vaultFolder != .available {
+            // 舊資料夾已不能寫入：先留下未存的文字，開啟後再寫回。
+            unsavedDrafts += collectUnsavedDrafts()
+            if core != nil { isVaultMissing = true }
+            stopVaultResources()
+        } else {
+            guard stopActiveVaultResources() else { return nil }
+        }
+        let drafts = unsavedDrafts
         if !isSecurityScoped { saveVaultBookmark(for: url) }
         vaultOpenGeneration &+= 1
         let openGeneration = vaultOpenGeneration
@@ -657,15 +743,16 @@ final class AppState: ObservableObject {
         let order = treeOrder
         isLoadingTree = true
 
-        Task {
+        return Task {
             do {
-                let (openedCore, canonicalPath, listing) = try await Task.detached(
+                let (openedCore, canonicalPath, listing, remainingDrafts) = try await Task.detached(
                     priority: .userInitiated
                 ) {
                     let core = try NotepadCore.open(vaultPath: targetPath)
                     _ = try? core.purgeTrash()
                     let canonical = core.vaultPath()
-                    return (core, canonical, try core.listVault(order: order))
+                    let remaining = drafts.filter { !$0.write(to: core) }
+                    return (core, canonical, try core.listVault(order: order), remaining)
                 }.value
 
                 guard openGeneration == self.vaultOpenGeneration else {
@@ -677,6 +764,9 @@ final class AppState: ObservableObject {
 
                 self.core = openedCore
                 self.vaultPath = canonicalPath
+                self.vaultFolderNumber = Self.folderNumber(canonicalPath)
+                self.isVaultMissing = false
+                self.unsavedDrafts = remainingDrafts
                 self.notebooks = listing.notebooks
                 self.notes = listing.notes
                 self.vaultRevision &+= 1
@@ -689,6 +779,9 @@ final class AppState: ObservableObject {
                 self.syncController?.start(core: openedCore, settings: SyncSettings.load())
                 if self.syncController?.isVaultInTrash == true {
                     self.presentError(message: "Your notes folder is in the Trash: \(canonicalPath)\n\nEmptying the Trash will delete your notes. Sync is paused. In Finder, move the folder somewhere else, then choose it in Settings → Notes Folder.")
+                }
+                if !remainingDrafts.isEmpty {
+                    self.presentError(message: "Some unsaved changes couldn’t be written to this folder. HamsterNut will try again the next time you choose a notes folder. Don’t quit before then.")
                 }
                 self.restoreTabs(forVaultPath: canonicalPath, using: listing.notes)
                 self.startWatchingVault(openedCore)
@@ -707,6 +800,7 @@ final class AppState: ObservableObject {
                 }
                 self.core = nil
                 self.vaultPath = nil
+                self.isVaultMissing = false
                 self.notebooks = []
                 self.notes = []
                 self.kanbanOverrides.removeAll()
@@ -812,7 +906,7 @@ final class AppState: ObservableObject {
         if let existing = editorControllers[noteID] {
             return existing
         }
-        guard let core else { return nil }
+        guard let core, !isVaultMissing else { return nil }
         let controller = EditorController(
             noteID: noteID,
             core: core,
@@ -1343,9 +1437,9 @@ final class AppState: ObservableObject {
     }
 
     func createNote(title: String = "Untitled Note") {
-        guard let core else { return }
         let targetNotebook = selectedNotebook
         Task {
+            guard await vaultReady(), let core else { return }
             do {
                 let summary = try await Task.detached(priority: .userInitiated) {
                     try core.createNote(title: title, notebook: targetNotebook)
@@ -1366,10 +1460,10 @@ final class AppState: ObservableObject {
     }
 
     func createBoard(title: String = "Untitled Kanban Board") {
-        guard let core else { return }
         let targetNotebook = selectedNotebook
         let columns = Self.parseKanbanColumns(kanbanDefaultColumns)
         Task {
+            guard await vaultReady(), let core else { return }
             do {
                 let summary = try await Task.detached(priority: .userInitiated) {
                     try core.createBoard(title: title, notebook: targetNotebook, columns: columns)
@@ -1548,7 +1642,7 @@ final class AppState: ObservableObject {
         onSuccess: @escaping (Value) -> Void = { _ in },
         _ operation: @escaping @Sendable (NotepadCore) throws -> Value
     ) -> Task<Void, Never>? {
-        guard let core else { return nil }
+        guard isVaultReady(), let core else { return nil }
         let generation = vaultOpenGeneration
         let previousTask = notebookChangeTask
         pendingVaultChanges += 1
@@ -1635,6 +1729,8 @@ final class AppState: ObservableObject {
     // MARK: - Error Presentation
 
     func presentError(_ error: Error) {
+        // 資料夾不見或被換掉時，底層的檔案錯誤沒有意義，改顯示原因或重新連線。
+        guard core == nil || isVaultReady() else { return }
         presentError(message: formatError(error))
     }
 
@@ -1668,6 +1764,21 @@ final class AppState: ObservableObject {
     // MARK: - Private Helpers
 
     func saveBeforeTermination() -> Bool {
+        guard notebookChangeIncludesNote == nil else { return false }
+        let isUnavailable = isVaultMissing || vaultFolder != .available
+        if !unsavedDrafts.isEmpty || (isUnavailable && !collectUnsavedDrafts().isEmpty) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Quit without saving?"
+            alert.informativeText = "Some changes couldn’t be saved because your notes folder is unavailable. To keep them, cancel and choose a notes folder."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Quit Without Saving").hasDestructiveAction = true
+            return alert.runModal() == .alertSecondButtonReturn
+        }
+        return isUnavailable || saveEditors()
+    }
+
+    private func saveEditors() -> Bool {
         guard notebookChangeIncludesNote == nil else { return false }
         for controller in editorControllers.values {
             guard controller.flushSaveSync() else {
@@ -1733,7 +1844,12 @@ final class AppState: ObservableObject {
 
     @discardableResult
     private func stopActiveVaultResources() -> Bool {
-        guard saveBeforeTermination() else { return false }
+        guard saveEditors() else { return false }
+        stopVaultResources()
+        return true
+    }
+
+    private func stopVaultResources() {
         syncController?.stop()
 
         for idx in tabs.indices {
@@ -1754,7 +1870,6 @@ final class AppState: ObservableObject {
             scopedURL.stopAccessingSecurityScopedResource()
             activeSecurityScopedURL = nil
         }
-        return true
     }
 
     private func startWatchingVault(_ core: NotepadCore) {
@@ -1907,7 +2022,7 @@ final class AppState: ObservableObject {
                     changed = true
                 }
                 updatedTabs.append(tab)
-            } else if editorControllers[tab.noteID]?.isDirty == true {
+            } else if let controller = editorControllers[tab.noteID], controller.isDirty || controller.pendingTitleDraft != nil {
                 updatedTabs.append(tab)
             } else {
                 changed = true
