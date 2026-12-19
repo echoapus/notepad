@@ -132,12 +132,12 @@ final class EditorController: ObservableObject {
 
     // MARK: - Configuration & Dependencies
 
-    static let defaultFontSize: CGFloat = 16
+    nonisolated static let defaultFontSize: CGFloat = 16
     static let minFontSize: CGFloat = 10
     static let maxFontSize: CGFloat = 32
-    static let defaultLineSpacing: CGFloat = 1.6
+    nonisolated static let defaultLineSpacing: CGFloat = 1.6
     static let lineSpacingChoices: [CGFloat] = [1.0, 1.3, 1.6]
-    static let defaultMaxLineWidth: Int = 80
+    nonisolated static let defaultMaxLineWidth: Int = 80
     static let minMaxLineWidth: Int = 60
     static let maxMaxLineWidth: Int = 140
     static let maxLineWidthStep: Int = 10
@@ -786,8 +786,11 @@ final class EditorController: ObservableObject {
                 selStart: 0,
                 selEnd: 0
             )
-            undoManager.registerUndo(withTarget: self) { [weak undoManager] target in
+            undoManager.registerUndo(withTarget: self) { target in
                 MainActor.assumeIsolated {
+                    // 不捕捉 undoManager：避免循環參照，也避免跨執行緒警告
+                    let undoManager = target.registeredUndoManagers.allObjects
+                        .first { $0.isUndoing || $0.isRedoing }
                     target.apply(undoEdit, undoManager: undoManager, actionName: actionName, replacingDocument: true)
                 }
             }
