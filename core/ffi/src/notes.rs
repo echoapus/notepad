@@ -367,20 +367,28 @@ impl NotepadCore {
             }
             let title_match = terms.iter().any(|term| title.contains(term));
             // 位置取自小寫化後的文字；少數字元小寫後字數會變，只影響摘要起點
-            let matched_line = body.lines().find_map(|line| {
-                let lower = line.to_lowercase();
+            let position = |text: &str| {
+                let lower = text.to_lowercase();
                 terms
                     .iter()
                     .filter_map(|term| lower.find(term.as_str()))
                     .min()
-                    .map(|byte| (line, lower[..byte].chars().count()))
-            });
-            let snippet = if let Some((line, position)) = matched_line {
-                search_snippet(line, position)
+                    .map(|byte| lower[..byte].chars().count())
+            };
+            let matched_line = body
+                .lines()
+                .find_map(|line| position(line).map(|at| (line, at)));
+            let snippet = if let Some((line, at)) = matched_line {
+                // 命中的字可能只在網址等被去掉的部分，這時顯示原文
+                let plain = notepad_markdown::plain_line(line);
+                match position(&plain) {
+                    Some(at) => search_snippet(&plain, at),
+                    None => search_snippet(line, at),
+                }
             } else {
                 body.lines()
                     .find(|line| !line.trim().is_empty())
-                    .map(|line| search_snippet(line, 0))
+                    .map(|line| search_snippet(&notepad_markdown::plain_line(line), 0))
                     .unwrap_or_default()
             };
             hits.push((

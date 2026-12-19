@@ -30,6 +30,7 @@ pub struct KanbanCard {
     pub text: String,
     pub done: bool,
     pub links: Vec<String>,
+    pub has_details: bool,
 }
 
 impl From<notepad_kanban::Error> for CoreError {
@@ -56,6 +57,7 @@ pub fn kanban_parse(text: String) -> Option<KanbanBoard> {
                         text: card.text().to_owned(),
                         done: card.done(),
                         links: card.links(),
+                        has_details: card.has_details(),
                     })
                     .collect(),
             })

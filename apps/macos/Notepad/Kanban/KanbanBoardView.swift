@@ -1224,6 +1224,15 @@ private struct KanbanCardView: View {
                     onOpenLink(url.absoluteString)
                     return .handled
                 })
+
+            if card.hasDetails {
+                Image(systemName: "text.alignleft")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
+                    .help("This card has more content. Switch to Edit to see it.")
+                    .accessibilityLabel("Has more content")
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)

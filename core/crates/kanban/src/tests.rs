@@ -230,3 +230,17 @@ fn refuses_to_put_new_markers_inside_an_open_fence() {
         format!("{closed}\n- [ ] 新卡\n")
     );
 }
+
+#[test]
+fn card_details_ignore_text_outside_the_item() {
+    let board = Board::parse(
+        "---\nkanban: true\n---\n## To Do\n\n- [ ] plain\n- [ ] nested\n    - child\n- [ ] last\n\nloose paragraph\n",
+    )
+    .unwrap();
+    let details: Vec<bool> = board.columns[0]
+        .cards
+        .iter()
+        .map(Card::has_details)
+        .collect();
+    assert_eq!(details, [false, true, false]);
+}

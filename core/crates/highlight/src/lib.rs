@@ -123,8 +123,10 @@ pub fn highlight_with_syntect_theme(text: &str, syntect_theme: &str) -> Highligh
 
     let body = &text[body_start..];
     if !body.is_empty() {
-        let options =
-            Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+        let options = Options::ENABLE_TABLES
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_WIKILINKS;
         for (event, rel_range) in Parser::new_ext(body, options).into_offset_iter() {
             let abs_range = (rel_range.start + body_start)..(rel_range.end + body_start);
             state.process_event(event, abs_range);
@@ -582,7 +584,16 @@ impl<'a> Highlighter<'a> {
                 }
             }
             LinkType::WikiLink { .. } => {
-                self.insert_byte_span(frame.insert_idx, start, end, StyleKind::LinkText);
+                // `[[標題]]` 或 `![[標題]]`
+                let open_end = start + if frame.is_image { 3 } else { 2 };
+                let close = end.saturating_sub(2);
+                if open_end <= close && self.text[start..end].ends_with("]]") {
+                    self.insert_byte_span(frame.insert_idx, open_end, close, StyleKind::LinkText);
+                    self.push_byte_span(start, open_end, StyleKind::SyntaxMarker);
+                    self.push_byte_span(close, end, StyleKind::SyntaxMarker);
+                } else {
+                    self.insert_byte_span(frame.insert_idx, start, end, StyleKind::LinkText);
+                }
             }
         }
     }
@@ -1031,6 +1042,19 @@ mod tests {
 
         let markers = texts_for_style(doc, &hl, StyleKind::SyntaxMarker);
         assert_eq!(markers, vec!["**", "**", "*", "*", "~~", "~~", "`", "`"]);
+    }
+
+    #[test]
+    fn wiki_links_are_styled_as_links_outside_code() {
+        let doc = "看 [[專案 🦀]] 與 `[[code]]`";
+        let hl = highlight(doc, default_theme());
+        assert_eq!(
+            texts_for_style(doc, &hl, StyleKind::LinkText),
+            vec!["專案 🦀"]
+        );
+        let markers = texts_for_style(doc, &hl, StyleKind::SyntaxMarker);
+        assert!(markers.contains(&"[[".to_string()));
+        assert!(markers.contains(&"]]".to_string()));
     }
 
     #[test]

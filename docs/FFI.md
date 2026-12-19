@@ -99,7 +99,7 @@ impl NotepadCore {
 #[derive(uniffi::Record)] pub struct NotebookInfo { pub id: String, pub title: String, pub created: String, pub note_count: u32 }
 #[derive(uniffi::Record)] pub struct VaultListing { pub notebooks: Vec<NotebookInfo>, pub notes: Vec<NoteSummary> }
 #[derive(uniffi::Record)] pub struct NoteSummary { pub id: String, pub title: String, pub notebook: String, pub path: String, pub created: String, pub modified_unix: i64, pub is_kanban: bool, pub is_todo: bool, pub daily: String, pub is_pinned: bool, pub excerpt: String }   // excerpt：索引中的首行正文純文字摘要，最多 80 個 Unicode 字元，空白正文及看板為 ""；is_pinned：front matter 有 `pinned: true`； is_todo：front matter 有 `todo: true`；daily：front matter `daily` 的 YYYY-MM-DD，不是每日筆記或格式不對時為 ""；notebook：筆記本 ULID；沒有或指向不存在的筆記本時為 ""（Unfiled）；is_kanban：front matter 有 `kanban: true`；path：相對 Vault 的檔案路徑（外部建立的 .md 不一定是 <id>.md）
-#[derive(uniffi::Record)] pub struct SearchHit { pub note: NoteSummary, pub snippet: String } // 約 80 字元的單行正文摘要
+#[derive(uniffi::Record)] pub struct SearchHit { pub note: NoteSummary, pub snippet: String } // 約 80 字元的單行正文摘要，去掉 Markdown 符號；命中的字只在被去掉的部分時保留原文
 #[derive(uniffi::Record)] pub struct NoteDocument { pub summary: NoteSummary, pub text: String }   // text：完整檔案內容（含 front matter）
 #[derive(uniffi::Enum)]   pub enum TreeOrder { Title, Created, Modified }
 #[derive(uniffi::Record)] pub struct TrashEntry { pub id: String, pub title: String, pub original_notebook: String, pub deleted_unix: i64 }   // original_notebook：筆記本 ULID，"" = Unfiled 或已刪除
@@ -239,7 +239,7 @@ Rust 呼叫端另可使用 `check_webdav_password(url: String, username: String)
 
 Swift 端組預覽頁：讀 App bundle 內的 `preview.html`，把 `/*THEME_VARS*/` 換成 `theme_css`、`<!--BODY-->` 換成可見筆記標題與 `body_html`、`<html data-theme>` 設成 `data_theme`；`style.css`、`mermaid.min.js` 以相對路徑從 bundle 載入（`mermaid.min.js` 只在頁面有 `pre.mermaid` 時由內嵌腳本動態載入）（不改動內嵌腳本，CSP 雜湊才有效）。`vault://` 由 `WKURLSchemeHandler` 對應到 Vault 資料夾。
 
-`PreviewStyle` 的 `font` 為 `system`／`serif`／`monospace`，`font_size` 為 CSS px（10–34，預設 17），`width` 為 `narrow`／`medium`／`wide`／`full`，iOS 的 Medium 傳入 `medium-ios`（728 px 含邊距）。核心將設定轉為固定 CSS 規則；未知選項回到 System／Medium，非有限字級回到 17。App 將 `preview_style_css` 接在主題 CSS 後，HTML 匯出及列印也使用同一組規則。
+`PreviewStyle` 的 `font` 為 `system`／`serif`／`monospace`，`font_size` 為 CSS px（10–34，預設 17），`width` 為 `narrow`／`medium`／`wide`／`full`，iOS 的 Medium 傳入 `medium-ios`（728 px 含邊距），macOS 的 Medium 傳入 `medium-macos`（預設字級下內文約 635 px，與編輯器預設欄寬相同）。核心將設定轉為固定 CSS 規則；未知選項回到 System／Medium，非有限字級回到 17。App 將 `preview_style_css` 接在主題 CSS 後，HTML 匯出及列印也使用同一組規則。
 
 `render_note_preview`、`backlinks`、`resolve_wiki_link`、`export_html` 與 `export_html_with_style` 都要求傳入仍在 Vault 內的筆記 ID。ID 格式錯誤時回傳 `InvalidInput`，找不到筆記時回傳 `NotFound`。`render_note_preview` 把已解析的 wiki 連結輸出為 `notepad-note:<ULID>`。獨立的 `render_preview` 將 wiki 連結顯示為未解析的文字標籤。
 
@@ -274,8 +274,8 @@ iOS 透過 `keyring-core` 和 `apple-native-keyring-store` 的受保護儲存區
 ```rust
 #[derive(uniffi::Record)] pub struct KanbanBoard { pub columns: Vec<KanbanColumn> }
 #[derive(uniffi::Record)] pub struct KanbanColumn { pub title: String, pub cards: Vec<KanbanCard> }
-#[derive(uniffi::Record)] pub struct KanbanCard { pub text: String, pub done: bool, pub links: Vec<String> }
-// text：卡片第一行去掉「- [ ] 」；links：text 內 Markdown 連結的原始 href（依出現順序，交給 resolve_note_link）
+#[derive(uniffi::Record)] pub struct KanbanCard { pub text: String, pub done: bool, pub links: Vec<String>, pub has_details: bool }
+// text：卡片第一行去掉「- [ ] 」；links：text 內 Markdown 連結的原始 href（依出現順序，交給 resolve_note_link）；has_details：卡片還有縮排的子項或說明
 
 // 純函式：輸入整篇筆記文字，回傳修改後的整篇文字（front matter 不動）。
 // 欄／卡片索引從 0 起；超出範圍、或 card_text／title 含換行時回 InvalidInput。

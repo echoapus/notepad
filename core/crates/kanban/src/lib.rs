@@ -132,6 +132,11 @@ impl Card<'_> {
         self.0.first.as_bytes()[3] != b' '
     }
 
+    /// The card has nested lines that `text` leaves out.
+    pub fn has_details(&self) -> bool {
+        !self.0.rest.trim().is_empty()
+    }
+
     pub fn links(&self) -> Vec<String> {
         Parser::new(line_text(&self.0.first))
             .filter_map(|event| match event {

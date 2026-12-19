@@ -431,29 +431,26 @@ private struct KanbanModeSwitcher: View {
     let activeMode: TabMode
     let onSelectMode: (TabMode) -> Void
 
-    private var selection: Binding<TabMode> {
-        Binding(
-            get: { activeMode },
-            set: { newMode in
-                if newMode != activeMode {
-                    onSelectMode(newMode)
-                }
-            }
-        )
+    var body: some View {
+        HStack(spacing: 2) {
+            button(.board, icon: "rectangle.split.3x1", title: "Kanban")
+            button(.edit, icon: "pencil", title: "Edit")
+            button(.preview, icon: "eye", title: "Preview")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("View Mode")
     }
 
-    var body: some View {
-        Picker("View Mode", selection: selection) {
-            Text("Kanban").tag(TabMode.board)
-            Text("Edit").tag(TabMode.edit)
-            Text("Preview").tag(TabMode.preview)
+    private func button(_ mode: TabMode, icon: String, title: String) -> some View {
+        FormatIconButton(
+            systemImage: icon,
+            accessibilityLabel: title,
+            helpText: "\(title) (⌘⇧P switches view)",
+            isActive: activeMode == mode,
+            isDisabled: false
+        ) {
+            if activeMode != mode { onSelectMode(mode) }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.small)
-        .fixedSize()
-        .help("Switch View Mode (⌘⇧P)")
-        .accessibilityLabel("View Mode")
     }
 }
 

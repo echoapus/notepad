@@ -4,16 +4,23 @@ struct ContentView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var syncController: SyncController
 
+    private var windowTitle: String {
+        guard let tab = appState.selectedTab else { return "HamsterNut" }
+        return tab.title.isEmpty ? "Untitled Note" : tab.title
+    }
+
     var body: some View {
         Group {
             if appState.core == nil || appState.isVaultMissing {
                 WelcomeView()
+                    .navigationTitle("HamsterNut")
             } else {
                 NavigationSplitView(columnVisibility: $appState.columnVisibility) {
                     SidebarView()
                         .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
                 } detail: {
                     TabbedEditorArea()
+                        .navigationTitle(windowTitle)
                 }
             }
         }

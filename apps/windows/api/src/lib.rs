@@ -318,6 +318,7 @@ pub struct KanbanCard {
     pub text: String,
     pub done: bool,
     pub links: Vec<String>,
+    pub has_details: bool,
 }
 
 #[derive(Deserialize, Serialize)]

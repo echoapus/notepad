@@ -166,7 +166,7 @@ fn main() {
 | 長行 | 水平捲動，不自動換行 |
 
 - 編輯和預覽用同一個 `syntect` 上色結果，兩邊的顏色一致
-- 支援 `syntect` 內建的常用語言（Rust、Python、JavaScript、Swift、C#、Shell、JSON、YAML、SQL……）
+- 支援 `syntect` 內建的常用語言，以及自製語法的 Swift（`core/crates/codehl/syntaxes/`）（Rust、Python、JavaScript、C#、Shell、JSON、YAML、SQL……）
 - ` ```mermaid ` 不是一般的 code box：編輯時用專屬底色，預覽時畫成流程圖
 
 ### 3.4 主視窗（macOS）
@@ -208,9 +208,9 @@ fn main() {
 - 限制行寬，置中顯示（約 40 個中文字／80 個英文字寬），設定裡可以關閉
 - 文字依視窗內的編輯區寬度換行，短筆記也填滿可視區；切換筆記後等版面配置完成，再恢復捲動位置
 - Code box、表格、圖片可以比文字寬。編輯器首行上方留約 34 pt。
-- 編輯與預覽右上角共用無分隔線的一列控制項，包括 `Outline`、編輯／預覽切換與 `More Actions`。看板筆記保留 `Kanban`／`Edit`／`Preview` 切換。
+- 編輯與預覽右上角共用無分隔線的一列控制項，包括 `Outline`、編輯／預覽切換與 `More Actions`。看板筆記以同款圖示切換 `Kanban`／`Edit`／`Preview`。
 - `More Actions` 收納插入（僅編輯模式）、改名、釘選、HTML／PDF 匯出、列印及已啟用同步時的 `Sync Now`，並顯示全文與選取字數及最後儲存時間。左右兩處改名前都先存檔，若有衝突則保留草稿。
-- 標題欄置於正文上方，與正文共用置中欄寬。新建的 `Untitled Note` 選取標題；Return 提交並將游標移到正文開頭，失去焦點也會提交，Esc 取消。改名沿用先存草稿的流程，同步及筆記鎖定時停用。正文第一個標題與筆記標題相同時省略額外標題，預覽亦同。
+- 標題欄置於正文上方，與正文共用置中欄寬，長標題自動換行。視窗標題顯示目前分頁的名稱。新建的 `Untitled Note` 選取標題；Return 提交並將游標移到正文開頭，失去焦點也會提交，Esc 取消。改名沿用先存草稿的流程，同步及筆記鎖定時停用。正文第一個標題與筆記標題相同時省略額外標題，預覽亦同。
 - `More Actions → Show Note Properties`／`Hide Note Properties` 切換目前開啟的筆記屬性。預設以文字屬性折疊已閉合的 front matter，游標、選取及一般編輯限於正文。編輯器、UTF-16 位置、條件儲存與同步合併都使用完整原文。
 - 未開啟筆記時顯示倉鼠插圖及 `New Note`。Vault 無筆記時顯示 `Nothing stashed yet`，其餘顯示 `No note open`。
 
@@ -238,7 +238,7 @@ fn main() {
 | `Editor` | Tab 寬度、自動儲存間隔、code box 預設程式語言、輸入輔助設定、Images |
 | `Notes Folder` | 目前位置、更換位置、清理未使用的圖片、清空垃圾桶 |
 
-四平台在 `Settings → Appearance`（iOS 為 Appearance 區段）提供獨立於編輯器的 `Preview Font`（System 預設／Serif／Monospace）、`Preview Font Size`（預設 17 px）及 `Preview Width`（Narrow 36em／Medium 預設 80ch／Wide 60em／Full）。iOS 的 Medium 保留既有閱讀欄寬 728 px（含左右邊距）。首次載入時，macOS 依舊版編輯器字級乘以 17／16、iOS 直接沿用原編輯器字級、Windows 維持 17 px，並將預覽字級獨立儲存。核心產生共用 CSS，套用至預覽與 HTML／PDF 匯出。
+四平台在 `Settings → Appearance`（iOS 為 Appearance 區段）提供獨立於編輯器的 `Preview Font`（System 預設／Serif／Monospace）、`Preview Font Size`（預設 17 px）及 `Preview Width`（Narrow 36em／Medium 預設 80ch／Wide 60em／Full）。iOS 的 Medium 保留既有閱讀欄寬 728 px（含左右邊距）。macOS 的 Medium 在預設字級下與編輯器預設欄寬相同（內文約 635 px），切換模式時左邊界不動。首次載入時，macOS 依舊版編輯器字級乘以 17／16、iOS 直接沿用原編輯器字級、Windows 維持 17 px，並將預覽字級獨立儲存。核心產生共用 CSS，套用至預覽與 HTML／PDF 匯出。
 
 四平台在 `Settings → Editor`（iOS 為 Editor 區段）提供持久化設定。`Auto-Pair Brackets and Quotes` 預設開啟，成對插入括號、雙引號與反引號，可包住選取文字、越過相同結尾字元或以 Backspace 刪除剛插入的空配對；組字期間及字母或數字後的引號、反引號不自動配對。`Continue Lists on Return` 預設開啟，延續清單、待辦與引用標記，關閉時 Return 插入一般換行。`Typewriter Mode` 預設關閉，開啟時於輸入及移動游標時將游標所在行維持在可視區中央附近。
 
@@ -282,7 +282,7 @@ fn main() {
 - 日期以本機時區計算：建立日期取 front matter `created` 換算成本機日期；修改日期取檔案修改時間
 - 點某一天，月曆下方列出：
   1. 每日筆記：有就顯示並可開啟；沒有就顯示建立每日筆記按鈕
-  2. 當天建立的筆記、當天修改的筆記（同一篇只列一次，標示建立或修改）
+  2. 當天建立的筆記、當天修改的筆記（同一篇只列一次，標示建立或修改；已列為每日筆記的不再重複）
 - 每日筆記是一般筆記：標題為日期（`2026-12-13`）、front matter `daily: 2026-12-13`、放在「Unfiled」。同一天有多篇時開啟建立時間最早的那篇
 
 ---
@@ -777,6 +777,8 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-19 | macOS 存檔時若整個筆記資料夾不見，改顯示找不到資料夾，不再當成筆記被刪除；資料夾補回後自動關閉該訊息。側欄選取列改回強調色上的前景色（淺色模式白字、深色模式深色字）。 |
 | 2026-12-19 | macOS 在 `Settings → Notes Folder` 新增 `Reset HamsterNut…`：確認後先存檔，移除 WebDAV 密碼並清除所有設定，然後結束 App，下次開啟回到選擇資料夾畫面。筆記檔案與同步端的資料不動；存檔或移除密碼失敗時不重設。 |
 | 2026-12-19 | macOS 左欄底部拿掉 `More`，直接顯示 `Trash`。 |
+| 2026-12-19 | macOS 介面調整：行事曆清單改用主題色並對齊、每日筆記不重複列出；長標題換行；視窗標題顯示目前分頁；搜尋結果標出關鍵字；看板卡片標示有子項目；同步關閉時隱藏相關設定；Medium 預覽與編輯器欄寬一致。 |
+| 2026-12-19 | 各平台共用：預覽的待辦勾選框放大並對齊、子項目縮排加深；編輯器為 `[[筆記連結]]` 上色；新增 Swift 語法上色；搜尋摘要去掉 Markdown 符號。 |
 
 ---
 

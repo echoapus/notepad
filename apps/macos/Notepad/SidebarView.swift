@@ -639,6 +639,7 @@ struct SidebarView: View {
                             snippet: snippets[note.id],
                             notebookName: notebookNames[note.notebook] ?? "Unfiled",
                             compact: false,
+                            searchTerms: searchedQuery.split(whereSeparator: \.isWhitespace).map(String.init),
                             onPrompt: { activePrompt = $0 },
                             onOpenNote: selectNote
                         )
@@ -749,6 +750,7 @@ private struct SidebarGroupLabel: View {
             Image(systemName: group.icon)
                 .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
             Text(group.title)
+                .fontWeight(.semibold)
                 .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarInk"))
                 .lineLimit(1)
             Spacer(minLength: 0)
@@ -816,6 +818,7 @@ private struct NoteRowView: View {
     let notebookName: String?
     let compact: Bool
     var highlighted = false
+    var searchTerms: [String] = []
     let onPrompt: (SidebarPrompt) -> Void
     let onOpenNote: (NoteSummary) -> Void
 
@@ -839,6 +842,24 @@ private struct NoteRowView: View {
         let excerpt = snippet.flatMap { $0.isEmpty ? nil : $0 } ?? note.excerpt
         let preview = excerpt.isEmpty && note.isKanban ? "Kanban" : excerpt
         return [modifiedDate, preview].filter { !$0.isEmpty }.joined(separator: "  ")
+    }
+
+    /// 標出搜尋結果中符合的文字
+    private func marked(_ text: String, size: CGFloat) -> AttributedString {
+        var result = AttributedString(text)
+        for term in searchTerms {
+            var start = text.startIndex
+            while let match = text.range(of: term, options: .caseInsensitive, range: start..<text.endIndex) {
+                // 零寬字元可能得到空的結果，繼續找會停在原地。
+                if match.isEmpty { break }
+                if let range = Range(match, in: result) {
+                    result[range].foregroundColor = Color("AccentColor")
+                    result[range].font = .system(size: size, weight: .semibold)
+                }
+                start = match.upperBound
+            }
+        }
+        return result
     }
 
     private var modifiedDate: String {
@@ -869,9 +890,10 @@ private struct NoteRowView: View {
                 if compact {
                     Image(systemName: note.isKanban ? "rectangle.split.3x1" : "doc.text")
                         .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
+                        .frame(width: 16)
                 }
-                Text(displayTitle)
-                    .font(.system(size: compact ? 13 : 14.5, weight: .medium))
+                Text(marked(displayTitle, size: 14.5))
+                    .font(.system(size: compact ? 13 : 14.5, weight: compact ? .regular : .medium))
                     .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarInk"))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -894,7 +916,7 @@ private struct NoteRowView: View {
                 }
             }
             if !compact {
-                Text(detail.isEmpty ? " " : detail)
+                Text(marked(detail.isEmpty ? " " : detail, size: 12.5))
                     .font(.system(size: 12.5))
                     .foregroundStyle(highlighted ? Color("AccentForeground") : Color("SidebarMuted"))
                     .lineLimit(1)
