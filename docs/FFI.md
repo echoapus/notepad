@@ -6,8 +6,6 @@
 
 **所有文字位置一律是 UTF-16 code unit**（與 `NSString`／`NSRange` 相同），型別 `u32`（Swift `UInt32`）。
 
-介面使用平面筆記列表；標題欄位位於正文上方。編輯器預設隱藏並保護已閉合的 front matter，可由 `More Actions → Show Note Properties` 顯示，並以 `Hide Note Properties` 收起。編輯與預覽的筆記操作收納於 `More`／`More Actions`，格式選取時顯示浮動格式列；各平台狀態提示只在需要注意時出現。
-
 ---
 
 ## 1. 錯誤
@@ -49,7 +47,7 @@ impl NotepadCore {
     pub fn vault_path(&self) -> String;
 
     // 筆記本（ARCHITECTURE 5.3）。notebook 參數一律是筆記本 ULID；"" = Unfiled（未分類）
-    pub fn list_vault(&self, order: TreeOrder) -> Result<VaultListing, CoreError>;               // 同一次快照的筆記本（依名稱）與所有筆記（依 order）；Swift 依 notebook 欄位分組並呈現平面列表
+    pub fn list_vault(&self, order: TreeOrder) -> Result<VaultListing, CoreError>;               // 同一次快照的筆記本（依名稱）與所有筆記（依 order）；介面依 notebook 欄位分組（macOS 為樹狀列表、iOS 為平面列表）
     pub fn create_notebook(&self, title: String) -> Result<NotebookInfo, CoreError>;              // 名稱重複（不分大小寫）或空白時 InvalidInput
     pub fn rename_notebook(&self, id: String, title: String) -> Result<NotebookInfo, CoreError>;  // 只改 .notebooks/<id>.md 的 title
     pub fn delete_notebook(&self, id: String, notes: Vec<String>) -> Result<(), CoreError>;       // 在同一個 vault 鎖內：筆記本目前的筆記全部在 notes（使用者確認過的清單）裡時，先移到垃圾桶再刪除筆記本；否則 InvalidInput，什麼都不改
@@ -192,7 +190,7 @@ WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_
     pub closing_fence_start: Option<u32>, // 結尾圍欄第一個符號；未閉合為 None
 }
 
-// 格式工具列
+// 格式指令
 #[uniffi::export] pub fn apply_format(text: String, sel_start: u32, sel_end: u32, command: FormatCommand) -> TextEdit;
 #[uniffi::export] pub fn format_state(text: String, cursor: u32) -> FormatStateInfo;
 
@@ -302,7 +300,7 @@ impl NotepadCore {
 
 ## 9. 待辦清單與每日筆記
 
-格式見 `docs/ARCHITECTURE.md` 5.7（待辦清單筆記）與 10.2、13（行事曆介面）。與看板相同：純函式輸入整篇筆記文字、回傳修改後的整篇文字（front matter 不動），由 Swift 走一般的條件儲存。沒有修改的部分逐位元組保留。
+格式見 `docs/ARCHITECTURE.md` 5.7（待辦清單筆記）與 3.8、10.2、13（行事曆介面）。與看板相同：純函式輸入整篇筆記文字、回傳修改後的整篇文字（front matter 不動），由 Swift 走一般的條件儲存。沒有修改的部分逐位元組保留。
 
 ```rust
 #[derive(uniffi::Record)] pub struct TodoItem { pub text: String, pub done: bool, pub due: String }

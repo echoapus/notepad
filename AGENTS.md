@@ -10,7 +10,7 @@ macOS／iOS／Windows Markdown 筆記 App，Rust 核心＋SwiftUI（Apple）／T
 - 目前使用者已將後續開發與文件更新交由 Codex 處理；開發與驗證規則見 `docs/WORKPLAN.md`
 - Rust workspace 在 `core/`：`cd core && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`
 - 目前仍在早期階段，不需要考慮版本間的相容性：不為舊版的資料格式、設定或 API 加相容或移轉程式碼
-- Windows 版凍結（2026-12-19 起）：不修改 `apps/windows/`，也不恢復 Windows CI，直到使用者要求解凍。共用核心與 `resources/` 可照常修改；若改動會讓 Windows 版無法編譯或行為改變，不要去改 Windows 程式，在回報中說明即可
+- Windows 版凍結（2026-12-19 起）：不修改 `apps/windows/` 的程式，也不恢復 Windows CI，直到使用者要求解凍。共用核心與 `resources/` 可照常修改；若改動會讓 Windows 版無法編譯或行為改變，不要去改 Windows 程式，在回報中說明即可
 - 文字一律 UTF-8＋LF；給介面的文字位置一律用 UTF-16 code unit
 - 不使用需要 C 函式庫的依賴（例如 syntect 用 `default-fancy`；rusqlite 用 `bundled` 可接受）
 - 介面（含錯誤訊息、預設名稱）一律英文；程式註解可用繁體中文；識別字用英文
@@ -54,8 +54,7 @@ context; Codex and `agy` both read `AGENTS.md` natively.
 - `apps/ios/NotepadWidget/` — WidgetKit 待辦 Widget 與 App Intent
 - `apps/ios/Shared/` — iOS App 與 Widget 共用的 App Group 快照及待處理佇列
 - `apps/windows/` — 獨立 Cargo workspace，Tauri 2 後端、Leptos WASM 介面與共用 serde API
-- `.claude/` — Claude Code skills, agents, rules, hooks, commands
+- `.claude/` — Claude Code skills
 - `.agents/skills/` — symlink to `.claude/skills/` (Codex skill scan path)
 - `.codex/prompts/` — Codex slash-command prompts
-- `.codex/hooks.json` / `.codex/config.toml` — Codex hooks/config (optional)
-- `.mcp.json` — MCP server registrations (Claude Code + Codex)
+- `.codex/config.toml` — Codex config

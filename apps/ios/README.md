@@ -4,12 +4,12 @@ HamsterNut runs on iOS and iPadOS 17 or later. Notes live in the app’s `Docume
 
 The Default theme uses hazel brown in light mode and hamster orange in dark mode. Rename and Move swipe actions use the app accent. The 17 pt editor uses a body line height of about 1.8 times the font size, and Markdown preview defaults to 17 px with a 1.85 line height.
 
-In **Settings → Appearance**, set **Preview Font** (System, Serif, Monospace), **Preview Font Size**, and **Preview Width** (Narrow, Medium, Wide, Full) independently of the editor. Medium retains the existing reading column on iPad. The first launch after upgrade preserves the previous preview size. Preview preferences persist and apply to HTML and PDF exports.
+In **Settings → Appearance**, set **Preview Font** (System, Serif, Monospace), **Preview Font Size**, and **Preview Width** (Narrow, Medium, Wide, Full) independently of the editor. Medium retains the existing reading column on iPad. Preview preferences persist and apply to HTML and PDF exports.
 
 **Settings → Editor** offers Auto-Pair Brackets and Quotes and Continue Lists on Return (both on by default), plus Typewriter Mode (off by default), which keeps the caret line near the vertical centre while editing.
 Paste URLs as Links (on by default) links selected single-line text. Paste Web Content as offers Markdown (default) or Plain Text. Web images retain their original URLs.
 
-In the editor, paste or drop an image, or use **More Actions → Insert Image…** or **Choose Photo…**. **Images** settings offer **Resize Large Images** (Off, 1600 px, or 2400 px by default) and **Image File Names** (Random by default, Date and Time, or Note Title). Large supported still images shrink without enlargement. PNG transparency is preserved, resized photos use upright JPEG at quality 0.85 with location metadata removed, and GIF, SVG, WebP, animated images, and images that cannot be resized keep their original data. Names are sanitized and duplicate names receive numeric suffixes. Only ULID-named images appear in **Clean Up Unused Images…** and can be trashed individually. Date and Time and Note Title images still move with a trashed note and sync normally.
+In the editor, paste or drop an image, or use **More Actions → Insert Image…** or **Choose Photo…**. **Images** settings offer **Resize Large Images** (Off, 1600 px, or 2400 px by default) and **Image File Names** (Random by default, Date and Time, or Note Title). Large supported still images shrink without enlargement. PNG transparency is preserved, resized photos use upright JPEG at quality 0.85 with location metadata removed, and GIF, SVG, WebP, animated images, and images that cannot be resized keep their original data. Names are sanitized and duplicate names receive numeric suffixes. Images move with a trashed note and sync normally.
 
 The text editor keeps accepting typing and formatting during sync. It saves the draft after sync and merges clean disk changes; conflicts keep the local draft for resolution. Deferred drafts are stored in Application Support when the app backgrounds or a note screen closes, then recovered on launch if sync outlasts the background task.
 
@@ -47,7 +47,7 @@ App Store and TestFlight distribution require Apple Developer Program membership
 
 ## Notebooks
 
-HamsterNut groups notes into notebooks. New notes are created at the root of `Documents/Notes`. When each device first opens a vault in the updated app, it migrates the old folders and leaves the note files in place.
+HamsterNut groups notes into notebooks. New notes are created at the root of `Documents/Notes`. When a device first opens a vault that groups notes by folder, it turns the folders into notebooks and leaves the note files in place.
 
 ### Manual verification
 
@@ -59,8 +59,6 @@ HamsterNut groups notes into notebooks. New notes are created at the root of `Do
 6. Select a notebook and search for text from another notebook. Check that a title match appears ahead of a newer, pinned body match. Edit the query and check that results stay visible until the new results arrive. Submit the query to dismiss the keyboard, then clear it and check that the same notebook filter returns. Check pinned-first order, date and excerpt text, the **More → Kanban** filter, and Back navigation on iPhone. On iPad, check the sidebar toggle and switch notes while editing to verify that the draft is saved or recoverable. With Full Keyboard Access and VoiceOver, verify the menus, search field and clear button, note rows, and **New Note** button. Check that the button leaves room to scroll the last row fully into view.
 
 ## Todo screen and widget
-
-
 
 **Todo** shows items from all Markdown notes with `todo: true`. Use `- [ ] text 📅 YYYY-MM-DD` to enter an item with a due date in Markdown. The widget reads open items from an App Group snapshot and queues completions there. The widget uses only the shared App Group files. HamsterNut applies pending changes to the vault on launch or return to the foreground, before starting sync. Tapping the widget outside a checkbox opens **Todo**.
 
@@ -76,8 +74,6 @@ HamsterNut groups notes into notebooks. New notes are created at the root of `Do
 8. With the widget configured, save a non-todo note and check that the App Group’s `todo.json` keeps its modification time. Remove the snapshot file and refresh Notes. Check that the app recreates it even if there are no open todos.
 
 ## Kanban, Calendar, links, and export
-
-
 
 - Notes with `kanban: true` open as boards with warm column and card colors. Use **Edit as Text** to switch to Markdown. Touch and hold a card to edit, move, or delete it. Moving a card into the last column marks it complete, and moving it out reopens it.
 - **Calendar** opens a Monday-first month grid. Distinct shapes and accessibility hints mark a daily note, local note activity, and open todos due that day. Select a date to open or create its daily note, view open and completed todos due that day, toggle and undo their completion, open their source notes, and see notes created or modified on that date.

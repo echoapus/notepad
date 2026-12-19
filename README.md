@@ -4,7 +4,7 @@ HamsterNut 是跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。筆
 
 > [!WARNING]
 > **早期版本／Early version（0.1.0）**
-> GitHub Actions run `50042857521`（commit `611c66c`）：三個 job 全數通過，255 個測試通過。iOS 測試已編譯但未執行；macOS smoke test 未在 CI 執行；尚未完成實機驗收。試用前請先備份資料，並使用 Vault 副本。
+> macOS 版正在實機測試。iOS 版只在 CI 編譯過，尚未完成實機驗收。Windows 版暫停開發，目前不提供安裝檔。試用前請先備份資料，並使用 Vault 副本。
 
 ## 功能
 
@@ -21,7 +21,7 @@ HamsterNut 是跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。筆
 
 - **macOS 14+（Apple Silicon）**：從 GitHub Actions 的 Build 工作流程下載 `HamsterNut-macOS.zip`。ad-hoc 簽章尚未公證；下載安裝步驟見 [macOS README](apps/macos/README.md)。
 - **iOS／iPadOS 17+**：需在 Mac 上以 Xcode 簽署並安裝，步驟見 [iOS README](apps/ios/README.md)。
-- **Windows 10／11**：使用 WebView2。從 Build 工作流程下載 `HamsterNut_0.1.0_x64-setup.exe`；建置步驟見 [Windows README](apps/windows/README.md)。
+- **Windows 10／11**：使用 WebView2。開發與 CI 建置暫停中；從原始碼建置的步驟見 [Windows README](apps/windows/README.md)。
 
 ## 從原始碼建置 Apple App
 

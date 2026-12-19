@@ -1,5 +1,8 @@
 # HamsterNut for Windows
 
+> [!NOTE]
+> Windows development is paused, and CI does not build this app. Recent changes to the shared core have not been compiled for Windows.
+
 The app creates its vault at `%USERPROFILE%\Documents\Notepad` on first launch. It uses the repository's Rust core and stores notes as UTF-8 Markdown.
 
 The interface uses hazel brown in light mode and hamster orange in dark mode. The editor and its highlighting layer both default to 16 px with a 1.8 line height. Markdown preview defaults to 17 px with a 1.85 line height.
@@ -16,13 +19,11 @@ Type `[[` in the editor to list matching note titles at the bottom of the editor
 
 Shortcuts work in the editor and the preview: `Ctrl+N` new note, `Ctrl+Shift+N` new Kanban board, `Ctrl+W` close tab, `Ctrl+Shift+T` reopen the last closed tab, `Ctrl+Tab` and `Ctrl+Shift+Tab` switch tabs, `Ctrl+\` toggle the sidebar, and `Ctrl+=`, `Ctrl+-`, `Ctrl+0` change the editor font size. **Settings** opens a single dialog. Its **Appearance** tab holds the theme, appearance, editor font size and independent **Preview Font** (System, Serif, Monospace), **Preview Font Size** (17 px by default) and **Preview Width** (Narrow, Medium, Wide, Full). Medium retains the 80ch reading width. The preview settings persist and apply to HTML export and Print / Save as PDF. Its **Editor** tab offers Auto-Pair Brackets and Quotes and Continue Lists on Return (both on by default), plus Typewriter Mode (off by default) to keep the caret line near the vertical centre. Paste URLs as Links (on by default) links selected single-line text, and Paste Web Content as offers Markdown (default) or Plain Text. Web images retain their original URLs. Its **Sync** tab holds sync preferences and status. The dialog remembers the selected tab for the session. Names and confirmations use in-app dialogs.
 
-Use the editor’s **Insert → Image** file picker, paste an image, or drop image files into the editor. **Images** settings offer **Resize Large Images** (Off, 1600 px, or 2400 px by default) and **Image File Names** (Random by default, Date and Time, or Note Title). Large supported still images shrink without enlargement. PNG transparency is preserved, resized photos use upright JPEG at quality 0.85 with location metadata removed, and GIF, SVG, WebP, animated images, and images that cannot be resized keep their original data. Names are sanitized and duplicate names receive numeric suffixes. Only ULID-named images appear in **Clean Up Unused Images…** and can be trashed individually. Date and Time and Note Title images still move with a trashed note and sync normally.
+Use the editor’s **Insert → Image** file picker, paste an image, or drop image files into the editor. **Images** settings offer **Resize Large Images** (Off, 1600 px, or 2400 px by default) and **Image File Names** (Random by default, Date and Time, or Note Title). Large supported still images shrink without enlargement. PNG transparency is preserved, resized photos use upright JPEG at quality 0.85 with location metadata removed, and GIF, SVG, WebP, animated images, and images that cannot be resized keep their original data. Names are sanitized and duplicate names receive numeric suffixes. Images move with a trashed note and sync normally.
 
 The **Notes** sidebar groups notes under expandable notebooks sorted by title, with **Pinned** at the top when needed and **Unfiled** at the bottom. Notebook rows show counts, and note rows show an icon, title and short modification date. The header menu creates notebooks and boards, sorts notes by title, creation date or modification date, and opens the notes folder. Use a notebook’s context menu to create notes, rename, merge or delete it. Drag notes onto notebook rows or **Unfiled**, or use their move menus. Search finds titles and bodies across notebooks and displays matching snippets. Press `Ctrl+Shift+F` to focus search. The icon buttons directly below search open **Todo** and **Calendar** or toggle the **Kanban** tree filter. They show their names where space allows and offer tooltips. New notes and boards go to the selected notebook, or **Unfiled** when no notebook is selected. Notebook collapse states and **More** expansion persist across launches. **More** contains **Trash**, **Settings**, **Show Notes Folder**, and **Sync Now**.
 
 The editor centers text in a column about 80 characters wide. The tab strip appears when at least two tabs are open, including Todo and Calendar. Select text to show the floating format bar at the top centre of the editor, then press Tab to reach the buttons. **More actions** also contains insertion and formatting commands, pinning, word count, and save status. Sync alerts appear for errors, offline status, conflicts, and pending deletions. When no note is open, use **New Note** in the empty editor.
-
-
 
 ## Build on Windows
 
@@ -39,7 +40,7 @@ Run `cargo tauri build` to build the release UI and package an NSIS installer. F
 
 ## Download the CI installer
 
-Open the repository's **Actions → Build** workflow and select a successful run with a **Windows app and installer** job. Builds of the renamed revision package `HamsterNut_0.1.0_x64-setup.exe`. Download the setup executable under **Artifacts** and run it. Artifacts are retained for 14 days. The workflow runs only when manually dispatched.
+The **Windows app and installer** job is turned off while development is paused, so no installer is available. When the job is turned on again, it uploads `HamsterNut_0.1.0_x64-setup.exe` to the **Actions → Build** run, where it is kept for 14 days.
 
 ## Manual checklist
 
@@ -57,7 +58,7 @@ Open the repository's **Actions → Build** workflow and select a successful run
 
 ### Sync checklist
 
-- Open **Settings** and check that **Appearance** and **Sync** are the available tabs, in that order. Use Left and Right to switch tabs, Home and End to jump to the ends, and Tab to enter the selected panel. Check screen-reader names, selected state, and visible keyboard focus. Close and reopen Settings with **Sync** selected, then repeat with **Appearance** selected.
+- Open **Settings** and check that **Appearance**, **Editor**, and **Sync** are the available tabs, in that order. Use Left and Right to switch tabs, Home and End to jump to the ends, and Tab to enter the selected panel. Check screen-reader names, selected state, and visible keyboard focus. Close and reopen Settings with **Sync** selected, then repeat with **Appearance** selected.
 - In **Settings → Sync**, select **WebDAV**, enter a server URL, username, and password, then use **Test Connection** and **Save**. Try an invalid URL, wrong credentials, and a disconnected server. Check **Offline** or the error text, then reconnect and verify the warning clears. Check **Synced** and the last sync time in **Settings → Sync**.
 - Restart the app and save the same WebDAV account with a blank password to verify that Windows Credential Manager supplies it. Inspect the WebView preferences and the vault for passwords. Use **Sign Out** to verify the saved credential is removed, sync is off, and local notes remain.
 - Select **Local Folder** and enter a full path outside the vault. Verify the app rejects a relative path and the core reports an overlapping folder. Exercise **More → Sync Now** and Ctrl+Shift+S in the editor and preview.
