@@ -5,7 +5,7 @@ English | [繁體中文](README.md)
 HamsterNut is a Markdown notes app for macOS and iOS/iPadOS. Every note is a `.md` file in a folder you own, and you can sync between devices through your own WebDAV storage.
 
 > [!WARNING]
-> **Early version (0.1.1-Beta)**: the macOS app is being tested on real hardware. The iOS app has only been compiled and has not been fully tested on a device. Windows development is paused. Back up your notes and try the app on a copy.
+> **Early version (0.1.1-Beta)**: the macOS app is being tested on real hardware. The iOS app has only been compiled and has not been fully tested on a device. Windows development resumed on 2026-12-20, and the Windows app has not been fully tested. Release 0.1.1-Beta contains the macOS app only. Back up your notes and try the app on a copy.
 
 ## Why I made this app
 
@@ -86,7 +86,7 @@ MyNotes/
 
 - **macOS 14+ (Apple Silicon)**: download `HamsterNut-macOS.zip` from the [releases page](https://github.com/echoapus/notepad/releases). The app is not notarized by Apple yet; see the [macOS guide](apps/macos/README.md) for opening it the first time.
 - **iOS/iPadOS 17+**: sign and install it with Xcode on a Mac; see the [iOS guide](apps/ios/README.md).
-- **Windows 10/11**: development is paused and no installer is provided; see the [Windows guide](apps/windows/README.md).
+- **Windows 10/11**: Release 0.1.1-Beta contains the macOS app only. CI builds the Windows app on each manually started run and keeps the NSIS installer in **Actions → Build** for 14 days. The Windows app has not been fully tested on real hardware. See the [Windows guide](apps/windows/README.md).
 
 ## Developer documentation
 

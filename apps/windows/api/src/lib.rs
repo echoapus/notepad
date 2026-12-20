@@ -79,6 +79,21 @@ pub struct NotebookInfo {
 pub struct VaultListing {
     pub notebooks: Vec<NotebookInfo>,
     pub notes: Vec<NoteSummary>,
+    pub skipped: Vec<SkippedFile>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SkippedFile {
+    pub path: String,
+    pub reason: SkipReason,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    NotUtf8,
+    Unreadable,
+    Duplicate,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

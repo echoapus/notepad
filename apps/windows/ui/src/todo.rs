@@ -269,8 +269,14 @@ pub(crate) fn Todo(app: App) -> impl IntoView {
                 let date = due.get_untracked();
                 app.run(move || async move {
                     if app.flush_tabs().await {
+                        let note_id = app.listing.with_untracked(|listing| {
+                            listing.notes.iter()
+                                .filter(|note| note.is_todo)
+                                .min_by(|left, right| creation_order(left, right))
+                                .map(|note| note.id.clone())
+                        });
                         invoke::<()>("add_todo", json!({
-                            "text": input, "due": date,
+                            "text": input, "due": date, "note_id": note_id,
                         })).await?;
                         let _ = text.try_set(String::new());
                         let _ = due.try_set(String::new());

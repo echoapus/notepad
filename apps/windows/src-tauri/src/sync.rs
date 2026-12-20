@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 
@@ -43,31 +44,31 @@ fn failure(error: ffi::CoreError) -> api::SyncFailure {
         }
         ffi::CoreError::Sync { message: detail } => {
             // shortcut: classify message text until the FFI reports a network error kind.
-            let detail = detail.to_ascii_lowercase();
-            if detail.starts_with("webdav: error sending request")
-                || detail.contains("connection reset by peer")
-                || detail.contains("network is unreachable")
-                || detail.contains("operation timed out")
-            {
-                api::SyncFailure::Offline
-            } else if detail.contains("expected an http(s) webdav collection url")
-                || detail.starts_with("webdav: relative url without a base")
+            let lower = detail.to_ascii_lowercase();
+            if lower.starts_with("invalid sync data: expected an http(s) webdav collection url")
+                || lower.starts_with("webdav: relative url without a base")
             {
                 message("The WebDAV server URL is invalid.")
-            } else if detail.contains("vault and remote folders overlap") {
+            } else if lower == "invalid sync data: vault and remote folders overlap" {
                 message(
                     "The sync folder and notes folder must be separate, with neither inside the other.",
                 )
+            } else if !lower.starts_with("invalid sync data: ")
+                && !lower.starts_with("file changed during sync: ")
+                && (lower.starts_with("webdav: error sending request")
+                    || lower.contains("connection reset by peer")
+                    || lower.contains("network is unreachable")
+                    || lower.contains("operation timed out"))
+            {
+                api::SyncFailure::Offline
             } else {
-                message("Sync failed. Check your sync settings and remote folder.")
+                message(&format!("Sync failed. {detail}"))
             }
         }
-        ffi::CoreError::Io { .. } => {
-            message("Sync couldn’t access the files it needs. Check folder permissions.")
-        }
-        ffi::CoreError::InvalidInput { .. } => {
-            message("Sync settings are invalid. Check the values you entered.")
-        }
+        ffi::CoreError::Io { message: detail } => message(&format!(
+            "Sync couldn’t access the files it needs. {detail}"
+        )),
+        ffi::CoreError::InvalidInput { message: detail } => message(&detail),
         ffi::CoreError::NotFound { .. } => message("An item needed for sync couldn’t be found."),
         ffi::CoreError::Unsupported { .. } => {
             message("This sync operation is unsupported on this platform.")
@@ -90,7 +91,13 @@ fn validate_webdav(url: &str, username: &str) -> Result<()> {
             message("Enter a valid HTTPS server URL and fill in the username and password separately. HTTP is allowed for localhost.")
         })?;
     if url.scheme() == "http"
-        && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        && !url.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        })
     {
         return Err(message(
             "Use HTTPS for the server URL. HTTP is allowed for localhost.",
@@ -299,6 +306,57 @@ pub(crate) async fn sync_stop(state: State<'_, AppState>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_path_errors_preserve_original_path_spelling() {
+        for detail in [
+            "invalid sync data: paths differ only by case: Note.md, note.md",
+            "invalid sync data: Windows cannot store the path \"Work/Operation Timed Out?.md\". Rename it on the other device.",
+        ] {
+            assert!(matches!(
+                failure(ffi::CoreError::Sync {
+                    message: detail.into(),
+                }),
+                api::SyncFailure::Message(text) if text.contains(detail)
+            ));
+        }
+    }
+
+    #[test]
+    fn sync_network_and_url_errors_keep_their_classification() {
+        assert!(matches!(
+            failure(ffi::CoreError::Sync {
+                message: "WebDAV: error sending request for path (/vault/note.md)".into(),
+            }),
+            api::SyncFailure::Offline
+        ));
+        assert!(matches!(
+            failure(ffi::CoreError::Sync {
+                message: "WebDAV: relative URL without a base".into(),
+            }),
+            api::SyncFailure::Message(text) if text == "The WebDAV server URL is invalid."
+        ));
+        assert!(matches!(
+            failure(ffi::CoreError::Sync {
+                message: "invalid sync data: expected an HTTP(S) WebDAV collection URL (HTTP only on loopback) without credentials, query, or fragment".into(),
+            }),
+            api::SyncFailure::Message(text) if text == "The WebDAV server URL is invalid."
+        ));
+        assert!(matches!(
+            failure(ffi::CoreError::Sync {
+                message: "WebDAV: builder error for path (/vault/note.md)".into(),
+            }),
+            api::SyncFailure::Message(text) if text == "Sync failed. WebDAV: builder error for path (/vault/note.md)"
+        ));
+    }
+
+    #[test]
+    fn webdav_validation_accepts_loopback_addresses() {
+        for url in ["http://127.0.0.2/notes", "http://[::1]/notes"] {
+            assert!(validate_webdav(url, "user").is_ok());
+        }
+        assert!(validate_webdav("http://192.168.1.2/notes", "user").is_err());
+    }
 
     #[test]
     fn deletion_confirmation_retains_the_full_fingerprint() {

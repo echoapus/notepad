@@ -214,6 +214,12 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .context button[aria-pressed="true"], .sidebar-shortcuts > button[aria-pressed="true"] { background: var(--selected); }
 .note-context { margin: 0 3px 5px; }
 
+.sidebar-skipped { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
+.sidebar-skipped summary { padding: 6px 8px; cursor: pointer; }
+.sidebar-skipped ul { margin: 0; padding: 0 8px; list-style: none; max-height: 25vh; overflow: auto; }
+.sidebar-skipped li { padding: 4px 0; overflow-wrap: anywhere; }
+.sidebar-skipped small { display: block; }
+.sidebar-skipped-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .sidebar-more { flex: 0 0 auto; }
 .sidebar-more > button, .sidebar-shortcuts > button { width: 100%; text-align: left; border-radius: 9px; }
 .sidebar-more > button span { display: inline-block; width: 16px; }

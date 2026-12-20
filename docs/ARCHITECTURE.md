@@ -10,7 +10,7 @@
 
 HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。
 
-- **平台**：macOS、iOS／iPadOS（見第 10 節）、Windows（暫停開發，見第 13 節）
+- **平台**：macOS、iOS／iPadOS（見第 10 節）、Windows（2026-12-20 恢復開發，見第 13 節）
 - **核心**：Rust，所有邏輯只寫一次
 - **介面**：Apple 平台使用 SwiftUI，Windows 使用 Tauri 2 與 Leptos
   - 編輯模式：原始 Markdown 加語法上色，搭配格式指令與快捷鍵
@@ -91,7 +91,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 | 項目 | 決定 | 理由 |
 |---|---|---|
 | 程式碼結構 | 單一 git repo（見第 11 章） | 核心與介面維持一致 |
-| 安裝方式 | macOS 下載 ad-hoc 簽章的 CI 建置，iOS／iPadOS 由 Xcode 簽署 App 與 Widget 並共用 App Group，Windows 以 NSIS 安裝程式交付，CI 建置暫停中（見 11.4） | 個人自用 |
+| 安裝方式 | macOS 下載 ad-hoc 簽章的 CI 建置，iOS／iPadOS 由 Xcode 簽署 App 與 Widget 並共用 App Group，Windows 以 NSIS 安裝程式交付，由 CI 手動觸發建置（見 11.4） | 個人自用 |
 | 暫不做 | 端對端加密、iOS 快速切換筆記、Android | 第一版不需要 |
 
 ---
@@ -729,7 +729,7 @@ App 圖示是暖杏色底板上抱著橡實的倉鼠，橡實上有白色 Markdo
 |---|---|---|
 | Rust core (test, clippy, fmt) | `ubuntu-latest` | 在 `core/` 執行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` |
 | macOS and iOS apps | `macos-15` | 以 `apps/macos/scripts/build-core.sh` 建置 Rust 核心、UniFFI Swift 綁定及 XCFramework，再用 XcodeGen 產生兩個 App 的 Xcode 專案。建置 macOS Release（`arm64`、ad-hoc 簽章），直接上傳 `HamsterNut-macOS.zip`，保留 14 天。iOS App（內嵌 `NotepadWidget`）與 `NotepadTests` 只為模擬器編譯，CI 不會執行 iOS 測試 |
-| Windows app and installer（暫停） | `windows-latest` | 以 `if: false` 停用。恢復後執行 Windows workspace 格式檢查、原生與 wasm32 Clippy、工作區測試及 `cargo tauri build`，再上傳 NSIS 安裝程式，保留 14 天。 |
+| Windows app and installer | `windows-latest` | 執行 Windows workspace 格式檢查、原生與 wasm32 Clippy、工作區測試及 `cargo tauri build`，再上傳 NSIS 安裝程式，於 **Actions → Build** 保留 14 天。 |
 
 - 公開儲存庫使用標準 GitHub 託管 runner（含 macOS）不計分鐘數。[GitHub Actions 計費](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
 
@@ -753,7 +753,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 
 **Windows**
 
-CI 建置暫停中，目前沒有可下載的安裝程式。從原始碼建置的方式見 [Windows README](../apps/windows/README.md)。
+發行版 0.1.1-Beta 僅包含 macOS 版。CI 會在每次手動執行時建置 Windows 版，並於 **Actions → Build** 保留 NSIS 安裝程式 14 天；Windows 版目前尚未完成實機驗收。從原始碼建置的方式見 [Windows README](../apps/windows/README.md)。
 
 ---
 
@@ -792,12 +792,13 @@ CI 建置暫停中，目前沒有可下載的安裝程式。從原始碼建置�
 | 2026-12-20 | 同步以遠端清單的 ETag 略過沒有變更的檔案，不再逐一詢問伺服器；上傳後記下新 ETag，中途失敗也保留已取得的 ETag，避免重複下載。 |
 | 2026-12-20 | macOS 在 `Settings → Notes Folder` 新增 `Back Up…`，把整個 Vault 存成 ZIP。 |
 | 2026-12-20 | 修正問題 Markdown 檔案及 SQLite 索引損毀導致 Vault 無法開啟或刷新；略過檔案提示、重複 ID 選擇規則及同步讀取錯誤處理。 |
+| 2026-12-20 | 恢復 Windows 版開發（版本 0.1.1），並重新啟用 CI 的 `windows` 建置工作。 |
 
 ---
 
 ## 13. Windows
 
-Windows 版是 `apps/windows/` 的獨立 Cargo workspace，使用 WebView2。自 2026-12-19 起暫停開發，程式與 CI 建置皆凍結；之後共用核心的變更不保證能在 Windows 編譯，恢復開發時須先重新建置驗證。
+Windows 版是 `apps/windows/` 的獨立 Cargo workspace，使用 WebView2。於 2026-12-20 恢復開發，CI 會在每次手動執行時建置 Windows 版，並於 **Actions → Build** 保留 NSIS 安裝程式 14 天；Windows 版尚未完成實機驗收。
 
 - `src-tauri/` 以 Rust library 方式直接呼叫 `notepad-ffi`，沿用 [FFI 契約](FFI.md)。Windows 的 Vault 固定開在 `%USERPROFILE%\Documents\Notepad`。左欄 `More → Show Notes Folder` 開啟筆記資料夾（使用 Explorer）。檔案作業透過 Tauri 背景執行緒執行。
 - `ui/` 以 Trunk 建置 Leptos CSR（`wasm32-unknown-unknown`）。介面透過 Tauri invoke 與後端交換 `api/` 的 serde 資料，編輯範圍以 UTF-16 表示。分頁順序及模式儲存在 WebView 的 localStorage。後端條件儲存比較最近讀取的磁碟內容，Vault 監看事件會重新整理清單並提示處理仍有本機編輯的衝突。

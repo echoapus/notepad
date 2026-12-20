@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use js_sys::Date;
 use leptos::html::Button;
 use leptos::prelude::*;
-use notepad_windows_api::{NoteSummary, NotebookInfo, SearchHit, TreeOrder, VaultListing};
+use notepad_windows_api::{
+    NoteSummary, NotebookInfo, SearchHit, SkipReason, TreeOrder, VaultListing,
+};
 use serde_json::json;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
@@ -107,8 +109,17 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
     let collapsed: RwSignal<BTreeSet<String>> =
         RwSignal::new(load(COLLAPSED_KEY).unwrap_or_default());
     let nav = TreeNav::new(groups, collapsed);
+    let skipped_count = Memo::new(move |_| app.listing.with(|listing| listing.skipped.len()));
+    let skipped_message = move || match skipped_count.get() {
+        0 => "No skipped files".to_owned(),
+        1 => "1 file couldn’t be opened".to_owned(),
+        count => format!("{count} files couldn’t be opened"),
+    };
 
     view! {
+        <div class="sidebar-skipped-status" role="status" aria-live="polite" aria-atomic="true">
+            {skipped_message}
+        </div>
         <aside id="sidebar" class="sidebar" aria-label="Notes">
             <header class="sidebar-header">
                 <h2 class="sidebar-title">"Notes"</h2>
@@ -188,6 +199,25 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                     </Show>
                 </Show>
             </nav>
+            <Show when=move || skipped_count.get() > 0>
+                <details class="sidebar-skipped">
+                    <summary>
+                        {skipped_message}
+                    </summary>
+                    <ul tabindex="0" aria-label="Skipped files">
+                        {move || app.listing.with(|listing| listing.skipped.clone()).into_iter().map(|file| {
+                            let reason = match file.reason {
+                                SkipReason::NotUtf8 => "Not UTF-8",
+                                SkipReason::Unreadable => "Could not read file",
+                                SkipReason::Duplicate => "Duplicate note ID",
+                            };
+                            view! {
+                                <li><span>{file.path}</span><small>{reason}</small></li>
+                            }
+                        }).collect_view()}
+                    </ul>
+                </details>
+            </Show>
             <div class="sidebar-more">
                 <button type="button" aria-expanded=move || more.get().to_string()
                     aria-controls="sidebar-shortcuts"
@@ -1215,6 +1245,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
+            skipped: Vec::new(),
         };
         let groups = tree_groups(&listing, TreeOrder::Title, false);
         assert_eq!(

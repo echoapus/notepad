@@ -69,8 +69,6 @@ jobs:
 
   windows:
     name: Windows app and installer
-    # 暫時停用；恢復時刪除這行 if。
-    if: false
     runs-on: windows-latest
     defaults:
       run:

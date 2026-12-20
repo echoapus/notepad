@@ -1,7 +1,7 @@
 # HamsterNut for Windows
 
 > [!NOTE]
-> Windows development is paused, and CI does not build this app. Recent changes to the shared core have not been compiled for Windows.
+> Windows development resumed on 2026-12-20. CI builds this app on each manually started run, and it has not been fully tested on real hardware yet. Release 0.1.1-Beta contains the macOS app only.
 
 The app creates its vault at `%USERPROFILE%\Documents\Notepad` on first launch. It uses the repository's Rust core and stores notes as UTF-8 Markdown.
 
@@ -40,7 +40,7 @@ Run `cargo tauri build` to build the release UI and package an NSIS installer. F
 
 ## Download the CI installer
 
-The **Windows app and installer** job is turned off while development is paused, so no installer is available. When the job is turned on again, it uploads `HamsterNut_0.1.0_x64-setup.exe` to the **Actions → Build** run, where it is kept for 14 days.
+Release 0.1.1-Beta contains the macOS app only. CI builds the Windows app on each manually started run and keeps the NSIS installer in **Actions → Build** for 14 days. The Windows app has not been fully tested on real hardware.
 
 ## Manual checklist
 
@@ -67,6 +67,7 @@ The **Windows app and installer** job is turned off while development is paused,
 - Close with unsaved edits and verify the edits reach the local vault before the final sync attempt. Repeat with a stalled server and verify close waits for the active sync before saving the draft. During an automatic sync, type in the editor and confirm autosave waits until sync ends; clean changes merge into every open tab and conflicting drafts keep both disk-change actions.
 - Set the deletion ratio and minimum file count. Verify the warning shows the total and missing counts on each side. Trigger the warning during automatic sync while **Test Connection** is running and verify there are no further automatic runs while the warning is pending. Try **Cancel**, reopen from **Review Deletions**, and exercise **Restore Missing Files** and **Sync Deletions** on a disposable vault. Change the missing paths while the dialog is open and verify the core requests fresh confirmation when required.
 - Sync conflicting edits and verify the status bar shows the conflict count. Open the `<title> (conflict YYYY-MM-DD)` copy and its original from the list and confirm they open in tabs.
+- Sync with a Mac through the same WebDAV URL and account using a copy of the notes: sync from the Mac first, then sync from Windows with a new empty notes folder, and verify edits, renames, and a conflict created on both sides.
 
 ### Kanban, Todo, and Calendar checklist
 

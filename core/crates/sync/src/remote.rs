@@ -223,6 +223,34 @@ pub(crate) fn validate_path(path: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn validate_windows_path(path: &str) -> Result<()> {
+    let invalid = path.split('/').any(|name| {
+        let device = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+        let device = device.to_ascii_uppercase();
+        name.ends_with(['.', ' '])
+            || name.contains(['<', '>', ':', '"', '|', '?', '*', '\\'])
+            || name.chars().any(char::is_control)
+            || matches!(
+                device.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            )
+            || ["COM", "LPT"].iter().any(|prefix| {
+                device.strip_prefix(*prefix).is_some_and(|suffix| {
+                    matches!(
+                        suffix,
+                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    )
+                })
+            })
+    });
+    if invalid {
+        return Err(Error::Invalid(format!(
+            "Windows cannot store the path \"{path}\". Rename it on the other device."
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn ignored(path: &str) -> bool {
     path.split('/').any(vault_fs::ignored_name)
 }

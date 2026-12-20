@@ -9,7 +9,7 @@ use tempfile::{tempdir, TempDir};
 
 use crate::engine::{case_key, plan_case_renames, sync_inner, CaseRename, CaseSide, Listing};
 use crate::journal::{ConflictCopy, Pending, Resolution};
-use crate::remote::etag;
+use crate::remote::{etag, validate_windows_path};
 use crate::{
     sync, sync_with, sync_with_progress, windows_account, CredentialError, DeletionLimit,
     Deletions, Error, LocalDirRemote, Progress, RemoteStorage, WINDOWS_MAX_ACCOUNT_LEN,
@@ -978,7 +978,206 @@ fn sync_case_insensitive(
         DeletionLimit::default(),
         &|_| {},
         true,
+        cfg!(target_os = "windows"),
     )
+}
+
+fn sync_windows(vault: &Vault, remote: &dyn RemoteStorage) -> crate::Result<crate::SyncReport> {
+    sync_inner(
+        vault,
+        remote,
+        Deletions::Allow,
+        DeletionLimit::default(),
+        &|_| {},
+        true,
+        true,
+    )
+}
+
+#[test]
+fn windows_path_rules_are_platform_independent() {
+    for path in [
+        "Work./note.md",
+        "note.md.",
+        "note.md ",
+        "folder /note.md",
+        "a<b",
+        "a>b",
+        "a:b",
+        "a\"b",
+        "a|b",
+        "a?b",
+        "a*b",
+        "CON",
+        "prn.txt",
+        "aux.tar.gz",
+        "Nul/file.md",
+        "com1",
+        "COM9.txt",
+        "lpt1.md",
+        "LpT9",
+        "CON .md",
+        "CONIN$",
+        "CONOUT$.md",
+        "COM¹.md",
+    ] {
+        assert!(
+            matches!(validate_windows_path(path), Err(Error::Invalid(message)) if
+            message.contains(path) && message.contains("Rename it on the other device")),
+            "{path}"
+        );
+    }
+    for path in [
+        "Work/note.md",
+        "a.b.c",
+        "COM0",
+        "COM10.txt",
+        "LPT10",
+        "console.md",
+        ".trash/note.md",
+        "筆記.md",
+    ] {
+        assert!(validate_windows_path(path).is_ok(), "{path}");
+    }
+}
+
+#[test]
+fn windows_rejects_remote_names_before_recovery_or_reconciliation() {
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    let path = format!("{id}.md");
+    let other = format!("{}.md", pair.seed("second\n"));
+    // Either deletion would propagate, and pending recovery would upload a copy.
+    fs::remove_file(pair.a.root().join(&path)).unwrap();
+    pair.remote.delete(&other, None).unwrap();
+    fs::write(pair.a.root().join("upload.txt"), b"local").unwrap();
+    pair.remote.create("download.txt", b"remote").unwrap();
+    let journal = pair.a.root().join(".notepad/sync-pending");
+    Pending {
+        path: path.clone(),
+        local: None,
+        remote: Some(etag(&pair.remote_bytes(&path))),
+        resolution: Resolution::Delete,
+        copy: Some(ConflictCopy {
+            path: "copy.txt".into(),
+            bytes: b"copy".to_vec(),
+        }),
+    }
+    .save(&journal)
+    .unwrap();
+    let pending = fs::read(&journal).unwrap();
+    let cache = pair.a.root().join(".notepad/sync-etags");
+    let cached = fs::read(&cache).unwrap();
+    let mut remote = CheckedRemote::new(&pair.remote, &pair.a);
+    remote.on_request = Box::new(|operation, _| assert_eq!(operation, "list"));
+    for (bad, is_dir) in [
+        ("Work.", true),
+        ("note.md ", false),
+        ("NUL.md", false),
+        ("a:b", false),
+    ] {
+        remote.extra_entries = vec![crate::RemoteEntry {
+            path: bad.into(),
+            is_dir,
+            etag: None,
+            modified: None,
+            size: 0,
+        }];
+        assert!(matches!(
+            sync_windows(&pair.a, &remote), Err(Error::Invalid(message)) if message.contains(bad)
+        ));
+        assert_eq!(fs::read(&journal).unwrap(), pending);
+        assert_eq!(fs::read(&cache).unwrap(), cached);
+        assert!(!pair.a.root().join(&path).exists());
+        assert!(pair.a.root().join(&other).exists());
+        assert!(pair.remote.get(&path).unwrap().is_some());
+        assert!(pair.remote.get(&other).unwrap().is_none());
+        assert!(pair.remote.get("upload.txt").unwrap().is_none());
+        assert!(!pair.a.root().join("download.txt").exists());
+        assert!(!pair.a.root().join("copy.txt").exists());
+        assert!(pair.remote.get("copy.txt").unwrap().is_none());
+    }
+}
+
+#[test]
+fn windows_rejects_invalid_pending_source_and_copy_before_writes() {
+    let pair = Fixture::new();
+    sync(&pair.a, &pair.remote).unwrap();
+    let journal = pair.a.root().join(".notepad/sync-pending");
+    let mut remote = CheckedRemote::new(&pair.remote, &pair.a);
+    remote.on_request = Box::new(|operation, path| panic!("unexpected {operation} {path}"));
+    for (path, copy) in [("NUL.txt", "copy.txt"), ("source.txt", "Work./copy.txt")] {
+        Pending {
+            path: path.into(),
+            local: None,
+            remote: None,
+            resolution: Resolution::Delete,
+            copy: Some(ConflictCopy {
+                path: copy.into(),
+                bytes: b"copy".to_vec(),
+            }),
+        }
+        .save(&journal)
+        .unwrap();
+        let pending = fs::read(&journal).unwrap();
+        assert!(
+            matches!(sync_windows(&pair.a, &remote), Err(Error::Invalid(message)) if
+            message.contains(if path == "NUL.txt" { path } else { copy }))
+        );
+        assert_eq!(fs::read(&journal).unwrap(), pending);
+        assert!(!pair.a.root().join("copy.txt").exists());
+        assert!(pair.remote.get("copy.txt").unwrap().is_none());
+        assert!(!pair.a.root().join("Work").exists());
+    }
+}
+
+#[test]
+fn windows_ignores_system_paths_with_invalid_names() {
+    let pair = Fixture::new();
+    let mut remote = CheckedRemote::new(&pair.remote, &pair.a);
+    remote.extra_entries.push(crate::RemoteEntry {
+        path: ".notepad/NUL.txt".into(),
+        is_dir: false,
+        etag: None,
+        modified: None,
+        size: 0,
+    });
+    sync_windows(&pair.a, &remote).unwrap();
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn windows_rejects_local_names_but_other_platforms_sync_them() {
+    let pair = Fixture::new();
+    fs::create_dir(pair.a.root().join("Work.")).unwrap();
+    fs::write(pair.a.root().join("Work./NUL.md"), b"note").unwrap();
+    assert!(matches!(
+        sync_windows(&pair.a, &pair.remote), Err(Error::Invalid(message)) if message.contains("Work.")
+    ));
+    assert!(!pair.remote.local_root().unwrap().join("Work.").exists());
+    assert!(!pair.a.root().join(".notepad/base").exists());
+    sync(&pair.a, &pair.remote).unwrap();
+    assert!(matches!(
+        sync_windows(&pair.b, &pair.remote), Err(Error::Invalid(message)) if message.contains("Work.")
+    ));
+    assert!(!pair.b.root().join("Work.").exists());
+    assert!(!pair.b.root().join(".notepad/base").exists());
+    sync(&pair.b, &pair.remote).unwrap();
+    assert!(pair.b.root().join("Work./NUL.md").exists());
+}
+
+#[test]
+fn windows_checks_case_rename_destinations_before_recovery() {
+    let pair = Fixture::new();
+    sync(&pair.a, &pair.remote).unwrap();
+    let name = ".notepad-case-00000000000000000000000000-4e554c2e747874";
+    let temp = pair.a.root().join(name);
+    fs::write(&temp, b"stranded").unwrap();
+    assert!(matches!(
+        sync_windows(&pair.a, &pair.remote), Err(Error::Invalid(message)) if message.contains("NUL.txt")
+    ));
+    assert_eq!(fs::read(&temp).unwrap(), b"stranded");
+    assert!(pair.remote.get(name).unwrap().is_none());
 }
 
 #[test]
@@ -1663,7 +1862,9 @@ fn listing(files: &[&str], dirs: &[&str]) -> Listing {
     let mut listing = Listing::default();
     for (paths, directory) in [(files, false), (dirs, true)] {
         for &path in paths {
-            listing.insert(path.into(), directory, false).unwrap();
+            listing
+                .insert(path.into(), directory, false, false)
+                .unwrap();
         }
     }
     listing

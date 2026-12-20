@@ -16,7 +16,7 @@ use notepad_vault::{
 };
 
 use crate::journal::{ConflictCopy, Pending, Resolution};
-use crate::remote::{etag, ignored, read_file, validate_path};
+use crate::remote::{etag, ignored, read_file, validate_path, validate_windows_path};
 use crate::{Error, RemoteEntry, RemoteFile, RemoteStorage, Result};
 
 #[derive(Debug, Default, Eq, PartialEq)]
@@ -103,6 +103,7 @@ pub fn sync_with_progress(
             target_os = "ios",
             target_os = "windows"
         )),
+        cfg!(target_os = "windows"),
     )
 }
 
@@ -113,6 +114,7 @@ pub(crate) fn sync_inner(
     limit: DeletionLimit,
     progress: &dyn Fn(Progress),
     case_insensitive: bool,
+    windows: bool,
 ) -> Result<SyncReport> {
     if remote
         .local_root()
@@ -131,22 +133,51 @@ pub(crate) fn sync_inner(
     let base = state_path(vault, "base")?;
     let cache_path = state_path(vault, "sync-etags")?;
     let journal = state_path(vault, "sync-pending")?;
+    let identity_change = if let Some(identity) = remote.identity() {
+        let path = state_path(vault, "sync-remote")?;
+        (read_file(&path)?.as_deref() != Some(identity.as_bytes())).then_some((path, identity))
+    } else {
+        None
+    };
+    // Reject unrepresentable names before recovery or reconciliation can change either side.
+    let mut entries = if windows {
+        {
+            // Vault::lock also resumes trash operations, so take only its file lock here.
+            let guard = vault_fs::lock_file(&state_path(vault, "vault.guard")?)?;
+            guard.lock()?;
+            validate_windows_disk(vault.root())?;
+            if identity_change.is_none() {
+                if base.try_exists()? {
+                    validate_windows_disk(&base)?;
+                }
+                if let Some(pending) = Pending::load(&journal)? {
+                    validate_windows_pending(&pending)?;
+                }
+            }
+        }
+        let entries = remote.list_with_progress(&|found| progress(Progress::Listing { found }))?;
+        for entry in &entries {
+            if !ignored(&entry.path) {
+                validate_windows_path(&entry.path)?;
+            }
+        }
+        Some(entries)
+    } else {
+        None
+    };
     if case_insensitive {
         let _guard = vault.lock()?;
         recover_case_temps(vault.root())?;
     }
-    if let Some(identity) = remote.identity() {
-        let identity_path = state_path(vault, "sync-remote")?;
-        if read_file(&identity_path)?.as_deref() != Some(identity.as_bytes()) {
-            // Without a base, reconciliation infers no deletions and preserves differing overlaps.
-            match fs::remove_dir_all(&base) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                result => result?,
-            }
-            vault_fs::remove_file(&cache_path)?;
-            vault_fs::remove_file(&journal)?;
-            vault_fs::atomic_write(&identity_path, identity.as_bytes())?;
+    if let Some((identity_path, identity)) = identity_change {
+        // Without a base, reconciliation infers no deletions and preserves differing overlaps.
+        match fs::remove_dir_all(&base) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            result => result?,
         }
+        vault_fs::remove_file(&cache_path)?;
+        vault_fs::remove_file(&journal)?;
+        vault_fs::atomic_write(&identity_path, identity.as_bytes())?;
     }
     fs::create_dir_all(&base)?;
     if case_insensitive {
@@ -170,12 +201,14 @@ pub(crate) fn sync_inner(
         limit,
         progress,
         case_insensitive,
+        windows,
     };
     let result = (|| {
         if let Some(mut pending) = Pending::load(&engine.journal)? {
             let _ = engine.apply_pending(&mut pending)?;
+            entries = None;
         }
-        engine.run()
+        engine.run(entries)
     })();
     // Keep validators after a failure too, so a retry does not download finished files again.
     let saved = serde_json::to_vec(&engine.cached)
@@ -193,22 +226,26 @@ pub(crate) struct Listing {
 }
 
 impl Listing {
-    fn disk(root: &Path, case_insensitive: bool) -> Result<Self> {
+    fn disk(root: &Path, case_insensitive: bool, windows: bool) -> Result<Self> {
         let mut listing = Self::default();
         for (path, is_dir) in vault_fs::walk(root, &[])? {
-            listing.insert(portable_path(&path), is_dir, case_insensitive)?;
+            listing.insert(portable_path(&path), is_dir, case_insensitive, windows)?;
         }
         Ok(listing)
     }
 
-    fn remote(remote: &dyn RemoteStorage, case_insensitive: bool) -> Result<Self> {
-        Self::from_entries(remote.list()?, case_insensitive)
+    fn remote(remote: &dyn RemoteStorage, case_insensitive: bool, windows: bool) -> Result<Self> {
+        Self::from_entries(remote.list()?, case_insensitive, windows)
     }
 
-    fn from_entries(entries: Vec<RemoteEntry>, case_insensitive: bool) -> Result<Self> {
+    fn from_entries(
+        entries: Vec<RemoteEntry>,
+        case_insensitive: bool,
+        windows: bool,
+    ) -> Result<Self> {
         let mut listing = Self::default();
         for entry in entries {
-            listing.insert(entry.path, entry.is_dir, case_insensitive)?;
+            listing.insert(entry.path, entry.is_dir, case_insensitive, windows)?;
         }
         Ok(listing)
     }
@@ -218,7 +255,14 @@ impl Listing {
         path: String,
         directory: bool,
         case_insensitive: bool,
+        windows: bool,
     ) -> Result<()> {
+        if windows {
+            if ignored(&path) {
+                return Ok(());
+            }
+            validate_windows_path(&path)?;
+        }
         validate_path(&path)?;
         if ignored(&path)
             || (case_insensitive
@@ -259,6 +303,7 @@ struct Engine<'a> {
     limit: DeletionLimit,
     progress: &'a dyn Fn(Progress),
     case_insensitive: bool,
+    windows: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -270,22 +315,25 @@ struct Move<'a> {
 impl Engine<'_> {
     fn local_listing(&self) -> Result<Listing> {
         let _guard = self.vault.lock()?;
-        Listing::disk(self.vault.root(), self.case_insensitive)
+        Listing::disk(self.vault.root(), self.case_insensitive, self.windows)
     }
 
-    fn run(&mut self) -> Result<()> {
+    fn run(&mut self, entries: Option<Vec<RemoteEntry>>) -> Result<()> {
         let mut local = self.local_listing()?;
         let progress = self.progress;
-        let entries = self
-            .remote
-            .list_with_progress(&|found| progress(Progress::Listing { found }))?;
+        let entries = match entries {
+            Some(entries) => entries,
+            None => self
+                .remote
+                .list_with_progress(&|found| progress(Progress::Listing { found }))?,
+        };
         self.listed_tags = entries
             .iter()
             .filter(|entry| !entry.is_dir)
             .filter_map(|entry| Some((entry.path.clone(), entry.etag.clone()?)))
             .collect();
-        let mut remote = Listing::from_entries(entries, self.case_insensitive)?;
-        let mut base = Listing::disk(&self.base, self.case_insensitive)?;
+        let mut remote = Listing::from_entries(entries, self.case_insensitive, self.windows)?;
+        let mut base = Listing::disk(&self.base, self.case_insensitive, self.windows)?;
         if self.case_insensitive {
             let renames = plan_case_renames(&local, &remote, &base)?;
             if !renames.is_empty() {
@@ -293,8 +341,8 @@ impl Engine<'_> {
                 // The listing below replaces the one these tags came from.
                 self.listed_tags.clear();
                 let new_local = self.local_listing()?;
-                let new_remote = Listing::remote(self.remote, true)?;
-                let new_base = Listing::disk(&self.base, true)?;
+                let new_remote = Listing::remote(self.remote, true, self.windows)?;
+                let new_base = Listing::disk(&self.base, true, self.windows)?;
                 for rename in renames {
                     if [&new_local, &new_remote, &new_base]
                         .iter()
@@ -311,7 +359,7 @@ impl Engine<'_> {
             self.cached.retain(|path, _| base.files.contains(path));
         }
         if self.check_deletions(&local, &remote, &base)? {
-            base = Listing::disk(&self.base, self.case_insensitive)?;
+            base = Listing::disk(&self.base, self.case_insensitive, self.windows)?;
         }
 
         let (files, dirs) = sync_paths(&local, &remote, &base)?;
@@ -701,6 +749,9 @@ impl Engine<'_> {
     }
 
     fn apply_pending(&mut self, pending: &mut Pending) -> Result<bool> {
+        if self.windows {
+            validate_windows_pending(pending)?;
+        }
         let path = &pending.path;
         let file = checked(self.vault.root(), path)?;
         while let Some(copy) = &mut pending.copy {
@@ -716,6 +767,9 @@ impl Engine<'_> {
             // A partially published copy can itself be edited before retry.
             let previous = Path::new(&copy.path);
             copy.path = new_copy_path(previous.parent().expect("relative copy path"), previous);
+            if self.windows {
+                validate_windows_path(&copy.path)?;
+            }
             pending.save(&self.journal)?;
         }
 
@@ -813,6 +867,9 @@ impl Engine<'_> {
             _ => bytes.to_vec(),
         };
         validate_path(&copy_path)?;
+        if self.windows {
+            validate_windows_path(&copy_path)?;
+        }
         Ok(ConflictCopy {
             path: copy_path,
             bytes,
@@ -990,7 +1047,7 @@ impl Engine<'_> {
     }
 
     fn remove_empty_dirs(&self, old_base: &Listing) -> Result<()> {
-        let remote = Listing::remote(self.remote, self.case_insensitive)?;
+        let remote = Listing::remote(self.remote, self.case_insensitive, self.windows)?;
         let local = self.local_listing()?;
         let mut local_dirs = local.dirs;
         let mut remote_dirs = remote.dirs;
@@ -1208,7 +1265,37 @@ fn case_temp_destination(name: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+fn validate_windows_pending(pending: &Pending) -> Result<()> {
+    validate_windows_path(&pending.path)?;
+    if let Some(copy) = &pending.copy {
+        validate_windows_path(&copy.path)?;
+    }
+    Ok(())
+}
+
+fn validate_windows_disk(root: &Path) -> Result<()> {
+    for (path, is_dir) in vault_fs::walk(root, &[])? {
+        validate_windows_path(&portable_path(&path))?;
+        if !is_dir {
+            if let Some(new) = case_temp_destination(file_name(&path)) {
+                let parent = portable_path(path.parent().expect("case rename parent"));
+                let destination = if parent.is_empty() {
+                    new
+                } else {
+                    format!("{parent}/{new}")
+                };
+                validate_windows_path(&destination)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn recover_case_temps(root: &Path) -> Result<()> {
+    // Local directory remotes can recover a rename while listing their contents.
+    if cfg!(target_os = "windows") {
+        validate_windows_disk(root)?;
+    }
     for (path, is_dir) in vault_fs::walk(root, &[])? {
         if is_dir {
             continue;

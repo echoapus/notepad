@@ -150,9 +150,20 @@ pub(crate) async fn prepare_todo(state: State<'_, AppState>) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub(crate) async fn add_todo(state: State<'_, AppState>, text: String, due: String) -> Result<()> {
+pub(crate) async fn add_todo(
+    state: State<'_, AppState>,
+    text: String,
+    due: String,
+    note_id: Option<String>,
+) -> Result<()> {
     write(state, move |core| {
-        let id = todo_target(core)?;
+        let id = match note_id.filter(|id| {
+            core.read_note(id.clone())
+                .is_ok_and(|note| note.summary.is_todo)
+        }) {
+            Some(id) => id,
+            None => todo_target(core)?,
+        };
         save_todo(core, id, |current| {
             ffi::todo_add(current.into(), text.clone(), due.clone()).map_err(core_error)
         })

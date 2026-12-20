@@ -85,7 +85,7 @@ pub(crate) fn utf16_len(text: &str) -> u32 {
 }
 
 fn body_start(text: &str) -> usize {
-    // Match the delimiter rules in notepad_stats::front_matter_end_byte.
+    // Match the delimiter rules in notepad_frontmatter::end_byte.
     let Some((first, rest)) = text.split_once('\n') else {
         return 0;
     };

@@ -11,7 +11,7 @@ use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::header::{CONTENT_TYPE, ETAG, IF_MATCH, IF_NONE_MATCH};
 use reqwest::{Method, StatusCode, Url};
 
-use crate::remote::{ignored, validate_path};
+use crate::remote::{ignored, validate_path, validate_windows_path};
 use crate::{Error, RemoteEntry, RemoteFile, RemoteStorage, Result};
 
 const PROPERTIES: &str = r#"<d:propfind xmlns:d="DAV:"><d:prop>
@@ -48,7 +48,7 @@ impl WebDavRemote {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .build()
-            .map_err(remote_error)?;
+            .map_err(request_error)?;
         Ok(Self {
             base_url,
             username: username.into(),
@@ -64,20 +64,25 @@ impl WebDavRemote {
             .timeout(Duration::from_secs(60))
     }
 
-    fn propfind(&self, url: &Url, depth: usize) -> Result<Option<BTreeMap<String, RemoteEntry>>> {
+    fn propfind(
+        &self,
+        url: &Url,
+        depth: usize,
+        windows_parent: Option<&str>,
+    ) -> Result<Option<BTreeMap<String, RemoteEntry>>> {
         let response = self
             .request(dav_method(b"PROPFIND"), url)
             .header("depth", depth.to_string())
             .header(CONTENT_TYPE, "application/xml; charset=utf-8")
             .body(PROPERTIES)
             .send()
-            .map_err(remote_error)?;
+            .map_err(request_error)?;
         match response.status() {
             StatusCode::NOT_FOUND => Ok(None),
             StatusCode::MULTI_STATUS => {
-                let body = response.bytes().map_err(remote_error)?;
+                let body = response.bytes().map_err(request_error)?;
                 let xml = std::str::from_utf8(&body).map_err(remote_error)?;
-                Ok(Some(parse_multistatus(xml, url, depth)?))
+                Ok(Some(parse_multistatus(xml, url, depth, windows_parent)?))
             }
             status => Err(status_error("PROPFIND", url.path(), status)),
         }
@@ -85,7 +90,7 @@ impl WebDavRemote {
 
     fn resource(&self, url: &Url) -> Result<Option<RemoteEntry>> {
         Ok(self
-            .propfind(url, 0)?
+            .propfind(url, 0, None)?
             .and_then(|mut entries| entries.remove("")))
     }
 
@@ -94,7 +99,7 @@ impl WebDavRemote {
         let response = self
             .request(dav_method(b"MKCOL"), &url)
             .send()
-            .map_err(remote_error)?;
+            .map_err(request_error)?;
         if response.status() == StatusCode::METHOD_NOT_ALLOWED {
             drop(response);
             if self.resource(&url)?.is_some_and(|entry| entry.is_dir) {
@@ -127,9 +132,12 @@ impl WebDavRemote {
         if create {
             request = request.header(IF_NONE_MATCH, "*");
         }
-        let request = request.body(bytes.to_vec()).build().map_err(remote_error)?;
+        let request = request
+            .body(bytes.to_vec())
+            .build()
+            .map_err(request_error)?;
         self.ensure_parent(path)?;
-        let response = self.client.execute(request).map_err(remote_error)?;
+        let response = self.client.execute(request).map_err(request_error)?;
         mutation_status("PUT", path, response.status(), if_match.is_some())?;
         Ok(response_etag(&response))
     }
@@ -150,7 +158,7 @@ impl WebDavRemote {
             .header(CONTENT_TYPE, "application/xml; charset=utf-8")
             .body(WRITE_LOCK)
             .send()
-            .map_err(remote_error)?;
+            .map_err(request_error)?;
         let status = response.status();
         if matches!(
             status,
@@ -183,7 +191,7 @@ impl WebDavRemote {
         drop(response);
 
         let deleted = (|| {
-            let Some(mut entries) = self.propfind(url, usize::from(is_dir))? else {
+            let Some(mut entries) = self.propfind(url, usize::from(is_dir), None)? else {
                 return Err(Error::Changed(path.into()));
             };
             let current = entries.remove("").expect("validated PROPFIND response");
@@ -196,7 +204,7 @@ impl WebDavRemote {
             let status = match_etag(self.request(Method::DELETE, url), if_match)
                 .header("if", format!("({token})"))
                 .send()
-                .map_err(remote_error)?
+                .map_err(request_error)?
                 .status();
             mutation_status("DELETE", path, status, true)
         })();
@@ -225,14 +233,8 @@ impl WebDavRemote {
             )),
         }
     }
-}
 
-impl RemoteStorage for WebDavRemote {
-    fn list(&self) -> Result<Vec<RemoteEntry>> {
-        self.list_with_progress(&|_| {})
-    }
-
-    fn list_with_progress(&self, found: &dyn Fn(usize)) -> Result<Vec<RemoteEntry>> {
+    fn list_for_platform(&self, found: &dyn Fn(usize), windows: bool) -> Result<Vec<RemoteEntry>> {
         let mut pending = vec![String::new()];
         let mut entries = Vec::new();
         while let Some(parent) = pending.pop() {
@@ -241,7 +243,8 @@ impl RemoteStorage for WebDavRemote {
             } else {
                 path_url(&self.base_url, &parent, true)?
             };
-            let Some(mut children) = self.propfind(&url, 1)? else {
+            let Some(mut children) = self.propfind(&url, 1, windows.then_some(parent.as_str()))?
+            else {
                 return Err(if parent.is_empty() {
                     status_error("PROPFIND", url.path(), StatusCode::NOT_FOUND)
                 } else {
@@ -272,6 +275,16 @@ impl RemoteStorage for WebDavRemote {
         entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
         Ok(entries)
     }
+}
+
+impl RemoteStorage for WebDavRemote {
+    fn list(&self) -> Result<Vec<RemoteEntry>> {
+        self.list_with_progress(&|_| {})
+    }
+
+    fn list_with_progress(&self, found: &dyn Fn(usize)) -> Result<Vec<RemoteEntry>> {
+        self.list_for_platform(found, cfg!(target_os = "windows"))
+    }
 
     fn get(&self, path: &str) -> Result<Option<RemoteFile>> {
         self.get_cached(path, None)
@@ -287,7 +300,7 @@ impl RemoteStorage for WebDavRemote {
         if let Some(tag) = tag {
             request = request.header(IF_NONE_MATCH, tag);
         }
-        let response = request.send().map_err(remote_error)?;
+        let response = request.send().map_err(request_error)?;
         match response.status() {
             StatusCode::NOT_MODIFIED if tag.is_some() => Ok(cached),
             StatusCode::NOT_FOUND => Ok(None),
@@ -296,7 +309,7 @@ impl RemoteStorage for WebDavRemote {
                 let etag = response_etag(&response)
                     .ok_or_else(|| Error::WebDav(format!("GET {path} returned no strong ETag")))?;
                 Ok(Some(RemoteFile {
-                    bytes: response.bytes().map_err(remote_error)?.to_vec(),
+                    bytes: response.bytes().map_err(request_error)?.to_vec(),
                     etag: Some(etag),
                 }))
             }
@@ -328,7 +341,7 @@ impl RemoteStorage for WebDavRemote {
             {
                 let status = match_etag(self.request(Method::DELETE, &url), Some(tag))
                     .send()
-                    .map_err(remote_error)?
+                    .map_err(request_error)?
                     .status();
                 if status == StatusCode::NOT_FOUND && if_match.is_none() {
                     return Ok(());
@@ -364,9 +377,13 @@ impl RemoteStorage for WebDavRemote {
             .header("destination", destination.as_str())
             .header("overwrite", "F")
             .build()
-            .map_err(remote_error)?;
+            .map_err(request_error)?;
         self.ensure_parent(to)?;
-        let status = self.client.execute(request).map_err(remote_error)?.status();
+        let status = self
+            .client
+            .execute(request)
+            .map_err(request_error)?
+            .status();
         mutation_status(
             "MOVE",
             &format!("{from} -> {to}"),
@@ -412,6 +429,16 @@ fn strong_etag(tag: &str) -> bool {
 
 fn remote_error(error: impl std::fmt::Display) -> Error {
     Error::WebDav(error.to_string())
+}
+
+fn request_error(error: reqwest::Error) -> Error {
+    // Reqwest's Display can include URL credentials, queries and fragments.
+    let path = error.url().map(|url| url.path().to_owned());
+    let error = error.without_url();
+    match path {
+        Some(path) => Error::WebDav(format!("{error} for path ({path})")),
+        None => remote_error(error),
+    }
 }
 
 fn status_error(method: &str, path: &str, status: StatusCode) -> Error {
@@ -529,7 +556,13 @@ fn decode_segment(segment: &str) -> Result<String> {
     Ok(decoded)
 }
 
-fn href_path(request: &Url, parent: &[String], href: &str, depth: usize) -> Result<String> {
+fn href_path(
+    request: &Url,
+    parent: &[String],
+    href: &str,
+    depth: usize,
+    windows_parent: Option<&str>,
+) -> Result<String> {
     if href.is_empty() || href.contains('\\') || href.chars().any(char::is_control) {
         return Err(Error::WebDav("invalid PROPFIND href".into()));
     }
@@ -558,7 +591,20 @@ fn href_path(request: &Url, parent: &[String], href: &str, depth: usize) -> Resu
     }
     let path = relative.join("/");
     if !path.is_empty() {
-        validate_path(&path)?;
+        if let Some(parent) = windows_parent {
+            let full = if parent.is_empty() {
+                path.clone()
+            } else {
+                format!("{parent}/{path}")
+            };
+            if ignored(&full) {
+                return Ok(path);
+            }
+            validate_windows_path(&full)?;
+            validate_path(&full)?;
+        } else {
+            validate_path(&path)?;
+        }
     }
     Ok(path)
 }
@@ -569,6 +615,7 @@ fn parse_multistatus(
     xml: &str,
     request: &Url,
     depth: usize,
+    windows_parent: Option<&str>,
 ) -> Result<BTreeMap<String, RemoteEntry>> {
     let mut reader = NsReader::from_str(xml);
     reader.config_mut().expand_empty_elements = true;
@@ -592,7 +639,7 @@ fn parse_multistatus(
         if tag.local_name().as_ref() != "response" {
             return skip(reader, &tag);
         }
-        let entry = parse_entry(reader, request, &parent, depth)?;
+        let entry = parse_entry(reader, request, &parent, depth, windows_parent)?;
         if entries.insert(entry.path.clone(), entry).is_some() {
             return Err(Error::WebDav("duplicate PROPFIND href".into()));
         }
@@ -687,6 +734,7 @@ fn parse_entry(
     request: &Url,
     parent: &[String],
     depth: usize,
+    windows_parent: Option<&str>,
 ) -> Result<RemoteEntry> {
     let mut href = None;
     let mut status = None;
@@ -710,7 +758,7 @@ fn parse_entry(
     })?;
 
     let href = href.ok_or_else(|| Error::WebDav("PROPFIND response has no href".into()))?;
-    let path = href_path(request, parent, &href, depth)?;
+    let path = href_path(request, parent, &href, depth, windows_parent)?;
     if let Some(status) = status.filter(|status| !status.is_success()) {
         return Err(status_error("PROPFIND", &href, status));
     }
@@ -794,6 +842,96 @@ fn parse_status(line: &str) -> Result<StatusCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_listing_skips_internal_paths_and_reports_full_invalid_paths() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        fn entry(path: &str, is_dir: bool) -> String {
+            let kind = if is_dir { "<collection/>" } else { "" };
+            format!(
+                "<response><href>{path}</href><propstat><prop><resourcetype>{kind}</resourcetype></prop>\
+                 <status>HTTP/1.1 200 OK</status></propstat></response>"
+            )
+        }
+
+        for bad in [None, Some("NUL.txt"), Some("a:b.md")] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/vault/", listener.local_addr().unwrap());
+            let server = thread::spawn(move || {
+                let root = [
+                    entry("/vault/", true),
+                    entry("/vault/.notepad/", true),
+                    entry("/vault/Work/", true),
+                    entry("/vault/.notepad-write-a:b", false),
+                ]
+                .concat();
+                let mut work = [
+                    entry("/vault/Work/", true),
+                    entry("/vault/Work/.notepad-write-a:b", false),
+                    entry("/vault/Work/note.md", false),
+                ]
+                .concat();
+                if let Some(bad) = bad {
+                    work.push_str(&entry(&format!("/vault/Work/{bad}"), false));
+                }
+                for (path, entries) in [("/vault/", root), ("/vault/Work/", work)] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut request = Vec::new();
+                    let mut byte = [0];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        stream.read_exact(&mut byte).unwrap();
+                        request.push(byte[0]);
+                    }
+                    assert!(request.starts_with(format!("PROPFIND {path} ").as_bytes()));
+                    stream.read_exact(&mut [0; PROPERTIES.len()]).unwrap();
+                    let body = format!("<multistatus xmlns=\"DAV:\">{entries}</multistatus>");
+                    write!(
+                        stream,
+                        "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+            });
+            let remote = WebDavRemote::new(&url, "user", "password").unwrap();
+            let result = remote.list_for_platform(&|_| {}, true);
+            if let Some(bad) = bad {
+                assert!(matches!(result, Err(Error::Invalid(message)) if
+                    message.contains(&format!("\"Work/{bad}\""))));
+            } else {
+                let paths: Vec<_> = result
+                    .unwrap()
+                    .into_iter()
+                    .map(|entry| entry.path)
+                    .collect();
+                assert_eq!(paths, ["Work", "Work/note.md"]);
+            }
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn request_errors_keep_the_path_without_url_secrets() {
+        let url =
+            Url::parse("https://user:secret@dav.example/vault/note.md?token=private#fragment")
+                .unwrap();
+        let remote = WebDavRemote::new("https://dav.example/vault/", "user", "password").unwrap();
+        let error = remote
+            .client
+            .get(url.clone())
+            .header("x-invalid", "\n")
+            .build()
+            .unwrap_err()
+            .with_url(url);
+        let message = request_error(error).to_string();
+        assert_eq!(message, "WebDAV: builder error for path (/vault/note.md)");
+    }
 
     #[test]
     fn conditional_get_reuses_304_and_handles_changed_or_deleted_files() {
@@ -888,7 +1026,7 @@ mod tests {
     </d:propstat>
   </d:response>
 </d:multistatus>"#;
-        let entries = parse_multistatus(xml, &url, 1).unwrap();
+        let entries = parse_multistatus(xml, &url, 1, None).unwrap();
         assert_eq!(entries.len(), 3);
         assert!(entries[""].is_dir);
         assert!(entries["專案"].is_dir);
@@ -930,7 +1068,7 @@ mod tests {
 </D:propstat>
 </D:response>
 </D:multistatus>"#;
-        let entries = parse_multistatus(xml, &url, 1).unwrap();
+        let entries = parse_multistatus(xml, &url, 1, None).unwrap();
         assert!(entries[""].is_dir);
         assert_eq!(entries[""].etag, None);
         let note = &entries["測試.md"];
@@ -948,7 +1086,7 @@ mod tests {
     <status>HTTP/1.1 200 OK</status></propstat></response>
 </multistatus>"#;
         for variant in [xml.to_owned(), xml.replace(r#" xmlns="DAV:""#, "")] {
-            let entries = parse_multistatus(&variant, &url, 1).unwrap();
+            let entries = parse_multistatus(&variant, &url, 1, None).unwrap();
             assert!(entries[""].is_dir);
             assert!(!entries["筆記 a&b.md"].is_dir);
         }
@@ -962,11 +1100,11 @@ mod tests {
             "%FF",
         ] {
             let bad = xml.replace("./%E7%AD%86%E8%A8%98%20a&amp;b.md", href);
-            assert!(parse_multistatus(&bad, &url, 1).is_err(), "{href}");
+            assert!(parse_multistatus(&bad, &url, 1, None).is_err(), "{href}");
         }
-        assert!(parse_multistatus(xml, &url, 0).is_err());
-        assert!(parse_multistatus(&xml.replace("200 OK", "403 Forbidden"), &url, 1).is_err());
-        assert!(parse_multistatus(&xml.replace("</multistatus>", ""), &url, 1).is_err());
+        assert!(parse_multistatus(xml, &url, 0, None).is_err());
+        assert!(parse_multistatus(&xml.replace("200 OK", "403 Forbidden"), &url, 1, None).is_err());
+        assert!(parse_multistatus(&xml.replace("</multistatus>", ""), &url, 1, None).is_err());
     }
 
     #[test]

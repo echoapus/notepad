@@ -80,6 +80,7 @@ record!(ffi => api, CodeBoxRange {
     start, end, language, is_mermaid, background, border, content_start, content_end,
     closing_fence_start,
 });
+enumeration!(ffi => api, SkipReason { NotUtf8, Unreadable, Duplicate });
 enumeration!(api => ffi, TreeOrder { Title, Created, Modified });
 enumeration!(api => ffi, FormatCommand {
     Bold, Italic, Strikethrough, InlineCode, Heading { level }, BulletList, NumberedList,
@@ -101,11 +102,21 @@ impl Convert<api::NoteDocument> for ffi::NoteDocument {
     }
 }
 
+impl Convert<api::SkippedFile> for ffi::SkippedFile {
+    fn convert(self) -> api::SkippedFile {
+        api::SkippedFile {
+            path: self.path,
+            reason: self.reason.convert(),
+        }
+    }
+}
+
 impl Convert<api::VaultListing> for ffi::VaultListing {
     fn convert(self) -> api::VaultListing {
         api::VaultListing {
             notebooks: self.notebooks.into_iter().map(Convert::convert).collect(),
             notes: self.notes.into_iter().map(Convert::convert).collect(),
+            skipped: self.skipped.into_iter().map(Convert::convert).collect(),
         }
     }
 }
@@ -173,5 +184,45 @@ impl Convert<api::KanbanColumn> for ffi::KanbanColumn {
             title: self.title,
             cards: self.cards.into_iter().map(Convert::convert).collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vault_listing_preserves_skipped_paths_and_reasons() {
+        let listing: api::VaultListing = ffi::VaultListing {
+            notebooks: Vec::new(),
+            notes: Vec::new(),
+            skipped: vec![
+                ffi::SkippedFile {
+                    path: "bad.md".into(),
+                    reason: ffi::SkipReason::NotUtf8,
+                },
+                ffi::SkippedFile {
+                    path: ".notebooks/book.md".into(),
+                    reason: ffi::SkipReason::Unreadable,
+                },
+                ffi::SkippedFile {
+                    path: "folder/copy.md".into(),
+                    reason: ffi::SkipReason::Duplicate,
+                },
+            ],
+        }
+        .convert();
+        assert_eq!(
+            listing
+                .skipped
+                .iter()
+                .map(|file| (file.path.as_str(), file.reason))
+                .collect::<Vec<_>>(),
+            [
+                ("bad.md", api::SkipReason::NotUtf8),
+                (".notebooks/book.md", api::SkipReason::Unreadable),
+                ("folder/copy.md", api::SkipReason::Duplicate),
+            ]
+        );
     }
 }
