@@ -1,46 +1,67 @@
 # HamsterNut
 
-HamsterNut 是跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。筆記以 UTF-8 Markdown 檔案儲存，共用 Rust 核心；Apple 平台使用 SwiftUI，Windows 使用 Tauri 2 與 Leptos。macOS 使用自選 Vault，iOS 使用 App 的 `Documents/Notes`，Windows 預設使用 `%USERPROFILE%\Documents\Notepad`。支援 WebDAV 同步及自動三方合併；macOS 與 Windows 另支援本機資料夾同步。
+[English](README.en.md)｜繁體中文
+
+HamsterNut 是一款 Markdown 筆記 App，支援 macOS 與 iOS／iPadOS。每篇筆記都是你自己資料夾裡的一個 `.md` 檔，可以透過你自己的 WebDAV 空間在裝置間同步。
 
 > [!WARNING]
-> **早期版本／Early version（0.1.0）**
-> macOS 版正在實機測試。iOS 版只在 CI 編譯過，尚未完成實機驗收。Windows 版暫停開發，目前不提供安裝檔。試用前請先備份資料，並使用 Vault 副本。
+> **早期版本（0.1.0）**：macOS 版正在實機測試；iOS 版只編譯過，尚未完成實機驗收；Windows 版暫停開發。試用前請備份筆記，並使用副本。
 
-## 功能
+## 為什麼做這個 App
 
-- Markdown 編輯、語法上色、格式快捷鍵、預覽、Mermaid、程式碼區塊及圖片。
-- 插入圖片時可設定最長邊縮小上限及隨機、日期時間、筆記標題檔名。
-- 可設定括號與引號自動配對、Return 延續清單及打字機模式。
-- 貼上網址可將選取文字轉為 Markdown 連結，網頁內容可貼為 Markdown 或純文字。
-- macOS／Windows 筆記本樹狀列表、iOS 平面筆記列表、全文搜尋、釘選、快速切換、大綱、`[[wiki links]]` 與反向連結。
-- 看板、每日筆記與行事曆；左欄搜尋框下方提供捷徑：macOS 為 Calendar、Kanban，Windows 另有 Todo，iOS 提供互動 Todo Widget。
-- 自動儲存、同步期間持續編輯、衝突保護與可同步垃圾桶。
-- HTML／PDF 匯出；多主題與淺色、深色及系統外觀，獨立設定預覽字型、字級及行寬，匯出沿用預覽設定。
+- **筆記應該是自己的檔案。** 我不想讓內容綁在某個 App 或專屬格式裡。就算哪天不用 HamsterNut，筆記仍是任何編輯器都能打開的純文字。
+- **同步應該用自己的空間。** 我想把筆記放在自己選的 WebDAV 伺服器，不必依賴筆記廠商的雲端或訂閱。
+- **現有的 App 太複雜。** 我要的只是好好寫筆記，再加上一個簡單的看板。
 
-## 平台與安裝
+## 它能做什麼
 
-- **macOS 14+（Apple Silicon）**：從 GitHub Actions 的 Build 工作流程下載 `HamsterNut-macOS.zip`。ad-hoc 簽章尚未公證；下載安裝步驟見 [macOS README](apps/macos/README.md)。
-- **iOS／iPadOS 17+**：需在 Mac 上以 Xcode 簽署並安裝，步驟見 [iOS README](apps/ios/README.md)。
-- **Windows 10／11**：使用 WebView2。開發與 CI 建置暫停中；從原始碼建置的步驟見 [Windows README](apps/windows/README.md)。
+- **寫筆記**：直接編輯 Markdown，有語法上色與格式快捷鍵；按一下切換預覽，支援圖片、程式碼區塊與 Mermaid 流程圖。
+- **整理與尋找**：筆記本、釘選、全文搜尋、`[[筆記連結]]` 與反向連結。
+- **看板**：用欄與卡片整理事情，底下仍是一篇普通的 Markdown 筆記。
+- **行事曆與每日筆記**：從日期找到當天的筆記。
+- **匯出**：輸出成 HTML 或 PDF。
 
-## 從原始碼建置 Apple App
+各平台的功能略有不同，例如 iOS 另有待辦清單與 Widget。
 
-需要 Apple Silicon Mac、Xcode 15.3+、Rust（rustup）及 XcodeGen。由儲存庫根目錄執行：
+## 它怎麼運作
 
-```sh
-./apps/macos/scripts/build-core.sh
-cd apps/macos && xcodegen generate && open Notepad.xcodeproj
+**一篇筆記就是一個檔案。** 筆記放在一個資料夾（Vault）裡：macOS 由你選擇位置，iOS 放在 App 的 `Documents/Notes`。標題、建立時間和所屬筆記本寫在檔案開頭：
+
+```markdown
+---
+title: 週末計畫
+created: 2026-12-20T09:30:00+08:00
+---
+
+- [ ] 買咖啡豆
 ```
 
-iOS 專案可改在 `apps/ios` 執行 `xcodegen generate`。Windows 建置需求見平台 README。
+檔名是一組不會改變的 ID，所以改標題或換筆記本都不會搬動檔案。
 
-## 文件
+**看板也是筆記。** 檔案開頭標上 `kanban: true` 後，每個 `##` 標題是一欄，每個 `- [ ]` 項目是一張卡片。拖拉卡片就是在改這份文字。
 
-- [架構與設計](docs/ARCHITECTURE.md)（唯一設計依據）
-- [Rust ↔ Swift FFI 契約](docs/FFI.md)
-- [需求與狀態](docs/RFP.md)
-- [開發與驗證規則](docs/WORKPLAN.md)
+**搜尋靠本機索引。** App 另外建立一份 SQLite 索引來加快搜尋；它只是副本，刪掉後可以從筆記檔重建。
+
+**同步時會合併，不是直接覆蓋。** App 記住上次同步的版本，再比對兩台裝置各改了什麼：
+
+1. 改在不同地方，自動合併。
+2. 改到同一段，另存一份衝突副本，兩邊的內容都留著。
+3. 少掉的檔案超過你設定的門檻，先停下來問你要還原還是刪除。
+
+刪除的筆記會先進垃圾桶，保留 30 天。macOS 也可以改用本機資料夾同步。WebDAV 密碼存在系統鑰匙圈。目前沒有端對端加密，放在伺服器上的筆記是一般文字檔。
+
+**核心只寫一次。** 存檔、搜尋、合併與同步都在共用的 Rust 核心；macOS 與 iOS 的介面用 SwiftUI 製作。
+
+## 安裝
+
+- **macOS 14+（Apple Silicon）**：到 GitHub Actions 的 Build 工作流程下載 `HamsterNut-macOS.zip`。App 尚未經 Apple 公證，第一次開啟的步驟見 [macOS 說明](apps/macos/README.md)。
+- **iOS／iPadOS 17+**：需在 Mac 上用 Xcode 簽署並安裝，見 [iOS 說明](apps/ios/README.md)。
+- **Windows 10／11**：暫停開發，不提供安裝檔，見 [Windows 說明](apps/windows/README.md)。
+
+## 開發文件
+
+從原始碼建置的步驟見上面各平台說明。設計細節見[架構與設計](docs/ARCHITECTURE.md)，另有 [FFI 契約](docs/FFI.md)、[需求與狀態](docs/RFP.md)與[開發規則](docs/WORKPLAN.md)。
 
 ## 授權
 
-本專案採用 **GNU GPL 第 3 版或更新版本**（`GPL-3.0-or-later`），全文見 [LICENSE](LICENSE)。第三方元件保留各自授權。
+[GNU GPL 第 3 版或更新版本](LICENSE)（`GPL-3.0-or-later`）。第三方元件保留各自授權。
