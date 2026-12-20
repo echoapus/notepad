@@ -52,6 +52,35 @@ created: 2026-12-20T09:30:00+08:00
 
 **核心只寫一次。** 存檔、搜尋、合併與同步都在共用的 Rust 核心；macOS 與 iOS 的介面用 SwiftUI 製作。
 
+## 資料夾裡有什麼
+
+以名為 `MyNotes` 的 Vault 為例：
+
+```text
+MyNotes/
+├── 01JE8Z3KXQ7M2T5V9B4N6R8WCD.md      一篇筆記
+├── 01JE9A0B1C2D3E4F5G6H7J8K9M.md      看板、每日筆記和待辦清單也是 .md
+├── 工作/                              你自己建的資料夾（可有可無）
+│   └── 01JE7X….md
+├── assets/                            筆記裡的圖片
+│   └── 01JE8Z3KXQ7M2T5V9B4N6R8WCD/    每篇筆記一個資料夾，名稱是筆記 ID
+│       └── 01JE8Z5P….png
+├── .notebooks/                        筆記本，一個檔案記一個名稱
+│   └── 01JF3K2M4N6P8Q0R2S4T6V8W0X.md
+├── .trash/                            垃圾桶
+│   ├── 01JE7Y….md                     刪除的筆記
+│   ├── 01JE7Y….meta                   原本的位置與刪除時間
+│   └── assets/01JE7Y…/                該筆記的圖片
+└── .notepad/                          App 內部資料，不會同步
+    ├── index.sqlite                   搜尋索引
+    └── base/                          上次同步的版本，合併時用來比對
+```
+
+- **會同步的**：筆記、`assets/`、`.notebooks/` 和 `.trash/`。`.notepad/` 只留在這台裝置。
+- **筆記本不是資料夾**：筆記屬於哪個筆記本，記在筆記開頭的 `notebook` 欄位。App 新增的筆記都放在最外層；你自己建的資料夾裡的 `.md` 也會列出。
+- **看不到 `.` 開頭的資料夾**：它們預設是隱藏的，在 Finder 按 `⌘⇧.` 可以顯示。
+- **不要手動改 `.notepad/`**：刪掉後 App 會重建，但會失去同步的比對依據；下次同步時，兩邊內容不同的筆記會另存衝突副本。
+
 ## 安裝
 
 - **macOS 14+（Apple Silicon）**：到 GitHub Actions 的 Build 工作流程下載 `HamsterNut-macOS.zip`。App 尚未經 Apple 公證，第一次開啟的步驟見 [macOS 說明](apps/macos/README.md)。

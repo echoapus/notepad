@@ -52,6 +52,35 @@ Deleted notes go to the trash first and stay there for 30 days. macOS can also s
 
 **The core is written once.** Saving, search, merging and sync all live in a shared Rust core. The macOS and iOS interfaces are built with SwiftUI.
 
+## What's in the folder
+
+For example, a vault named `MyNotes`:
+
+```text
+MyNotes/
+├── 01JE8Z3KXQ7M2T5V9B4N6R8WCD.md      A note
+├── 01JE9A0B1C2D3E4F5G6H7J8K9M.md      Boards, daily notes and to-do lists are .md too
+├── Work/                              A folder you made yourself (optional)
+│   └── 01JE7X….md
+├── assets/                            Images used in notes
+│   └── 01JE8Z3KXQ7M2T5V9B4N6R8WCD/    One folder per note, named by note ID
+│       └── 01JE8Z5P….png
+├── .notebooks/                        Notebooks, one file per name
+│   └── 01JF3K2M4N6P8Q0R2S4T6V8W0X.md
+├── .trash/                            Trash
+│   ├── 01JE7Y….md                     A deleted note
+│   ├── 01JE7Y….meta                   Its original location and deletion time
+│   └── assets/01JE7Y…/                Its images
+└── .notepad/                          The app's internal data, never synced
+    ├── index.sqlite                   Search index
+    └── base/                          Last synced versions, compared when merging
+```
+
+- **What syncs**: notes, `assets/`, `.notebooks/` and `.trash/`. `.notepad/` stays on this device.
+- **Notebooks are not folders**: the `notebook` field at the top of a note says which notebook it belongs to. Notes created in the app go in the top level; `.md` files in folders you make yourself are listed too.
+- **Can't see the folders starting with `.`?** They are hidden by default. Press `⌘⇧.` in Finder to show them.
+- **Don't edit `.notepad/` by hand**: the app rebuilds it if you delete it, but sync loses its point of comparison. On the next sync, notes that differ between the two sides get a conflict copy.
+
 ## Install
 
 - **macOS 14+ (Apple Silicon)**: download `HamsterNut-macOS.zip` from the Build workflow in GitHub Actions. The app is not notarized by Apple yet; see the [macOS guide](apps/macos/README.md) for opening it the first time.
