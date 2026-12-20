@@ -589,13 +589,13 @@ mod tests {
             let id = vault.create_note("Keep", None)?;
             let mut index = Index::open(&vault)?;
             index.rebuild_from_vault(&vault)?;
-            let page_size: u64 = index
+            let page_size = index
                 .0
-                .pragma_query_value(None, "page_size", |row| row.get(0))?;
-            let root_page: u64 = index.0.query_row(
+                .pragma_query_value(None, "page_size", |row| row.get::<_, u32>(0))?;
+            let root_page = index.0.query_row(
                 "SELECT rootpage FROM sqlite_schema WHERE name='notes'",
                 [],
-                |row| row.get(0),
+                |row| row.get::<_, u32>(0),
             )?;
             assert!(root_page > 1);
             drop(index);
@@ -606,7 +606,7 @@ mod tests {
             let offset = if corrupt_header {
                 0
             } else {
-                (root_page - 1) * page_size
+                u64::from(root_page - 1) * u64::from(page_size)
             };
             file.seek(SeekFrom::Start(offset))?;
             file.write_all(&[0; 16])?;

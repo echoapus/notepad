@@ -589,7 +589,7 @@ fn unreadable_note_is_skipped_when_mtime_changes() {
     let path = PathBuf::from(core.vault_path()).join(&note.path);
     let modified = fs::metadata(&path).unwrap().modified().unwrap();
     let file = fs::File::options().write(true).open(&path).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
     if fs::read(&path).is_err() {
         assert_eq!(core.list_vault(TreeOrder::Title).unwrap().notes.len(), 1);
         assert!(core.read_note(note.id.clone()).is_err());

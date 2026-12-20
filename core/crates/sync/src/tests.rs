@@ -1495,7 +1495,7 @@ fn unreadable_local_note_is_never_synced_as_a_deletion() {
     let original = pair.remote_bytes(&path);
     // This path sorts before any generated ULID, so it completes before the error.
     fs::write(pair.a.root().join("0.md"), b"finished\n").unwrap();
-    fs::set_permissions(&local, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o000)).unwrap();
     if fs::read(&local).is_err() {
         let error = sync(&pair.a, &pair.remote).unwrap_err();
         assert!(error.to_string().contains(&path));
@@ -1538,7 +1538,7 @@ fn unreadable_local_file_blocks_moves_in_either_direction() {
             let remote_path = if local_moved { &old } else { &new };
             let local = pair.a.root().join(local_path);
             let original = fs::read(&local).unwrap();
-            fs::set_permissions(&local, fs::Permissions::from_mode(0)).unwrap();
+            fs::set_permissions(&local, fs::Permissions::from_mode(0o000)).unwrap();
             if fs::read(&local).is_err() {
                 let error = if case_rename {
                     sync_case_insensitive(&pair.a, &pair.remote).unwrap_err()
