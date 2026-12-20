@@ -7,7 +7,9 @@
 macOS／iOS／Windows Markdown 筆記 App，Rust 核心＋SwiftUI（Apple）／Tauri 2 與 Leptos（Windows）。
 
 - 設計依據：`docs/ARCHITECTURE.md`（唯一真相來源）；需求：`docs/RFP.md`
-- 目前使用者已將後續開發與文件更新交由 Codex 處理；開發與驗證規則見 `docs/WORKPLAN.md`
+- 分工（2026-12-20 起）：程式與文件由 Codex 和 agy 撰寫，並互相審查：Codex 寫的由 agy 審，agy 寫的由 Codex 審。審查者只有唯讀權限；發現的問題由原作者修正，再由同一位審查者複查
+- Claude 只負責指揮：釐清需求、拆分與派工、判斷審查意見、維護本檔規則、新增依賴，以及在使用者要求時編譯、commit 與 push。Claude 不寫也不修改程式，小修正也派工
+- 開發與驗證規則見 `docs/WORKPLAN.md`
 - Rust workspace 在 `core/`：`cd core && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`
 - 目前仍在早期階段，不需要考慮版本間的相容性：不為舊版的資料格式、設定或 API 加相容或移轉程式碼
 - Windows 版凍結（2026-12-19 起）：不修改 `apps/windows/` 的程式，也不恢復 Windows CI，直到使用者要求解凍。共用核心與 `resources/` 可照常修改；若改動會讓 Windows 版無法編譯或行為改變，不要去改 Windows 程式，在回報中說明即可
@@ -35,9 +37,9 @@ macOS／iOS／Windows Markdown 筆記 App，Rust 核心＋SwiftUI（Apple）／T
 - 代理寫程式時：**每寫好一個檔案就先存檔**，不要等到最後才一次寫出（時限到時已寫好的檔案才會保留）
 - 派工規則與經驗見 `docs/WORKPLAN.md`「開發與驗證」
 - 派給 Codex 的模型：一般功能、同步和存檔用 `gpt-6.2-sol`；文件、文字、小修正用 `gpt-6-luna`；思考強度都用 `medium`
-- 派給 agy 的模型：一般功能、同步和存檔（含審查）用 `Gemini Neon (Medium)`；文件、文字、小修正用 `Gemini Hydrogen (Medium)`
+- 派給 agy 的模型：一般功能、同步和存檔（含審查）用 `Gemini Neon (Medium)`；文件、文字、小修正用 `Gemini Hydrogen (Medium)`。不要用 agy 內的 Claude 模型，維持不同模型互審
 - 大功能先拆成較小的工作再派，避免一次用掉大半額度
-- Codex 額度用完時由 Claude 接手寫程式，不必等重置；Claude 寫的程式仍交給 agy 審查
+- Codex 或 agy 其中一方額度用完或無法使用時，先回報使用者，由使用者決定等待或改派；Claude 不接手寫程式，也不略過互審
 
 ## Shared Memory
 
