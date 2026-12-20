@@ -34,6 +34,15 @@ pub enum Error {
     Io(#[from] io::Error),
     #[error(transparent)]
     Utf8(#[from] std::string::FromUtf8Error),
+    #[error("{path}: {source}")]
+    FileIo { path: PathBuf, source: io::Error },
+    #[error("{path}: {source}")]
+    FileUtf8 {
+        path: PathBuf,
+        source: std::string::FromUtf8Error,
+    },
+    #[error("{path}: {reason}")]
+    Skipped { path: PathBuf, reason: SkipReason },
     #[error(transparent)]
     Watch(#[from] notify::Error),
     #[error("note, notebook, or trash item {0} was not found")]
@@ -51,6 +60,62 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum SkipReason {
+    #[error("Not UTF-8")]
+    NotUtf8,
+    #[error("Could not read file")]
+    Unreadable,
+    #[error("Duplicate note ID")]
+    Duplicate,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SkippedFile {
+    pub path: PathBuf,
+    pub reason: SkipReason,
+}
+
+impl From<SkippedFile> for Error {
+    fn from(file: SkippedFile) -> Self {
+        Self::Skipped {
+            path: file.path,
+            reason: file.reason,
+        }
+    }
+}
+
+// A vanished file is absent; other per-file errors must be reported.
+fn scanned_file<T>(result: Result<T>, skipped: &mut Vec<SkippedFile>) -> Result<Option<T>> {
+    let (path, reason) = match result {
+        Ok(value) => return Ok(Some(value)),
+        Err(Error::FileIo { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(Error::FileIo { path, .. }) => (path, SkipReason::Unreadable),
+        Err(Error::FileUtf8 { path, .. }) => (path, SkipReason::NotUtf8),
+        Err(error) => return Err(error),
+    };
+    skipped.push(SkippedFile { path, reason });
+    Ok(None)
+}
+
+fn file_io(path: &Path, source: io::Error) -> Error {
+    Error::FileIo {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+fn file_text(path: &Path, bytes: Vec<u8>) -> Result<String> {
+    String::from_utf8(bytes)
+        .map(|text| normalize(&text))
+        .map_err(|source| Error::FileUtf8 {
+            path: path.to_owned(),
+            source,
+        })
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Note {
@@ -151,54 +216,74 @@ impl Vault {
         Ok(id)
     }
 
-    fn note_paths(&self) -> Result<Vec<PathBuf>> {
-        Ok(fs::walk(self.root(), &["assets", ".trash", NOTEBOOKS])?
+    #[doc(hidden)]
+    pub fn note_paths(&self) -> Result<Vec<PathBuf>> {
+        let mut paths: Vec<_> = fs::walk(self.root(), &["assets", ".trash", NOTEBOOKS])?
             .into_iter()
             .filter_map(|(path, directory)| (!directory && is_markdown(&path)).then_some(path))
-            .collect())
+            .collect();
+        // Both lookup and scanning choose the shallowest path, then path order.
+        paths.sort_by(|a, b| {
+            a.components()
+                .count()
+                .cmp(&b.components().count())
+                .then(a.cmp(b))
+        });
+        Ok(paths)
     }
 
-    /// List active note paths and modification times without opening the files.
-    pub fn note_files(&self) -> Result<Vec<(PathBuf, SystemTime)>> {
+    #[doc(hidden)]
+    pub fn locate(&self, id: NoteId) -> Result<PathBuf> {
         self.note_paths()?
             .into_iter()
-            .map(|path| {
-                let modified = disk::metadata(self.path(&path)?)?.modified()?;
-                Ok((path, modified))
-            })
-            .collect()
-    }
-
-    fn locate(&self, id: NoteId) -> Result<PathBuf> {
-        let mut found = None;
-        for path in self.note_paths()? {
-            if note_id(&path) == id && found.replace(path.clone()).is_some() {
-                return Err(Error::Exists(path));
-            }
-        }
-        found.ok_or(Error::Missing(id))
+            .find(|path| note_id(path) == id)
+            .ok_or(Error::Missing(id))
     }
 
     pub fn list_notes(&self) -> Result<Vec<Note>> {
+        let (notes, skipped) = self.scan_notes()?;
+        if let Some(file) = skipped.into_iter().next() {
+            return Err(file.into());
+        }
+        Ok(notes)
+    }
+
+    pub fn scan_notes(&self) -> Result<(Vec<Note>, Vec<SkippedFile>)> {
         let mut ids = BTreeSet::new();
-        self.note_paths()?
-            .into_iter()
-            .map(|path| {
-                let note = self.read_path(&path)?;
-                if !ids.insert(note.id) {
-                    return Err(Error::Exists(path));
-                }
-                Ok(note)
-            })
-            .collect()
+        let mut notes = Vec::new();
+        let mut skipped = Vec::new();
+        for path in self.note_paths()? {
+            let result = self.read_path(&path);
+            if matches!(&result, Err(Error::FileIo { source, .. }) if source.kind() == io::ErrorKind::NotFound)
+            {
+                continue;
+            }
+            if !ids.insert(note_id(&path)) {
+                skipped.push(SkippedFile {
+                    path,
+                    reason: SkipReason::Duplicate,
+                });
+                continue;
+            }
+            if let Some(note) = scanned_file(result, &mut skipped)? {
+                notes.push(note);
+            }
+        }
+        Ok((notes, skipped))
     }
 
     #[doc(hidden)]
     pub fn read_path(&self, path: &Path) -> Result<Note> {
-        let file = self.path(path)?;
-        let metadata = disk::metadata(&file)?;
-        let modified = metadata.modified()?;
-        let text = normalize(&String::from_utf8(disk::read(file)?)?);
+        let file = self.path(path).map_err(|error| match error {
+            Error::Io(source) => file_io(path, source),
+            error => error,
+        })?;
+        let metadata = disk::metadata(&file).map_err(|error| file_io(path, error))?;
+        let modified = metadata.modified().map_err(|error| file_io(path, error))?;
+        let text = file_text(
+            path,
+            disk::read(file).map_err(|error| file_io(path, error))?,
+        )?;
         let parsed = FrontMatter::parse(&text);
         let title = parsed.title.unwrap_or_else(|| {
             heading(parsed.body)

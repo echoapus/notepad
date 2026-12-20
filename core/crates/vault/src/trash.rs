@@ -2,7 +2,7 @@ use std::fs as disk;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::{canonical_id, fs, portable_path, stem, Error, NoteId, Result, Vault};
+use crate::{canonical_id, fs, note_id, portable_path, stem, Error, NoteId, Result, Vault};
 
 const RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const JOURNAL: &str = ".notepad/trash-operation";
@@ -111,17 +111,32 @@ impl Vault {
 
     pub fn delete_note_at(&self, id: NoteId, now: SystemTime) -> Result<()> {
         let _guard = self.lock()?;
-        self.trash_note(id, self.locate(id)?, now)
+        let note = self.read_note(id)?;
+        // Copies share the same asset directory. Keep it for any copy left in the vault.
+        let preserve_assets = self
+            .note_paths()?
+            .iter()
+            .any(|path| path != &note.path && note_id(path) == id);
+        self.trash_note(id, note.path, now, preserve_assets)
     }
 
     /// Callers hold the vault lock.
-    pub(crate) fn trash_note(&self, id: NoteId, path: PathBuf, now: SystemTime) -> Result<()> {
-        self.trash_item(TrashItem {
-            id,
-            original_path: path,
-            deleted_at: now,
-            is_image: false,
-        })
+    pub(crate) fn trash_note(
+        &self,
+        id: NoteId,
+        path: PathBuf,
+        now: SystemTime,
+        preserve_assets: bool,
+    ) -> Result<()> {
+        self.trash_item(
+            TrashItem {
+                id,
+                original_path: path,
+                deleted_at: now,
+                is_image: false,
+            },
+            preserve_assets,
+        )
     }
 
     pub fn trash_unused_images(&self, selected: &[PathBuf]) -> Result<()> {
@@ -135,20 +150,23 @@ impl Vault {
         }
         for path in selected {
             let id = canonical_id(stem(path)).expect("managed asset");
-            self.trash_item(TrashItem {
-                id,
-                original_path: path.clone(),
-                deleted_at: SystemTime::now(),
-                is_image: true,
-            })?;
+            self.trash_item(
+                TrashItem {
+                    id,
+                    original_path: path.clone(),
+                    deleted_at: SystemTime::now(),
+                    is_image: true,
+                },
+                false,
+            )?;
         }
         Ok(())
     }
 
-    fn trash_item(&self, item: TrashItem) -> Result<()> {
+    fn trash_item(&self, item: TrashItem, preserve_assets: bool) -> Result<()> {
         let mut operation = TrashOperation::default();
         operation.add_move(self, &item.original_path, &item.payload_path())?;
-        if !item.is_image {
+        if !item.is_image && !preserve_assets {
             operation.add_move(
                 self,
                 &Path::new("assets").join(item.id.to_string()),
@@ -246,7 +264,7 @@ impl Vault {
                             fs::atomic_write(&self.path(&payload)?, text.as_bytes())?;
                         }
                     }
-                    Err(Error::Utf8(_)) => {}
+                    Err(Error::FileUtf8 { .. }) => {}
                     Err(error) => return Err(error),
                 }
             }

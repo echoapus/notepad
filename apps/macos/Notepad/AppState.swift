@@ -142,6 +142,7 @@ final class AppState: ObservableObject {
     }
     @Published var selectedNotebookID: String?
     @Published private(set) var notes: [NoteSummary] = []
+    @Published private(set) var skippedFiles: [SkippedFile] = []
     @Published private(set) var vaultRevision = 0
     @Published var treeOrder: TreeOrder = .title
     @Published var tabs: [NoteTab] = []
@@ -773,6 +774,7 @@ final class AppState: ObservableObject {
                 self.unsavedDrafts = remainingDrafts
                 self.notebooks = listing.notebooks
                 self.notes = listing.notes
+                self.skippedFiles = listing.skipped
                 self.vaultRevision &+= 1
                 self.kanbanOverrides.removeAll()
                 self.isLoadingTree = false
@@ -807,6 +809,7 @@ final class AppState: ObservableObject {
                 self.isVaultMissing = false
                 self.notebooks = []
                 self.notes = []
+                self.skippedFiles = []
                 self.kanbanOverrides.removeAll()
                 self.tabs = []
                 self.selectedTabID = nil
@@ -835,6 +838,7 @@ final class AppState: ObservableObject {
                 guard generation == self.treeReloadGeneration, self.core === core else { return }
                 self.notebooks = listing.notebooks
                 self.notes = listing.notes
+                self.skippedFiles = listing.skipped
                 self.vaultRevision &+= 1
                 self.kanbanOverrides.removeAll()
                 self.isLoadingTree = false
@@ -1719,10 +1723,14 @@ final class AppState: ObservableObject {
     }
 
     func revealNoteInFinder(_ note: NoteSummary) {
+        revealFileInFinder(note.path)
+    }
+
+    func revealFileInFinder(_ path: String) {
         guard let vaultPath else { return }
         let baseURL = URL(fileURLWithPath: vaultPath, isDirectory: true)
-        if !note.path.isEmpty {
-            let directURL = baseURL.appendingPathComponent(note.path, isDirectory: false)
+        if !path.isEmpty {
+            let directURL = baseURL.appendingPathComponent(path, isDirectory: false)
             if FileManager.default.fileExists(atPath: directURL.path) {
                 NSWorkspace.shared.activateFileViewerSelecting([directURL])
                 return
@@ -1771,11 +1779,12 @@ final class AppState: ObservableObject {
     func saveBeforeTermination() -> Bool {
         guard notebookChangeIncludesNote == nil else { return false }
         let isUnavailable = isVaultMissing || vaultFolder != .available
-        if !unsavedDrafts.isEmpty || (isUnavailable && !collectUnsavedDrafts().isEmpty) {
+        if !unsavedDrafts.isEmpty || (isUnavailable && !collectUnsavedDrafts().isEmpty)
+            || editorControllers.values.contains(where: { $0.pendingTitleDraft != nil }) {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "Quit without saving?"
-            alert.informativeText = "Some changes couldn’t be saved because your notes folder is unavailable. To keep them, cancel and choose a notes folder."
+            alert.informativeText = "Some changes couldn’t be saved. Cancel to resolve the issue and keep your changes."
             alert.addButton(withTitle: "Cancel")
             alert.addButton(withTitle: "Quit Without Saving").hasDestructiveAction = true
             return alert.runModal() == .alertSecondButtonReturn

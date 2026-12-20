@@ -396,6 +396,12 @@ impl Engine<'_> {
             let file = self
                 .remote_file(rename.old)?
                 .ok_or_else(|| Error::Changed(rename.old.into()))?;
+            {
+                let _guard = self.vault.lock()?;
+                if self.read_local_bytes(rename.new)?.is_none() {
+                    return Err(Error::Changed(rename.new.into()));
+                }
+            }
             self.remote
                 .move_file(rename.old, rename.new, file.etag.as_deref())?;
             self.report.moved += 1;
@@ -405,7 +411,10 @@ impl Engine<'_> {
             .iter()
             .filter(|rename| rename.side == CaseSide::Local)
         {
-            rename_case_file(self.vault.root(), rename.old, rename.new, |_| Ok(()))?;
+            rename_case_file(self.vault.root(), rename.old, rename.new, |source| {
+                read_file(source)?.ok_or_else(|| Error::Changed(rename.old.into()))?;
+                Ok(())
+            })?;
             self.report.moved += 1;
         }
         for rename in renames {
@@ -551,8 +560,8 @@ impl Engine<'_> {
         let remote = self.remote_file(from)?;
         let new_remote = self.remote_file(to)?;
         let guard = self.vault.lock()?;
-        let local = read_file(&source)?.map(|bytes| normalize_bytes(from, bytes));
-        let new_local = read_file(&destination)?.map(|bytes| normalize_bytes(to, bytes));
+        let local = self.read_local(from)?;
+        let new_local = self.read_local(to)?;
         if movement.local_moved {
             let Some(remote) = remote else {
                 return Ok(false);
@@ -567,9 +576,7 @@ impl Engine<'_> {
             drop(guard);
             self.remote.move_file(from, to, remote.etag.as_deref())?;
             let _guard = self.vault.lock()?;
-            if read_file(&source)?.map(|bytes| normalize_bytes(from, bytes)) != local
-                || read_file(&destination)?.map(|bytes| normalize_bytes(to, bytes)) != new_local
-            {
+            if self.read_local(from)? != local || self.read_local(to)? != new_local {
                 return Err(Error::Changed(to.into()));
             }
             self.checkpoint(to, Some(&base))?;
@@ -599,7 +606,7 @@ impl Engine<'_> {
             .filter(|base| self.listed_unchanged(path, base))
         {
             let _guard = self.vault.lock()?;
-            let local = read_file(&file)?.map(|bytes| normalize_bytes(path, bytes));
+            let local = self.read_local(path)?;
             if local.as_deref() == Some(base) {
                 return self.checkpoint(path, Some(base));
             }
@@ -608,7 +615,7 @@ impl Engine<'_> {
         let remote = self.remote_file(path)?;
         let moved_destination = self.move_destination_exists(movement)?;
         let guard = self.vault.lock()?;
-        let local = read_file(&file)?.map(|bytes| normalize_bytes(path, bytes));
+        let local = self.read_local(path)?;
         let remote_bytes = remote.as_ref().map(|file| file.bytes.as_slice());
         let local_bytes = local.as_deref();
         if local_bytes == remote_bytes {
@@ -714,7 +721,7 @@ impl Engine<'_> {
 
         let remote = self.remote_file(path)?;
         let guard = self.vault.lock()?;
-        let local = read_file(&file)?.map(|bytes| normalize_bytes(path, bytes));
+        let local = self.read_local(path)?;
         let remote_bytes = remote.as_ref().map(|file| file.bytes.as_slice());
         let output = match &pending.resolution {
             Resolution::Merge(bytes) => Some(bytes.as_slice()),
@@ -760,7 +767,7 @@ impl Engine<'_> {
         }
         let remote = self.remote.get(&copy.path)?;
         let guard = self.vault.lock()?;
-        let local = read_file(&destination)?;
+        let local = self.read_local_bytes(&copy.path)?;
         if local.as_deref().is_some_and(|local| local != bytes)
             || remote
                 .as_ref()
@@ -773,7 +780,7 @@ impl Engine<'_> {
             self.write_remote(&copy.path, None, Some(bytes))?;
         }
         let _guard = self.vault.lock()?;
-        if read_file(&destination)? != local {
+        if self.read_local_bytes(&copy.path)? != local {
             return Ok(false);
         }
         if local.is_none() {
@@ -789,7 +796,7 @@ impl Engine<'_> {
         };
         let remote_exists = self.remote.get(to)?.is_some();
         let _guard = self.vault.lock()?;
-        Ok(remote_exists && read_file(&checked(self.vault.root(), to)?)?.is_some())
+        Ok(remote_exists && self.read_local(to)?.is_some())
     }
 
     fn conflict_copy(&self, path: &str, destination: &str, bytes: &[u8]) -> Result<ConflictCopy> {
@@ -847,9 +854,18 @@ impl Engine<'_> {
         Ok(file)
     }
 
+    fn read_local_bytes(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        read_file(&checked(self.vault.root(), path)?)
+    }
+
+    fn read_local(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .read_local_bytes(path)?
+            .map(|bytes| normalize_bytes(path, bytes)))
+    }
+
     fn check_local(&self, path: &str, expected: Option<&[u8]>) -> Result<()> {
-        let current = read_file(&checked(self.vault.root(), path)?)?
-            .map(|bytes| normalize_bytes(path, bytes));
+        let current = self.read_local(path)?;
         if current.as_deref() != expected {
             return Err(Error::Changed(path.into()));
         }
@@ -920,38 +936,55 @@ impl Engine<'_> {
 
     fn checkpoint_index(&self, path: &str, bytes: Option<&[u8]>) -> Result<()> {
         let relative = Path::new(path);
-        if !is_markdown(relative)
-            || ["assets", ".trash", ".notebooks"]
-                .iter()
-                .any(|name| first_component(path).eq_ignore_ascii_case(name))
-        {
+        if !active_note(path) {
             return Ok(());
         }
-        if let Some(bytes) = bytes.filter(|bytes| str::from_utf8(bytes).is_ok()) {
-            match self.vault.read_path(relative) {
-                Ok(note) => {
-                    let state = if note.text.as_bytes() == bytes {
-                        SyncState::Synced
-                    } else {
-                        SyncState::Modified
-                    };
-                    let entry = Entry::from_note(&note, state);
-                    if self.index.get(entry.id)?.as_ref() != Some(&entry) {
-                        self.index.upsert(&entry)?;
-                    }
-                    return Ok(());
-                }
-                Err(notepad_vault::Error::Utf8(_)) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
         let id = note_id(relative);
-        if self
-            .index
-            .get(id)?
-            .is_some_and(|entry| entry.path.as_path() == relative)
-        {
-            self.index.remove(id)?;
+        let previous = self.index.get(id)?;
+        let winner = match self.vault.locate(id) {
+            Ok(winner) => winner,
+            Err(notepad_vault::Error::Missing(_)) => {
+                if previous.is_some() {
+                    self.index.remove(id)?;
+                }
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        match self.vault.read_path(&winner) {
+            Ok(note) => {
+                let other_base;
+                let winner_base = if winner == relative {
+                    bytes
+                } else {
+                    other_base = self.base_file(&portable_path(&winner))?;
+                    other_base.as_deref()
+                };
+                let state = if winner_base == Some(note.text.as_bytes()) {
+                    SyncState::Synced
+                } else {
+                    SyncState::Modified
+                };
+                let entry = Entry::from_note(&note, state);
+                if previous.as_ref() != Some(&entry) {
+                    self.index.upsert(&entry)?;
+                }
+            }
+            Err(notepad_vault::Error::FileIo { source, .. })
+                if winner == relative && source.kind() != io::ErrorKind::NotFound =>
+            {
+                return Err(notepad_vault::Error::FileIo {
+                    path: winner,
+                    source,
+                }
+                .into());
+            }
+            Err(notepad_vault::Error::FileIo { .. } | notepad_vault::Error::FileUtf8 { .. }) => {
+                if previous.is_some() {
+                    self.index.remove(id)?;
+                }
+            }
+            Err(error) => return Err(error.into()),
         }
         Ok(())
     }
@@ -1193,7 +1226,9 @@ pub(crate) fn recover_case_temps(root: &Path) -> Result<()> {
                 root.join(&path).display()
             )));
         }
-        rename_case_temp(&root.join(&path), &root.join(path.with_file_name(new)))?;
+        let source = root.join(&path);
+        read_file(&source)?.ok_or_else(|| Error::Changed(portable_path(&path)))?;
+        rename_case_temp(&source, &root.join(path.with_file_name(new)))?;
     }
     Ok(())
 }
@@ -1237,6 +1272,8 @@ fn has_exact_file(root: &Path, relative: &str) -> Result<bool> {
     validate_path(relative)?;
     let mut parent = root.to_owned();
     let mut names = relative.split('/').peekable();
+    let path_error =
+        |error: io::Error| io::Error::new(error.kind(), format!("{relative}: {error}"));
     'components: while let Some(name) = names.next() {
         let entries = match fs::read_dir(&parent) {
             Err(error)
@@ -1247,12 +1284,12 @@ fn has_exact_file(root: &Path, relative: &str) -> Result<bool> {
             {
                 return Ok(false);
             }
-            result => result?,
+            result => result.map_err(path_error)?,
         };
         for entry in entries {
-            let entry = entry?;
+            let entry = entry.map_err(path_error)?;
             if entry.file_name().to_str() == Some(name) {
-                let kind = entry.file_type()?;
+                let kind = entry.file_type().map_err(path_error)?;
                 if names.peek().is_none() {
                     return Ok(kind.is_file());
                 }
@@ -1319,7 +1356,8 @@ fn checked(root: &Path, path: &str) -> Result<PathBuf> {
     if ignored(path) {
         return Err(Error::Invalid(format!("ignored sync path: {path}")));
     }
-    Ok(vault_fs::checked_path(root, Path::new(path))?)
+    Ok(vault_fs::checked_path(root, Path::new(path))
+        .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))?)
 }
 
 fn state_path(vault: &Vault, name: &str) -> Result<PathBuf> {
@@ -1344,6 +1382,13 @@ fn first_component(path: &str) -> &str {
 fn trash_metadata(path: &str) -> bool {
     first_component(path).eq_ignore_ascii_case(".trash")
         && (path.ends_with(".meta") || path.ends_with(".purged"))
+}
+
+fn active_note(path: &str) -> bool {
+    is_markdown(Path::new(path))
+        && !["assets", ".trash", ".notebooks"]
+            .iter()
+            .any(|name| first_component(path).eq_ignore_ascii_case(name))
 }
 
 /// A notebook definition: `.notebooks/<ULID>.md` directly in that folder.

@@ -229,12 +229,19 @@ pub(crate) fn ignored(path: &str) -> bool {
 
 pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => Ok(Some(fs::read(path)?)),
+        Ok(metadata) if metadata.is_file() => {
+            let bytes = fs::read(path).map_err(|error| {
+                io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+            })?;
+            Ok(Some(bytes))
+        }
         Ok(_) => Err(Error::Invalid(format!(
             "not a regular file: {}",
             path.display()
         ))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
+        Err(error) => {
+            Err(io::Error::new(error.kind(), format!("{}: {error}", path.display())).into())
+        }
     }
 }

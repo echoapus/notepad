@@ -68,6 +68,7 @@ impl From<notepad_vault::Error> for CoreError {
         let message = error.to_string();
         match error {
             Error::Io(error) => error.into(),
+            Error::FileIo { source, .. } => std::io::Error::new(source.kind(), message).into(),
             Error::Missing(_) => Self::NotFound { message },
             Error::InvalidPath(_) | Error::Exists(_) => Self::InvalidInput { message },
             Error::InvalidName(_) => Self::InvalidInput {
@@ -77,7 +78,11 @@ impl From<notepad_vault::Error> for CoreError {
             Error::NotEmpty(_) => Self::InvalidInput {
                 message: "This notebook still has notes. Move or delete them first.".into(),
             },
-            Error::Utf8(_) | Error::Watch(_) | Error::InvalidTrash(_) => Self::Io { message },
+            Error::Utf8(_)
+            | Error::FileUtf8 { .. }
+            | Error::Skipped { .. }
+            | Error::Watch(_)
+            | Error::InvalidTrash(_) => Self::Io { message },
         }
     }
 }

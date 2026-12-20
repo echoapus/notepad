@@ -20,6 +20,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         // App 有自己的分頁；關掉系統視窗分頁，避免 Window 選單重複出現切換分頁的項目。
         NSWindow.allowsAutomaticWindowTabbing = false
+        let center = NotificationCenter.default
+        center.addObserver(
+            self,
+            selector: #selector(windowWillBeginSheet(_:)),
+            name: NSWindow.willBeginSheetNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(windowDidBecomeKey(_:)),
+            name: NSWindow.didBecomeKeyNotification,
+            object: nil
+        )
+    }
+
+    @objc private func windowWillBeginSheet(_ notification: Notification) {
+        guard let parent = notification.object as? NSWindow else { return }
+        Self.allowTerminationForSheets(of: parent)
+        // willBeginSheetNotification 觸發時 sheet 視窗可能尚未掛上，等下一個主執行緒回合再設一次。
+        Task { [weak parent] in
+            guard let parent else { return }
+            Self.allowTerminationForSheets(of: parent)
+        }
+    }
+
+    @objc private func windowDidBecomeKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window.sheetParent != nil else { return }
+        window.preventsApplicationTerminationWhenModal = false
+    }
+
+    private static func allowTerminationForSheets(of parent: NSWindow) {
+        parent.attachedSheet?.preventsApplicationTerminationWhenModal = false
+        for sheet in parent.sheets {
+            sheet.preventsApplicationTerminationWhenModal = false
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

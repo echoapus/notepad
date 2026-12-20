@@ -99,7 +99,10 @@ pub fn walk(root: &Path, exclude: &[&str]) -> io::Result<Vec<(PathBuf, bool)>> {
         exclude: &[&str],
         entries: &mut Vec<(PathBuf, bool)>,
     ) -> io::Result<()> {
-        for entry in fs::read_dir(root.join(relative))? {
+        let directory = root.join(relative);
+        for entry in fs::read_dir(&directory).map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", directory.display()))
+        })? {
             let entry = entry?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
@@ -109,10 +112,17 @@ pub fn walk(root: &Path, exclude: &[&str]) -> io::Result<Vec<(PathBuf, bool)>> {
             {
                 continue;
             }
-            let kind = entry.file_type()?;
+            let path = relative.join(name);
+            let path_error = |error: io::Error| {
+                io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+            };
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(path_error(error)),
+            };
             if kind.is_file() || kind.is_dir() {
-                let path = relative.join(name);
-                checked_path(root, &path)?;
+                checked_path(root, &path).map_err(path_error)?;
                 if kind.is_dir() {
                     visit(root, &path, exclude, entries)?;
                 }

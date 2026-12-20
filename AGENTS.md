@@ -8,6 +8,7 @@ macOS／iOS／Windows Markdown 筆記 App，Rust 核心＋SwiftUI（Apple）／T
 
 - 設計依據：`docs/ARCHITECTURE.md`（唯一真相來源）；需求：`docs/RFP.md`
 - 分工（2026-12-20 起）：程式與文件由 Codex 和 agy 撰寫，並互相審查：Codex 寫的由 agy 審，agy 寫的由 Codex 審。審查者只有唯讀權限；發現的問題由原作者修正，再由同一位審查者複查
+- 有兩項以上可獨立的工作時，Codex 和 agy 同時進行，各自負責不重疊的檔案；兩邊都寫完後再同時互審
 - Claude 只負責指揮：釐清需求、拆分與派工、判斷審查意見、維護本檔規則、新增依賴，以及在使用者要求時編譯、commit 與 push。Claude 不寫也不修改程式，小修正也派工
 - 開發與驗證規則見 `docs/WORKPLAN.md`
 - Rust workspace 在 `core/`：`cd core && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`

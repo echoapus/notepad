@@ -131,6 +131,7 @@ struct SidebarView: View {
     @EnvironmentObject private var appState: AppState
     @AppStorage("notepad.sidebar.collapsedIDs") private var collapsedJSON = "[]"
     @State private var kanbanOnly = false
+    @State private var showSkippedFiles = false
     @State private var treeSelection: SidebarTreeRow?
 
     @State private var filterText = ""
@@ -141,6 +142,50 @@ struct SidebarView: View {
     @FocusState private var isListFocused: Bool
     @Environment(\.controlActiveState) private var controlActiveState
     @FocusState private var isSearchFocused: Bool
+
+    private var skippedFilesNotice: some View {
+        Button {
+            showSkippedFiles = true
+        } label: {
+            Label(
+                appState.skippedFiles.count == 1 ? "1 file couldn’t be opened" : "\(appState.skippedFiles.count) files couldn’t be opened",
+                systemImage: "exclamationmark.triangle"
+            )
+                .font(.caption)
+                .foregroundStyle(Color("SidebarMuted"))
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showSkippedFiles) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(appState.skippedFiles, id: \.path) { file in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(file.path)
+                                .font(.callout)
+                                .textSelection(.enabled)
+                            Text(skippedReason(file.reason))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("Show in Finder") {
+                                appState.revealFileInFinder(file.path)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            .frame(width: 340, height: min(320, CGFloat(appState.skippedFiles.count) * 100))
+        }
+    }
+
+    private func skippedReason(_ reason: SkipReason) -> String {
+        switch reason {
+        case .notUtf8: return "Not UTF-8"
+        case .unreadable: return "Could not read file"
+        case .duplicate: return "Duplicate note ID"
+        }
+    }
 
     private var trimmedFilter: String {
         filterText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -166,6 +211,9 @@ struct SidebarView: View {
                 }
             } else {
                 noteList
+            }
+            if !appState.skippedFiles.isEmpty {
+                skippedFilesNotice
             }
             HStack(spacing: 4) {
                 trashButton

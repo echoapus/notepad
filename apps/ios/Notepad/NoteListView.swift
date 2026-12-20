@@ -12,6 +12,7 @@ struct NoteListView: View {
     let openTodo: () -> Void
     let openCalendar: () -> Void
     @State private var scope: NoteListScope = .all
+    @State private var showSkippedFiles = false
     @State private var nameRequest: NameRequest?
     @State private var name = ""
     @State private var isNaming = false
@@ -23,6 +24,49 @@ struct NoteListView: View {
     @FocusState private var isSearchFocused: Bool
     @State private var noteAction: NoteActionRequest?
     @State private var newNoteTitle = ""
+
+    private var skippedFilesNotice: some View {
+        Button {
+            showSkippedFiles = true
+        } label: {
+            Label(
+                model.skippedFiles.count == 1 ? "1 file couldn’t be opened" : "\(model.skippedFiles.count) files couldn’t be opened",
+                systemImage: "exclamationmark.triangle"
+            )
+                .font(.footnote)
+                .foregroundStyle(Color("SidebarMuted"))
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, 8)
+        .popover(isPresented: $showSkippedFiles) {
+            NavigationStack {
+                List(model.skippedFiles, id: \.path) { file in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(file.path)
+                        Text(skippedReason(file.reason))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .navigationTitle("Skipped Files")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showSkippedFiles = false }
+                    }
+                }
+            }
+            .frame(minWidth: 280, minHeight: 240)
+        }
+    }
+
+    private func skippedReason(_ reason: SkipReason) -> String {
+        switch reason {
+        case .notUtf8: return "Not UTF-8"
+        case .unreadable: return "Could not read file"
+        case .duplicate: return "Duplicate note ID"
+        }
+    }
 
     var body: some View {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -60,6 +104,9 @@ struct NoteListView: View {
                 searchField
                     .padding(.horizontal, 20)
                     .padding(.bottom, 8)
+                if !model.skippedFiles.isEmpty {
+                    skippedFilesNotice
+                }
             }
             .background(Color("SidebarBackground"))
         }

@@ -106,7 +106,7 @@ fn moves_cards_with_subitems_after_an_unterminated_last_line() {
     board.move_card(0, 0, 1, 1, true).unwrap();
     assert_eq!(
         board.into_text().unwrap(),
-        format!("{HEADER}## 待辦\n- [ ] 保留\n## 完成\n- [x] 已完成\n- [x] 搬移\n  - 子項\n\n")
+        format!("{HEADER}## 待辦\n\n- [ ] 保留\n## 完成\n- [x] 已完成\n- [x] 搬移\n  - 子項\n")
     );
 }
 
@@ -243,4 +243,179 @@ fn card_details_ignore_text_outside_the_item() {
         .map(Card::has_details)
         .collect();
     assert_eq!(details, [false, true, false]);
+}
+
+#[test]
+fn preserves_column_separator_blank_line_when_adding_and_moving_cards() {
+    let text = format!("{HEADER}## A\n- [ ] one\n\n## B\n");
+    let mut board = Board::parse(&text).unwrap();
+    board.add_card(0, "two").unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## A\n- [ ] one\n- [ ] two\n\n## B\n")
+    );
+
+    let empty = format!("{HEADER}## A\n\n## B\n");
+    let mut board = Board::parse(&empty).unwrap();
+    board.add_card(0, "one").unwrap();
+    let with_one = board.into_text().unwrap();
+    assert_eq!(with_one, format!("{HEADER}## A\n\n- [ ] one\n\n## B\n"));
+
+    let mut board = Board::parse(&with_one).unwrap();
+    board.add_card(0, "two").unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## A\n\n- [ ] one\n- [ ] two\n\n## B\n")
+    );
+
+    let text = format!("{HEADER}## A\n- [ ] one\n\n## B\n- [ ] two");
+    let mut board = Board::parse(&text).unwrap();
+    board.move_card(1, 0, 0, 1, false).unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## A\n- [ ] one\n- [ ] two\n\n## B\n")
+    );
+
+    let text = format!("{HEADER}## A\n\n## B\n- [ ] one\n");
+    let mut board = Board::parse(&text).unwrap();
+    board.move_card(1, 0, 0, 0, false).unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## A\n\n- [ ] one\n\n## B\n")
+    );
+}
+
+#[test]
+fn does_not_add_or_accumulate_blank_lines_across_edits() {
+    let tight = format!("{HEADER}## A\n- [ ] one\n## B\n");
+    let mut board = Board::parse(&tight).unwrap();
+    board.add_card(0, "two").unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## A\n- [ ] one\n- [ ] two\n## B\n")
+    );
+
+    let tight_empty = format!("{HEADER}## A\n## B\n");
+    let mut board = Board::parse(&tight_empty).unwrap();
+    board.add_card(0, "one").unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## A\n- [ ] one\n## B\n")
+    );
+
+    let mut text = TEMPLATE.to_owned();
+    let settled = format!("{HEADER}## To Do\n\n\n## In Progress\n\n\n## Done\n");
+    for iteration in 0..3 {
+        let mut board = Board::parse(&text).unwrap();
+        board.add_card(0, "task").unwrap();
+        text = board.into_text().unwrap();
+        let expected_after_add = if iteration == 0 {
+            format!("{HEADER}## To Do\n\n- [ ] task\n\n## In Progress\n\n## Done\n")
+        } else {
+            format!("{HEADER}## To Do\n\n- [ ] task\n\n## In Progress\n\n\n## Done\n")
+        };
+        assert_eq!(text, expected_after_add);
+
+        let mut board = Board::parse(&text).unwrap();
+        board.move_card(0, 0, 1, 0, false).unwrap();
+        text = board.into_text().unwrap();
+        assert_eq!(
+            text,
+            format!("{HEADER}## To Do\n\n\n## In Progress\n\n- [ ] task\n\n## Done\n")
+        );
+
+        let mut board = Board::parse(&text).unwrap();
+        board.delete_card(1, 0).unwrap();
+        text = board.into_text().unwrap();
+        assert_eq!(text, settled);
+    }
+
+    let loose = format!("{HEADER}## A\n- [ ] one\n\n- [ ] two\n\n## B\n- [ ] three\n\n## C\n");
+    let mut board = Board::parse(&loose).unwrap();
+    board.move_card(0, 0, 1, 1, false).unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## A\n\n- [ ] two\n\n## B\n- [ ] three\n- [ ] one\n\n## C\n")
+    );
+}
+
+#[test]
+fn preserves_continuations_tails_code_blocks_and_unmodified_bytes() {
+    let text = concat!(
+        "---\nkanban: true\n---\n",
+        "## A\n",
+        "- [ ] one\n",
+        "  - sub\n\n",
+        "loose paragraph\n\n",
+        "```\n## not a column\n```\n\n",
+        "## B\n",
+        "- [ ] last",
+    );
+    assert_eq!(Board::parse(text).unwrap().into_text().unwrap(), text);
+
+    let mut board = Board::parse(text).unwrap();
+    board.add_card(0, "two").unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        concat!(
+            "---\nkanban: true\n---\n",
+            "## A\n",
+            "- [ ] one\n",
+            "  - sub\n\n",
+            "loose paragraph\n\n",
+            "```\n## not a column\n```\n",
+            "- [ ] two\n\n",
+            "## B\n",
+            "- [ ] last",
+        )
+    );
+}
+
+#[test]
+fn does_not_delete_user_authored_blank_lines_on_move_or_delete() {
+    let text = format!("{HEADER}## A\n- [ ] one\n \t\n\n- [ ] two\n\n## B\n");
+    let mut board = Board::parse(&text).unwrap();
+    board.move_card(0, 1, 1, 0, false).unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## A\n- [ ] one\n \t\n\n\n## B\n- [ ] two\n")
+    );
+
+    let mut board = Board::parse(&text).unwrap();
+    board.delete_card(0, 1).unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## A\n- [ ] one\n \t\n\n\n## B\n")
+    );
+}
+
+#[test]
+fn keeps_inter_card_blank_lines_in_place_without_adding_heading_separator() {
+    let text = format!("{HEADER}## A\n- [ ] one\n\n- [ ] two\n## B\n");
+    let mut board = Board::parse(&text).unwrap();
+    board.move_card(0, 0, 0, 1, false).unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## A\n\n- [ ] two\n- [ ] one\n## B\n")
+    );
+}
+
+#[test]
+fn treats_only_ascii_spaces_and_tabs_as_blank_lines() {
+    let empty_with_nbsp = format!("{HEADER}## A\n\u{00A0}\n## B\n");
+    let mut board = Board::parse(&empty_with_nbsp).unwrap();
+    board.add_card(0, "one").unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## A\n\u{00A0}\n- [ ] one\n## B\n")
+    );
+
+    let card_with_nbsp = format!("{HEADER}## A\n- [ ] one\n\u{00A0}\n## B\n");
+    let mut board = Board::parse(&card_with_nbsp).unwrap();
+    assert!(board.columns[0].cards[0].has_details());
+    board.add_card(0, "two").unwrap();
+    assert_eq!(
+        board.into_text().unwrap(),
+        format!("{HEADER}## A\n- [ ] one\n\u{00A0}\n- [ ] two\n## B\n")
+    );
 }

@@ -16,6 +16,7 @@ final class AppModel: ObservableObject {
     weak var activeEditor: NoteEditorController?
     @Published private(set) var notebooks: [NotebookInfo] = []
     @Published private(set) var notes: [NoteSummary] = []
+    @Published private(set) var skippedFiles: [SkippedFile] = []
     @Published var selectedNoteID: String? = UserDefaults.standard.string(forKey: "selectedNoteID") {
         didSet {
             UserDefaults.standard.set(selectedNoteID, forKey: "selectedNoteID")
@@ -95,6 +96,7 @@ final class AppModel: ObservableObject {
             if let recoveryError { report(recoveryError) }
             notebooks = listing.notebooks
             notes = listing.notes
+            skippedFiles = listing.skipped
             vaultPath = path
             if let selectedNoteID, summary(id: selectedNoteID) == nil {
                 self.selectedNoteID = nil
@@ -494,6 +496,7 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 self.notebooks = listing.notebooks
                 self.notes = listing.notes
+                self.skippedFiles = listing.skipped
                 switch todoResult {
                 case .success(let todos): self.todos = todos
                 case .failure(let error): self.report(error)

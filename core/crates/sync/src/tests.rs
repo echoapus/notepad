@@ -1411,6 +1411,156 @@ fn case_insensitive_sync_ignores_remote_case_temps_with_lowercase_hex() {
 }
 
 #[test]
+fn duplicate_and_non_utf8_notes_sync_as_separate_files() {
+    use notepad_vault::SkipReason;
+
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    let path = format!("{id}.md");
+    let original = pair.remote_bytes(&path);
+    let copy = format!("copy/{path}");
+    let bad = "bad.md";
+    fs::create_dir(pair.a.root().join("copy")).unwrap();
+    fs::write(pair.a.root().join(&copy), b"copy\n").unwrap();
+    fs::write(pair.a.root().join(bad), [0xff]).unwrap();
+
+    sync(&pair.a, &pair.remote).unwrap();
+    assert_eq!(pair.remote_bytes(&copy), b"copy\n");
+    assert_eq!(pair.remote_bytes(bad), [0xff]);
+    sync(&pair.b, &pair.remote).unwrap();
+    assert_eq!(fs::read(pair.b.root().join(&copy)).unwrap(), b"copy\n");
+    assert_eq!(fs::read(pair.b.root().join(bad)).unwrap(), [0xff]);
+
+    fs::write(pair.b.root().join(&copy), b"edited copy\n").unwrap();
+    fs::write(pair.b.root().join(bad), [0xfe]).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    for vault in [&pair.a, &pair.b] {
+        assert_eq!(fs::read(vault.root().join(&path)).unwrap(), original);
+        assert_eq!(
+            fs::read(vault.root().join(&copy)).unwrap(),
+            b"edited copy\n"
+        );
+        assert_eq!(fs::read(vault.root().join(bad)).unwrap(), [0xfe]);
+        let (notes, skipped) = vault.scan_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].path, Path::new(&path));
+        assert_eq!(skipped.len(), 2);
+        assert!(skipped
+            .iter()
+            .any(|file| file.path == Path::new(&copy) && file.reason == SkipReason::Duplicate));
+        assert!(skipped
+            .iter()
+            .any(|file| file.path == Path::new(bad) && file.reason == SkipReason::NotUtf8));
+        let entries = Index::open(vault).unwrap().entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, Path::new(&path));
+        assert_eq!(entries[0].sync_state, SyncState::Synced);
+    }
+
+    // If the winner becomes invalid, its readable duplicate must not enter the index.
+    fs::write(pair.a.root().join(&path), [0xfd]).unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    for vault in [&pair.a, &pair.b] {
+        assert!(Index::open(vault).unwrap().entries().unwrap().is_empty());
+        assert_eq!(fs::read(vault.root().join(&path)).unwrap(), [0xfd]);
+        assert_eq!(
+            fs::read(vault.root().join(&copy)).unwrap(),
+            b"edited copy\n"
+        );
+    }
+
+    // Removing the winner promotes the already synced duplicate.
+    fs::remove_file(pair.a.root().join(&path)).unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    for vault in [&pair.a, &pair.b] {
+        let entries = Index::open(vault).unwrap().entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, Path::new(&copy));
+        assert_eq!(entries[0].sync_state, SyncState::Synced);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_local_note_is_never_synced_as_a_deletion() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    let path = format!("{id}.md");
+    let local = pair.a.root().join(&path);
+    let original = pair.remote_bytes(&path);
+    // This path sorts before any generated ULID, so it completes before the error.
+    fs::write(pair.a.root().join("0.md"), b"finished\n").unwrap();
+    fs::set_permissions(&local, fs::Permissions::from_mode(0)).unwrap();
+    if fs::read(&local).is_err() {
+        let error = sync(&pair.a, &pair.remote).unwrap_err();
+        assert!(error.to_string().contains(&path));
+        assert_eq!(pair.remote_bytes(&path), original);
+        assert!(local.exists());
+        assert_eq!(pair.remote_bytes("0.md"), b"finished\n");
+        assert_eq!(
+            fs::read(pair.a.root().join(".notepad/base/0.md")).unwrap(),
+            b"finished\n"
+        );
+    }
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(local).unwrap(), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_local_file_blocks_moves_in_either_direction() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for case_rename in [false, true] {
+        for local_moved in [false, true] {
+            let pair = Fixture::new();
+            let id = pair.seed("original\n");
+            let old = format!("{id}.md");
+            let new = if case_rename {
+                format!("{id}.MD")
+            } else {
+                format!("folder/{old}")
+            };
+            let remote_root = pair.remote.local_root().unwrap();
+            let moved_root = if local_moved {
+                pair.a.root()
+            } else {
+                remote_root
+            };
+            fs::create_dir_all(moved_root.join(&new).parent().unwrap()).unwrap();
+            rename_on_disk(moved_root, &old, &new);
+            let local_path = if local_moved { &new } else { &old };
+            let remote_path = if local_moved { &old } else { &new };
+            let local = pair.a.root().join(local_path);
+            let original = fs::read(&local).unwrap();
+            fs::set_permissions(&local, fs::Permissions::from_mode(0)).unwrap();
+            if fs::read(&local).is_err() {
+                let error = if case_rename {
+                    sync_case_insensitive(&pair.a, &pair.remote).unwrap_err()
+                } else {
+                    sync(&pair.a, &pair.remote).unwrap_err()
+                };
+                assert!(error.to_string().contains(local_path.as_str()));
+                assert!(has_spelling(pair.a.root(), local_path));
+                assert!(has_spelling(remote_root, remote_path));
+                assert_eq!(pair.remote_bytes(remote_path), original);
+                assert_eq!(
+                    fs::read(pair.a.root().join(".notepad/base").join(&old)).unwrap(),
+                    original
+                );
+            }
+            fs::set_permissions(&local, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(fs::read(local).unwrap(), original);
+        }
+    }
+}
+
+#[test]
 fn case_renamed_markdown_with_invalid_utf8_does_not_abort_the_batch() {
     for local_moved in [false, true] {
         let pair = Fixture::new();

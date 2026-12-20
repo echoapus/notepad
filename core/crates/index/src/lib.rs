@@ -1,10 +1,13 @@
 //! Disposable SQLite index for the local vault.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use notepad_vault::{canonical_id, portable_path, Note, NoteId, Vault};
+use notepad_vault::{
+    canonical_id, note_id, portable_path, Note, NoteId, SkipReason, SkippedFile, Vault,
+};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
@@ -139,11 +142,49 @@ pub struct Index(Connection);
 
 impl Index {
     pub fn open(vault: &Vault) -> Result<Self> {
+        let guard = vault.lock()?;
+        Self::open_locked(vault, &guard)
+    }
+
+    pub fn open_locked(vault: &Vault, _guard: &std::fs::File) -> Result<Self> {
+        match Self::open_database(vault) {
+            Err(Error::Sql(rusqlite::Error::SqliteFailure(error, _)))
+                if matches!(
+                    error.code,
+                    rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+                ) =>
+            {
+                for suffix in ["-wal", "-shm", "-journal", ""] {
+                    let relative = format!("{INDEX_PATH}{suffix}");
+                    let path = notepad_vault::fs::checked_path(vault.root(), Path::new(&relative))?;
+                    notepad_vault::fs::remove_file(&path)?;
+                }
+                let mut index = Self::open_database(vault)?;
+                index.rebuild_from_vault(vault)?;
+                Ok(index)
+            }
+            result => result,
+        }
+    }
+
+    fn open_database(vault: &Vault) -> Result<Self> {
         let path = notepad_vault::fs::checked_path(vault.root(), Path::new(INDEX_PATH))?;
         let mut connection = Connection::open(path)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i32 =
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(Error::UnsupportedSchema(version));
+        }
+        let check: String =
+            transaction.pragma_query_value(None, "quick_check", |row| row.get(0))?;
+        if check != "ok" {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some(check),
+            )
+            .into());
+        }
         match version {
             SCHEMA_VERSION => {}
             ..SCHEMA_VERSION => {
@@ -175,23 +216,16 @@ impl Index {
     }
 
     /// Reconstruct the cache from active notes with unknown sync state.
-    pub fn rebuild_from_vault(&mut self, vault: &Vault) -> Result<()> {
+    pub fn rebuild_from_vault(&mut self, vault: &Vault) -> Result<Vec<SkippedFile>> {
         self.refresh(vault, |_| SyncState::Unknown)
     }
 
-    pub fn refresh(&mut self, vault: &Vault, state: impl Fn(&Note) -> SyncState) -> Result<()> {
-        let transaction = self.0.transaction()?;
-        transaction.execute("DELETE FROM notes", [])?;
-        let mut ids = BTreeSet::new();
-        for (path, _) in vault.note_files()? {
-            let note = vault.read_path(&path)?;
-            if !ids.insert(note.id) {
-                return Err(notepad_vault::Error::Exists(path).into());
-            }
-            Self::write(&transaction, &Entry::from_note(&note, state(&note)))?;
-        }
-        transaction.commit()?;
-        Ok(())
+    pub fn refresh(
+        &mut self,
+        vault: &Vault,
+        state: impl Fn(&Note) -> SyncState,
+    ) -> Result<Vec<SkippedFile>> {
+        self.update_from_vault(vault, false, |note, _| Entry::from_note(note, state(note)))
     }
 
     /// Update the cache while reusing entries whose path and modification time match.
@@ -200,46 +234,80 @@ impl Index {
         &mut self,
         vault: &Vault,
         state: impl Fn(&Entry, Option<&Entry>) -> SyncState,
-    ) -> Result<()> {
+    ) -> Result<Vec<SkippedFile>> {
+        self.update_from_vault(vault, true, |note, previous| {
+            let mut entry = Entry::from_note(note, SyncState::Unknown);
+            entry.sync_state = state(&entry, previous);
+            entry
+        })
+    }
+
+    fn update_from_vault(
+        &mut self,
+        vault: &Vault,
+        reuse: bool,
+        entry_for: impl Fn(&Note, Option<&Entry>) -> Entry,
+    ) -> Result<Vec<SkippedFile>> {
         let transaction = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !reuse {
+            transaction.execute("DELETE FROM notes", [])?;
+        }
         let mut remaining: BTreeMap<_, _> = Self::read_entries(&transaction)?
             .into_iter()
             .map(|entry| (entry.path.clone(), entry))
             .collect();
         let mut ids = BTreeSet::new();
-        for (path, modified) in vault.note_files()? {
-            let previous = remaining.remove(&path);
+        let mut skipped = Vec::new();
+        for path in vault.note_paths()? {
+            let id = note_id(&path);
+            let previous = remaining.get(&path);
             // shortcut: same-mtime edits go unseen until mtime changes, track file change times if needed.
-            if let Some(entry) = previous
-                .as_ref()
-                .filter(|entry| entry.modified == modified_millis(modified))
+            if !ids.contains(&id)
+                && previous.is_some_and(|entry| {
+                    std::fs::metadata(vault.root().join(&path))
+                        .and_then(|metadata| metadata.modified())
+                        .is_ok_and(|modified| entry.modified == modified_millis(modified))
+                })
             {
-                if !ids.insert(entry.id) {
-                    return Err(notepad_vault::Error::Exists(path).into());
-                }
+                ids.insert(id);
+                remaining.remove(&path);
                 continue;
             }
-            let note = vault.read_path(&path)?;
-            if !ids.insert(note.id) {
-                return Err(notepad_vault::Error::Exists(path).into());
+            let result = vault.read_path(&path);
+            if matches!(&result, Err(notepad_vault::Error::FileIo { source, .. }) if source.kind() == io::ErrorKind::NotFound)
+            {
+                continue;
             }
-            let mut entry = Entry::from_note(&note, SyncState::Unknown);
-            entry.sync_state = state(&entry, previous.as_ref());
-            // Another note's stale row may still hold this path (paths are unique).
-            transaction.execute(
-                "DELETE FROM notes WHERE path=?1 AND id<>?2",
-                [portable_path(&path), note.id.to_string()],
-            )?;
-            Self::write(&transaction, &entry)?;
+            let reason = if !ids.insert(id) {
+                SkipReason::Duplicate
+            } else {
+                match result {
+                    Ok(note) => {
+                        let entry = entry_for(&note, previous);
+                        // Another note's stale row may still hold this path (paths are unique).
+                        transaction.execute(
+                            "DELETE FROM notes WHERE path=?1 AND id<>?2",
+                            [portable_path(&path), id.to_string()],
+                        )?;
+                        Self::write(&transaction, &entry)?;
+                        remaining.remove(&path);
+                        continue;
+                    }
+                    Err(notepad_vault::Error::FileIo { .. }) => SkipReason::Unreadable,
+                    Err(notepad_vault::Error::FileUtf8 { .. }) => SkipReason::NotUtf8,
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            skipped.push(SkippedFile { path, reason });
         }
         // A moved note may still have the same ID after its path has been updated.
         for path in remaining.keys() {
             transaction.execute("DELETE FROM notes WHERE path=?1", [portable_path(path)])?;
         }
         transaction.commit()?;
-        Ok(())
+        Ok(skipped)
     }
 
     pub fn upsert(&self, entry: &Entry) -> Result<()> {
@@ -335,7 +403,7 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
-    fn incremental_refresh_rejects_duplicate_ids_and_rolls_back() -> Result<()> {
+    fn incremental_refresh_skips_duplicate_ids() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let vault = Vault::open(directory.path())?;
         let duplicate_folder = PathBuf::from("a");
@@ -347,11 +415,57 @@ mod tests {
 
         let duplicate = duplicate_folder.join(format!("{id}.md"));
         fs::write(vault.root().join(&duplicate), "# 修訂\n")?;
-        assert!(matches!(
-            index.sync_with_vault(&vault, |_, _| SyncState::Modified),
-            Err(Error::Vault(notepad_vault::Error::Exists(path))) if path == duplicate
-        ));
+        assert_eq!(
+            index.sync_with_vault(&vault, |_, _| SyncState::Modified)?,
+            vec![SkippedFile {
+                path: duplicate,
+                reason: notepad_vault::SkipReason::Duplicate,
+            }]
+        );
         assert_eq!(index.entries()?, vec![initial]);
+        Ok(())
+    }
+
+    #[test]
+    fn equal_depth_duplicates_use_path_order_even_if_winner_is_bad() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::open(directory.path())?;
+        let id = NoteId::generate();
+        for folder in ["b", "a"] {
+            fs::create_dir(vault.root().join(folder))?;
+            fs::write(vault.root().join(folder).join(format!("{id}.md")), folder)?;
+        }
+        let winner = PathBuf::from(format!("a/{id}.md"));
+        let mut index = Index::open(&vault)?;
+        assert_eq!(index.rebuild_from_vault(&vault)?.len(), 1);
+        assert_eq!(index.get(id)?.unwrap().path, winner);
+        assert_eq!(vault.read_note(id)?.path, winner);
+
+        let modified = fs::metadata(vault.root().join(&winner))?.modified()?;
+        fs::write(vault.root().join(&winner), [0xff])?;
+        fs::File::options()
+            .write(true)
+            .open(vault.root().join(&winner))?
+            .set_modified(modified + Duration::from_secs(2))?;
+        let skipped = index.sync_with_vault(&vault, |_, _| SyncState::Modified)?;
+        let duplicate = PathBuf::from("b").join(format!("{id}.md"));
+        assert_eq!(
+            skipped,
+            vec![
+                SkippedFile {
+                    path: winner.clone(),
+                    reason: SkipReason::NotUtf8,
+                },
+                SkippedFile {
+                    path: duplicate.clone(),
+                    reason: SkipReason::Duplicate,
+                },
+            ]
+        );
+        assert!(index.get(id)?.is_none());
+        assert!(vault.save_note(id, "changed").is_err());
+        assert_eq!(fs::read(vault.root().join(winner))?, [0xff]);
+        assert_eq!(fs::read(vault.root().join(duplicate))?, b"b");
         Ok(())
     }
 
@@ -462,6 +576,48 @@ mod tests {
         index.rebuild_from_vault(&vault)?;
         assert_eq!(index.entries()?, entries);
         assert_eq!(entries[0].id, keep);
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_header_and_page_are_rebuilt() -> Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+
+        for corrupt_header in [true, false] {
+            let directory = tempfile::tempdir()?;
+            let vault = Vault::open(directory.path())?;
+            let id = vault.create_note("Keep", None)?;
+            let mut index = Index::open(&vault)?;
+            index.rebuild_from_vault(&vault)?;
+            let page_size: u64 = index
+                .0
+                .pragma_query_value(None, "page_size", |row| row.get(0))?;
+            let root_page: u64 = index.0.query_row(
+                "SELECT rootpage FROM sqlite_schema WHERE name='notes'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert!(root_page > 1);
+            drop(index);
+
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .open(vault.root().join(INDEX_PATH))?;
+            let offset = if corrupt_header {
+                0
+            } else {
+                (root_page - 1) * page_size
+            };
+            file.seek(SeekFrom::Start(offset))?;
+            file.write_all(&[0; 16])?;
+            drop(file);
+            let base = vault.root().join(".notepad/base");
+            fs::create_dir_all(&base)?;
+            fs::write(base.join("keep"), b"base")?;
+            let index = Index::open(&vault)?;
+            assert_eq!(index.get(id)?.unwrap().title, "Keep");
+            assert_eq!(fs::read(base.join("keep"))?, b"base");
+        }
         Ok(())
     }
 

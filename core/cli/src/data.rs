@@ -122,8 +122,12 @@ fn new_note(vault: &Vault, title: &str, notebook: Option<NoteId>) -> Result<()> 
 }
 
 fn list_notebooks(vault: &Vault) -> Result<()> {
-    for notebook in vault.list_notebooks()? {
+    let (notebooks, skipped) = vault.scan_notebooks()?;
+    for notebook in notebooks {
         println!("{}  {}", notebook.id, notebook.title);
+    }
+    for file in skipped {
+        eprintln!("{}: {}", file.path.display(), file.reason);
     }
     Ok(())
 }
@@ -131,13 +135,13 @@ fn list_notebooks(vault: &Vault) -> Result<()> {
 fn list(vault: &Vault) -> Result<()> {
     let notes = {
         let _guard = vault.lock()?;
-        let mut index = Index::open(vault)?;
+        let mut index = Index::open_locked(vault, &_guard)?;
         let cached: BTreeMap<_, _> = index
             .entries()?
             .into_iter()
             .map(|entry| (entry.id, entry))
             .collect();
-        index.refresh(vault, |note| {
+        let skipped = index.refresh(vault, |note| {
             let current = Entry::from_note(note, SyncState::Unknown);
             cached
                 .get(&note.id)
@@ -146,6 +150,9 @@ fn list(vault: &Vault) -> Result<()> {
                 })
                 .map_or(SyncState::Unknown, |entry| entry.sync_state)
         })?;
+        for file in skipped {
+            eprintln!("{}: {}", file.path.display(), file.reason);
+        }
 
         index.list(TreeOrder::Title)?
     };
@@ -154,7 +161,11 @@ fn list(vault: &Vault) -> Result<()> {
     for note in &notes {
         groups.entry(&note.notebook).or_default().push(note);
     }
-    for notebook in vault.list_notebooks()? {
+    let (notebooks, skipped) = vault.scan_notebooks()?;
+    for file in skipped {
+        eprintln!("{}: {}", file.path.display(), file.reason);
+    }
+    for notebook in notebooks {
         println!("{}/", notebook.title);
         for note in groups
             .remove(notebook.id.to_string().as_str())

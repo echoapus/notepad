@@ -56,6 +56,7 @@ pub struct Board<'a> {
 pub struct Column<'a> {
     header: Block<'a>,
     pub cards: Vec<Card<'a>>,
+    trailing: &'a str,
 }
 
 pub struct Card<'a>(Block<'a>);
@@ -104,6 +105,34 @@ impl<'a> Column<'a> {
         self.cards.get_mut(index).ok_or(Error::OutOfRange)
     }
 
+    fn insert_card(&mut self, index: usize, card: Card<'a>) {
+        if self.cards.is_empty()
+            && self.header.rest.is_empty()
+            && self.header.tail.is_empty()
+            && !self.trailing.is_empty()
+        {
+            if let Some(first_blank) = self
+                .trailing
+                .split_inclusive('\n')
+                .next()
+                .filter(|line| line.ends_with('\n'))
+            {
+                let rest = &self.trailing[first_blank.len()..];
+                if rest.is_empty() {
+                    self.header.tail = if first_blank.ends_with("\r\n") {
+                        Cow::Borrowed("\r\n")
+                    } else {
+                        Cow::Borrowed("\n")
+                    };
+                } else {
+                    self.header.tail = Cow::Borrowed(first_blank);
+                    self.trailing = rest;
+                }
+            }
+        }
+        self.cards.insert(index, card);
+    }
+
     /// Removes a card, leaving the text that follows it with the preceding block.
     fn remove_card(&mut self, index: usize) -> Card<'a> {
         let mut card = self.cards.remove(index);
@@ -134,7 +163,10 @@ impl Card<'_> {
 
     /// The card has nested lines that `text` leaves out.
     pub fn has_details(&self) -> bool {
-        !self.0.rest.trim().is_empty()
+        self.0
+            .rest
+            .split_inclusive('\n')
+            .any(|line| !is_blank_line(line))
     }
 
     pub fn links(&self) -> Vec<String> {
@@ -179,26 +211,23 @@ fn line_text(line: &str) -> &str {
         .unwrap_or(line)
 }
 
+fn is_blank_line(line: &str) -> bool {
+    line_text(line)
+        .bytes()
+        .all(|byte| matches!(byte, b' ' | b'\t'))
+}
+
 /// Length of the part of `rest` that belongs to the card. `item_len` is where its list item ends.
-/// Blank lines before unrelated text stay with that text, so it cannot join another card.
+/// Trailing blank lines stay in `tail` so they remain at their position rather than moving with the card.
 fn card_rest_len(rest: &str, item_len: usize) -> usize {
-    let line_end = |from: usize| {
-        rest[from..]
-            .find('\n')
-            .map_or(rest.len(), |newline| from + newline + 1)
-    };
     let end = if item_len == 0 || rest[..item_len].ends_with('\n') {
         item_len
     } else {
-        line_end(item_len)
+        rest[item_len..]
+            .find('\n')
+            .map_or(rest.len(), |newline| item_len + newline + 1)
     };
-    if rest[end..].trim().is_empty() {
-        return rest.len();
-    }
-    match rest[..end].trim_end().len() {
-        0 => 0,
-        len => line_end(len),
-    }
+    split_trailing_blanks(&rest[..end]).0.len()
 }
 
 fn single_line(text: &str) -> Result<()> {
@@ -207,6 +236,19 @@ fn single_line(text: &str) -> Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Splits `text` into its content and any trailing blank lines.
+fn split_trailing_blanks(text: &str) -> (&str, &str) {
+    let mut split = text.len();
+    for line in text.split_inclusive('\n').rev() {
+        if is_blank_line(line) {
+            split -= line.len();
+        } else {
+            break;
+        }
+    }
+    text.split_at(split)
 }
 
 impl<'a> Board<'a> {
@@ -251,9 +293,11 @@ impl<'a> Board<'a> {
                     &text[rest_start..start],
                     item_end.saturating_sub(rest_start),
                 );
+                board.finalize_last_column();
                 board.columns.push(Column {
                     header: Block::new(line),
                     cards: Vec::new(),
+                    trailing: "",
                 });
             } else if !board.columns.is_empty()
                 && (line.starts_with("- [ ] ")
@@ -276,6 +320,7 @@ impl<'a> Board<'a> {
             rest_start = offset;
         }
         board.set_rest(&text[rest_start..], item_end.saturating_sub(rest_start));
+        board.finalize_last_column();
         Some(board)
     }
 
@@ -293,12 +338,41 @@ impl<'a> Board<'a> {
         }
     }
 
+    fn finalize_last_column(&mut self) {
+        let Some(column) = self.columns.last_mut() else {
+            return;
+        };
+        let last = match column.cards.last_mut() {
+            Some(card) => &mut card.0,
+            None => &mut column.header,
+        };
+        match last.tail {
+            Cow::Borrowed(tail) if !tail.is_empty() => {
+                let (content, trailing) = split_trailing_blanks(tail);
+                last.tail = Cow::Borrowed(content);
+                column.trailing = trailing;
+            }
+            _ if last.tail.is_empty() => {
+                let (content, trailing) = split_trailing_blanks(last.rest);
+                last.rest = content;
+                column.trailing = trailing;
+            }
+            _ => {}
+        }
+    }
+
     pub fn into_text(self) -> Result<String> {
         let mut output = self.preamble.to_owned();
         for column in &self.columns {
             column.header.write_to(&mut output);
             for card in &column.cards {
                 card.0.write_to(&mut output);
+            }
+            if !column.trailing.is_empty() {
+                if !output.is_empty() && !output.ends_with('\n') {
+                    output.push('\n');
+                }
+                output.push_str(column.trailing);
             }
         }
         // A fence reaching EOF may swallow a structural line if an edit puts it after the fence.
@@ -319,9 +393,9 @@ impl<'a> Board<'a> {
 
     pub fn add_card(&mut self, column: usize, text: &str) -> Result<()> {
         single_line(text)?;
-        self.column_mut(column)?
-            .cards
-            .push(Card(Block::new(format!("- [ ] {text}\n"))));
+        let column = self.column_mut(column)?;
+        let index = column.cards.len();
+        column.insert_card(index, Card(Block::new(format!("- [ ] {text}\n"))));
         Ok(())
     }
 
@@ -363,11 +437,15 @@ impl<'a> Board<'a> {
             return Err(Error::OutOfRange);
         }
 
+        if from_column == to_column && from_index == to_index {
+            return Ok(());
+        }
+
         let mut card = self.columns[from_column].remove_card(from_index);
         if auto_done && from_column != to_column && (from_column == last || to_column == last) {
             card.set_done(to_column == last);
         }
-        self.columns[to_column].cards.insert(to_index, card);
+        self.columns[to_column].insert_card(to_index, card);
         Ok(())
     }
 

@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::front_matter::{replace_notebook, FrontMatter};
-use crate::{canonical_id, fs, normalize, timestamp, Error, NoteId, Result, Vault};
+use crate::{
+    canonical_id, file_io, file_text, fs, normalize, scanned_file, timestamp, Error, NoteId,
+    Result, SkippedFile, Vault,
+};
 
 pub(crate) const NOTEBOOKS: &str = ".notebooks";
 
@@ -33,11 +36,20 @@ fn definition(text: &str) -> bool {
 impl Vault {
     /// All notebooks sorted by title, then ID.
     pub fn list_notebooks(&self) -> Result<Vec<Notebook>> {
+        let (notebooks, skipped) = self.scan_notebooks()?;
+        if let Some(file) = skipped.into_iter().next() {
+            return Err(file.into());
+        }
+        Ok(notebooks)
+    }
+
+    pub fn scan_notebooks(&self) -> Result<(Vec<Notebook>, Vec<SkippedFile>)> {
         let directory = self.path(Path::new(NOTEBOOKS))?;
         if !directory.try_exists()? {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let mut notebooks = Vec::new();
+        let mut skipped = Vec::new();
         for entry in disk::read_dir(directory)? {
             let name = entry?.file_name();
             let Some(id) = name
@@ -47,19 +59,24 @@ impl Vault {
             else {
                 continue;
             };
-            if let Some(notebook) = self.read_definition(id)? {
+            if let Some(Some(notebook)) = scanned_file(self.read_definition(id), &mut skipped)? {
                 notebooks.push(notebook);
             }
         }
         notebooks.sort_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
-        Ok(notebooks)
+        Ok((notebooks, skipped))
     }
 
     fn read_definition(&self, id: NoteId) -> Result<Option<Notebook>> {
-        let Some(bytes) = fs::read_optional(&self.path(&notebook_path(id))?)? else {
+        let path = notebook_path(id);
+        let file = self.path(&path).map_err(|error| match error {
+            Error::Io(source) => file_io(&path, source),
+            error => error,
+        })?;
+        let Some(bytes) = fs::read_optional(&file).map_err(|error| file_io(&path, error))? else {
             return Ok(None);
         };
-        let text = normalize(&String::from_utf8(bytes)?);
+        let text = file_text(&path, bytes)?;
         if !definition(&text) {
             return Ok(None);
         }
@@ -136,7 +153,7 @@ impl Vault {
         }
         let now = SystemTime::now();
         for note in members {
-            self.trash_note(note.id, note.path, now)?;
+            self.trash_note(note.id, note.path, now, false)?;
         }
         Ok(fs::remove_file(&self.path(&notebook_path(id))?)?)
     }

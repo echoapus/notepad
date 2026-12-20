@@ -428,14 +428,20 @@ fn tree_refresh_updates_externally_changed_notes() {
 
     fs::write(&path, [0xff]).unwrap();
     file.set_modified(modified).unwrap();
-    drop(core);
-    let core = scratch.open();
-    assert_eq!(
-        core.list_vault(TreeOrder::Title).unwrap().notes[0].title,
-        "初稿"
-    );
+    let listing = core.list_vault(TreeOrder::Title).unwrap();
+    assert_eq!(listing.notes[0].title, "初稿");
+    assert!(listing.skipped.is_empty());
     assert_eq!(index.get(id).unwrap().unwrap(), initial);
 
+    file.set_modified(modified + Duration::from_secs(2))
+        .unwrap();
+    let listing = core.list_vault(TreeOrder::Title).unwrap();
+    assert!(listing.notes.is_empty());
+    assert_eq!(listing.skipped.len(), 1);
+    assert_eq!(listing.skipped[0].path, note.path);
+    assert!(matches!(listing.skipped[0].reason, SkipReason::NotUtf8));
+    assert!(index.get(id).unwrap().is_none());
+    // A skipped note has no index row, so it can recover with the same mtime.
     fs::write(&path, original).unwrap();
     file.set_modified(modified + Duration::from_secs(2))
         .unwrap();
@@ -443,7 +449,7 @@ fn tree_refresh_updates_externally_changed_notes() {
     let touched = index.get(id).unwrap().unwrap();
     assert_ne!(touched.modified, initial.modified);
     assert_eq!(touched.content_hash, initial.content_hash);
-    assert_eq!(touched.sync_state, SyncState::Synced);
+    assert_eq!(touched.sync_state, SyncState::Modified);
 
     fs::write(&path, "---\ntitle: 修訂\nkanban: true\n---\n").unwrap();
     file.set_modified(modified + Duration::from_secs(4))
@@ -473,6 +479,134 @@ fn tree_refresh_updates_externally_changed_notes() {
     fs::remove_file(root.join(moved_path)).unwrap();
     assert!(core.list_vault(TreeOrder::Title).unwrap().notes.is_empty());
     assert!(index.get(id).unwrap().is_none());
+}
+
+#[test]
+fn bad_notes_and_notebooks_do_not_block_open_and_recover_after_removal() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let keep = core.create_note("Keep".into(), String::new()).unwrap();
+    let notebook = core.create_notebook("Notebook".into()).unwrap();
+    let from = core.create_notebook("From".into()).unwrap();
+    let into = core.create_notebook("Into".into()).unwrap();
+    let root = PathBuf::from(core.vault_path());
+    let bad_note = root.join("bad.md");
+    let notebook_path = format!(".notebooks/{}.md", notebook.id);
+    fs::write(&bad_note, [0xff]).unwrap();
+    fs::write(root.join(&notebook_path), [0xff]).unwrap();
+    drop(core);
+
+    let core = scratch.open();
+    let listing = core.list_vault(TreeOrder::Title).unwrap();
+    assert_eq!(listing.notes.len(), 1);
+    assert_eq!(listing.notes[0].id, keep.id);
+    assert_eq!(listing.notebooks.len(), 2);
+    assert_eq!(listing.skipped.len(), 2);
+    assert_eq!(listing.skipped[0].path, notebook_path);
+    assert_eq!(listing.skipped[1].path, "bad.md");
+    assert!(listing
+        .skipped
+        .iter()
+        .all(|file| matches!(file.reason, SkipReason::NotUtf8)));
+    assert!(core
+        .unused_images()
+        .unwrap_err()
+        .to_string()
+        .contains("bad.md"));
+    assert!(core
+        .delete_notebook(from.id.clone(), Vec::new())
+        .unwrap_err()
+        .to_string()
+        .contains("bad.md"));
+    assert!(matches!(
+        core.merge_notebook(from.id, into.id),
+        Err(error) if error.to_string().contains("bad.md")
+    ));
+    assert!(!core.search_notes("Keep".into(), 10).unwrap().is_empty());
+    fs::remove_file(bad_note).unwrap();
+    fs::remove_file(root.join(notebook_path)).unwrap();
+    assert!(core
+        .list_vault(TreeOrder::Title)
+        .unwrap()
+        .skipped
+        .is_empty());
+}
+
+#[test]
+fn duplicate_id_lists_and_edits_the_shallowest_path() {
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let note = core.create_note("Winner".into(), String::new()).unwrap();
+    let root = PathBuf::from(core.vault_path());
+    let asset = core
+        .add_asset(note.id.clone(), vec![1, 2, 3], "png".into())
+        .unwrap();
+    let copy = format!("a/{}", note.path);
+    fs::create_dir(root.join("a")).unwrap();
+    fs::write(root.join(&copy), b"# Copy\n").unwrap();
+    drop(core);
+
+    let core = scratch.open();
+    let listing = core.list_vault(TreeOrder::Title).unwrap();
+    assert_eq!(listing.notes.len(), 1);
+    assert_eq!(listing.notes[0].path, note.path);
+    assert_eq!(listing.skipped.len(), 1);
+    assert_eq!(listing.skipped[0].path, copy);
+    assert!(matches!(listing.skipped[0].reason, SkipReason::Duplicate));
+    assert_eq!(
+        core.read_note(note.id.clone()).unwrap().summary.title,
+        "Winner"
+    );
+    core.save_note(note.id.clone(), "Edited".into()).unwrap();
+    core.rename_note(note.id.clone(), "Renamed".into()).unwrap();
+    assert_eq!(
+        core.read_note(note.id.clone()).unwrap().summary.title,
+        "Renamed"
+    );
+    assert_eq!(fs::read(root.join(&copy)).unwrap(), b"# Copy\n");
+    assert!(core
+        .unused_images()
+        .unwrap_err()
+        .to_string()
+        .contains(Path::new("a").join(&note.path).to_str().unwrap()));
+    core.delete_note(note.id).unwrap();
+    assert!(!root.join(note.path).exists());
+    assert_eq!(fs::read(root.join(copy)).unwrap(), b"# Copy\n");
+    assert_eq!(fs::read(root.join(asset)).unwrap(), [1, 2, 3]);
+    let listing = core.list_vault(TreeOrder::Title).unwrap();
+    assert!(listing.skipped.is_empty());
+    assert_eq!(listing.notes[0].title, "Copy");
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_note_is_skipped_when_mtime_changes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new();
+    let core = scratch.open();
+    let note = core.create_note("Keep".into(), String::new()).unwrap();
+    let path = PathBuf::from(core.vault_path()).join(&note.path);
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+    if fs::read(&path).is_err() {
+        assert_eq!(core.list_vault(TreeOrder::Title).unwrap().notes.len(), 1);
+        assert!(core.read_note(note.id.clone()).is_err());
+        file.set_modified(modified + Duration::from_secs(2))
+            .unwrap();
+        let listing = core.list_vault(TreeOrder::Title).unwrap();
+        assert!(listing.notes.is_empty());
+        assert_eq!(listing.skipped.len(), 1);
+        assert_eq!(listing.skipped[0].path, note.path);
+        assert!(matches!(listing.skipped[0].reason, SkipReason::Unreadable));
+        assert!(core.delete_note(note.id.clone()).is_err());
+        assert!(path.exists());
+    }
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let listing = core.list_vault(TreeOrder::Title).unwrap();
+    assert!(listing.skipped.is_empty());
+    assert_eq!(listing.notes[0].id, note.id);
 }
 
 #[test]

@@ -78,6 +78,33 @@ pub struct NotebookInfo {
 pub struct VaultListing {
     pub notebooks: Vec<NotebookInfo>,
     pub notes: Vec<NoteSummary>,
+    pub skipped: Vec<SkippedFile>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SkippedFile {
+    pub path: String,
+    pub reason: SkipReason,
+}
+
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum SkipReason {
+    NotUtf8,
+    Unreadable,
+    Duplicate,
+}
+
+impl From<notepad_vault::SkippedFile> for SkippedFile {
+    fn from(file: notepad_vault::SkippedFile) -> Self {
+        Self {
+            path: portable_path(&file.path),
+            reason: match file.reason {
+                notepad_vault::SkipReason::NotUtf8 => SkipReason::NotUtf8,
+                notepad_vault::SkipReason::Unreadable => SkipReason::Unreadable,
+                notepad_vault::SkipReason::Duplicate => SkipReason::Duplicate,
+            },
+        }
+    }
 }
 
 #[derive(uniffi::Enum)]
@@ -107,7 +134,7 @@ impl NotepadCore {
     pub fn open(vault_path: String) -> Result<Arc<Self>, CoreError> {
         let vault = Vault::open(vault_path)?;
         let _guard = vault.lock()?;
-        let index = Index::open(&vault)?;
+        let index = Index::open_locked(&vault, &_guard)?;
         let mut state = State { vault, index };
         state.refresh_index()?;
         Ok(Arc::new(Self {
@@ -132,7 +159,7 @@ impl NotepadCore {
     pub fn list_vault(&self, order: TreeOrder) -> Result<VaultListing, CoreError> {
         let mut state = self.lock()?;
         let _guard = state.vault.lock()?;
-        state.refresh_index()?;
+        let mut skipped = state.refresh_index()?;
         let order = match order {
             TreeOrder::Title => notepad_index::TreeOrder::Title,
             TreeOrder::Created => notepad_index::TreeOrder::Created,
@@ -143,9 +170,10 @@ impl NotepadCore {
         for entry in &entries {
             *counts.entry(&entry.notebook).or_default() += 1;
         }
-        let notebooks: Vec<_> = state
-            .vault
-            .list_notebooks()?
+        let (notebooks, skipped_notebooks) = state.vault.scan_notebooks()?;
+        skipped.extend(skipped_notebooks);
+        skipped.sort_by(|a, b| a.path.cmp(&b.path));
+        let notebooks: Vec<_> = notebooks
             .into_iter()
             .map(|notebook| {
                 let count = counts.get(notebook.id.to_string().as_str()).copied();
@@ -157,7 +185,11 @@ impl NotepadCore {
             .iter()
             .map(|entry| entry_summary(entry, &known))
             .collect();
-        Ok(VaultListing { notebooks, notes })
+        Ok(VaultListing {
+            notebooks,
+            notes,
+            skipped: skipped.into_iter().map(SkippedFile::from).collect(),
+        })
     }
 
     pub fn create_notebook(&self, title: String) -> Result<NotebookInfo, CoreError> {
@@ -184,7 +216,7 @@ impl NotepadCore {
         let mut state = self.lock()?;
         state.vault.delete_notebook(id, &confirmed)?;
         let _guard = state.vault.lock()?;
-        state.refresh_index()
+        state.refresh_index().map(|_| ())
     }
 
     pub fn merge_notebook(&self, from: String, into: String) -> Result<NotebookInfo, CoreError> {
@@ -278,13 +310,7 @@ impl NotepadCore {
         let state = self.lock()?;
         state.vault.delete_note(id)?;
         let _guard = state.vault.lock()?;
-        match state.vault.read_note(id) {
-            Ok(note) => state
-                .index
-                .upsert(&Entry::from_note(&note, SyncState::Modified))?,
-            Err(notepad_vault::Error::Missing(_)) => state.index.remove(id)?,
-            Err(error) => return Err(error.into()),
-        }
+        state.index.remove(id)?;
         Ok(())
     }
 
@@ -684,14 +710,14 @@ impl NotepadCore {
 
 impl State {
     // Callers hold the vault lock so other processes cannot change the snapshot during refresh.
-    fn refresh_index(&mut self) -> Result<(), CoreError> {
-        self.index
+    fn refresh_index(&mut self) -> Result<Vec<notepad_vault::SkippedFile>, CoreError> {
+        Ok(self
+            .index
             .sync_with_vault(&self.vault, |current, previous| {
                 previous
                     .filter(|entry| entry.content_hash == current.content_hash)
                     .map_or(SyncState::Modified, |entry| entry.sync_state)
-            })?;
-        Ok(())
+            })?)
     }
 
     fn wiki_entries(&mut self) -> Result<(Vec<Entry>, BTreeSet<String>), CoreError> {
@@ -719,7 +745,8 @@ impl State {
     fn notebook_ids(&self) -> Result<BTreeSet<String>, CoreError> {
         Ok(self
             .vault
-            .list_notebooks()?
+            .scan_notebooks()?
+            .0
             .into_iter()
             .map(|notebook| notebook.id.to_string())
             .collect())

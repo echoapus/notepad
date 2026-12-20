@@ -47,7 +47,7 @@ impl NotepadCore {
     pub fn vault_path(&self) -> String;
 
     // 筆記本（ARCHITECTURE 5.3）。notebook 參數一律是筆記本 ULID；"" = Unfiled（未分類）
-    pub fn list_vault(&self, order: TreeOrder) -> Result<VaultListing, CoreError>;               // 同一次快照的筆記本（依名稱）與所有筆記（依 order）；介面依 notebook 欄位分組（macOS 為樹狀列表、iOS 為平面列表）
+    pub fn list_vault(&self, order: TreeOrder) -> Result<VaultListing, CoreError>;               // 同一次快照的筆記本（依名稱）與所有筆記（依 order）；介面依 notebook 欄位分組（macOS 為樹狀列表、iOS 為平面列表）；skipped 為本次略過的檔案
     pub fn create_notebook(&self, title: String) -> Result<NotebookInfo, CoreError>;              // 名稱重複（不分大小寫）或空白時 InvalidInput
     pub fn rename_notebook(&self, id: String, title: String) -> Result<NotebookInfo, CoreError>;  // 只改 .notebooks/<id>.md 的 title
     pub fn delete_notebook(&self, id: String, notes: Vec<String>) -> Result<(), CoreError>;       // 在同一個 vault 鎖內：筆記本目前的筆記全部在 notes（使用者確認過的清單）裡時，先移到垃圾桶再刪除筆記本；否則 InvalidInput，什麼都不改
@@ -96,7 +96,9 @@ impl NotepadCore {
 }
 
 #[derive(uniffi::Record)] pub struct NotebookInfo { pub id: String, pub title: String, pub created: String, pub note_count: u32 }
-#[derive(uniffi::Record)] pub struct VaultListing { pub notebooks: Vec<NotebookInfo>, pub notes: Vec<NoteSummary> }
+#[derive(uniffi::Record)] pub struct VaultListing { pub notebooks: Vec<NotebookInfo>, pub notes: Vec<NoteSummary>, pub skipped: Vec<SkippedFile> }
+#[derive(uniffi::Record)] pub struct SkippedFile { pub path: String, pub reason: SkipReason } // 相對 Vault 的檔案路徑
+#[derive(uniffi::Enum)]   pub enum SkipReason { NotUtf8, Unreadable, Duplicate }
 #[derive(uniffi::Record)] pub struct NoteSummary { pub id: String, pub title: String, pub notebook: String, pub path: String, pub created: String, pub modified_unix: i64, pub is_kanban: bool, pub is_todo: bool, pub daily: String, pub is_pinned: bool, pub excerpt: String }   // excerpt：索引中的首行正文純文字摘要，最多 80 個 Unicode 字元，空白正文及看板為 ""；is_pinned：front matter 有 `pinned: true`； is_todo：front matter 有 `todo: true`；daily：front matter `daily` 的 YYYY-MM-DD，不是每日筆記或格式不對時為 ""；notebook：筆記本 ULID；沒有或指向不存在的筆記本時為 ""（Unfiled）；is_kanban：front matter 有 `kanban: true`；path：相對 Vault 的檔案路徑（外部建立的 .md 不一定是 <id>.md）
 #[derive(uniffi::Record)] pub struct SearchHit { pub note: NoteSummary, pub snippet: String } // 約 80 字元的單行正文摘要，去掉 Markdown 符號；命中的字只在被去掉的部分時保留原文
 #[derive(uniffi::Record)] pub struct NoteDocument { pub summary: NoteSummary, pub text: String }   // text：完整檔案內容（含 front matter）
@@ -107,6 +109,10 @@ impl NotepadCore {
 #[uniffi::export(callback_interface)]
 pub trait VaultListener: Send + Sync { fn on_vault_changed(&self, paths: Vec<String>); }
 ```
+
+開啟及刷新清單時，略過非 UTF-8、無法讀取或重複 ID 的筆記；無法讀取或非 UTF-8 的筆記本定義亦列入 `skipped`。掃描期間消失的檔案視為不存在。同 ID 以路徑層數最少者優先，同層數依路徑排序；勝出的檔案無法讀取時也略過，避免其他副本意外成為操作目標。刷新時沿用路徑與修改時間相符的索引項目，沒有索引項目的檔案每次都重新讀取。修正或移除已略過的檔案後，下次刷新即生效。修改時間未變的內容或權限變更可能要到開啟筆記時才會發現。macOS 左欄及 iOS 筆記列表顯示可點開的英文提示。
+
+`unused_images`、`trash_unused_images`、`delete_notebook`、`merge_notebook` 必須完整讀取筆記；遇到問題檔案時回傳含相對路徑的錯誤。同步依路徑及位元組處理，照常同步非 UTF-8 及重複 ID 檔案，索引依上述規則選擇筆記。存在的本機檔案無法讀取時，同步回傳含路徑的錯誤，已完成的檔案保留同步結果。
 
 ## 3. 同步
 
