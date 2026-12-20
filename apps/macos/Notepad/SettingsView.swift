@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SettingsTab {
     case sync, appearance, editor, notesFolder
@@ -282,6 +283,13 @@ struct SettingsView: View {
             .disabled(isWorkingOnVault)
 
             Section {
+                Button("Back Up…", action: backUp)
+            } footer: {
+                Text("Saves all notes, images, and Trash as a ZIP file. Sync settings aren’t included.")
+            }
+            .disabled(appState.core == nil || appState.isVaultMissing || isWorkingOnVault)
+
+            Section {
                 Button("Clean Up Unused Images…", action: scanUnusedImages)
                 Button("Empty Trash…", role: .destructive) {
                     trashConfirmationCore = appState.core
@@ -514,6 +522,40 @@ struct SettingsView: View {
             } catch {
                 guard appState.core === core else { return }
                 vaultMessage = StatusMessage(kind: .error, text: "Couldn’t scan for unused images. Try again later.")
+            }
+        }
+    }
+
+    private func backUp() {
+        guard !isWorkingOnVault, let core = appState.core else { return }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd-HHmm"
+        let panel = NSSavePanel()
+        panel.title = "Back Up Notes"
+        panel.nameFieldStringValue = "HamsterNut-Backup-\(formatter.string(from: Date())).zip"
+        panel.allowedContentTypes = [.zip]
+        guard panel.runModal() == .OK, let url = panel.url, appState.core === core else { return }
+
+        isWorkingOnVault = true
+        vaultMessage = nil
+        Task {
+            defer { isWorkingOnVault = false }
+            guard await appState.saveBeforeBackup(), appState.core === core else {
+                vaultMessage = StatusMessage(kind: .error, text: "Backup canceled. Some changes aren’t saved yet.")
+                return
+            }
+            do {
+                let offset = Int32(TimeZone.current.secondsFromGMT())
+                let count = try await Task.detached(priority: .userInitiated) {
+                    try core.backup(destination: url.path, utcOffsetSeconds: offset)
+                }.value
+                vaultMessage = StatusMessage(
+                    kind: .success,
+                    text: "Backed up \(count) \(count == 1 ? "file" : "files") to \(url.lastPathComponent)."
+                )
+            } catch {
+                vaultMessage = StatusMessage(kind: .error, text: "Backup failed. \(appState.formatError(error))")
             }
         }
     }

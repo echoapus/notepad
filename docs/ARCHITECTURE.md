@@ -241,7 +241,7 @@ fn main() {
 | `Sync` | 選擇 Off／WebDAV／Local Folder、連線設定、測試連線、登出、同步狀態；啟用同步後另有上次同步時間、同步週期、大量刪除門檻與立即同步 |
 | `Appearance` | 配色主題、淺色／深色／跟隨系統、編輯器字型、字級、行距、行寬限制開關、預覽字型、字級及行寬 |
 | `Editor` | 筆記預設開啟模式、Tab 寬度、自動儲存間隔、預設程式語言、輸入與貼上輔助、智慧引號、智慧破折號、拼字檢查、圖片縮小與檔名、看板設定 |
-| `Notes Folder` | 目前位置、更換位置、清理未使用的圖片、清空垃圾桶、`Reset HamsterNut…` |
+| `Notes Folder` | 目前位置、更換位置、`Back Up…`（見 5.8）、清理未使用的圖片、清空垃圾桶、`Reset HamsterNut…` |
 
 三平台在 `Settings → Appearance`（iOS 為 Appearance 區段）提供獨立於編輯器的 `Preview Font`（System 預設／Serif／Monospace）、`Preview Font Size`（預設 17 px）及 `Preview Width`（Narrow 36em／Medium 預設 80ch／Wide 60em／Full）。iOS 的 Medium 保留既有閱讀欄寬 728 px（含左右邊距）。macOS 的 Medium 在預設字級下與編輯器預設欄寬相同（內文約 635 px），切換模式時左邊界不動。核心產生共用 CSS，套用至預覽與 HTML／PDF 匯出。
 
@@ -320,7 +320,7 @@ fn main() {
 | 模組 | 負責 | 主要套件 |
 |---|---|---|
 | `frontmatter` | 找出 front matter 的範圍、解析單行 YAML 值；其他模組共用 | — |
-| `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter 的 `title`、`created`、`notebook`、`pinned`；UTF-8＋LF 正規化與原子寫入；筆記本（`.notebooks/`）；垃圾桶（移入、救回、逐筆永久刪除、30 天清理）；找出未使用的圖片；監看檔案變更 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark` |
+| `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter 的 `title`、`created`、`notebook`、`pinned`；UTF-8＋LF 正規化與原子寫入；筆記本（`.notebooks/`）；垃圾桶（移入、救回、逐筆永久刪除、30 天清理）；找出未使用的圖片；監看檔案變更；ZIP 備份 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark`、`zip`（`deflate-flate2`）、`flate2` |
 | `index` | SQLite：筆記清單、標題、單行正文摘要、建立時間、修改時間、雜湊值、同步狀態、看板／待辦／每日筆記標記、所屬筆記本；可刪除重建 | `rusqlite` 0.44（`bundled`）、`time` |
 | `todo` | 辨識待辦清單筆記（`todo: true`）與每日筆記（`daily: YYYY-MM-DD`）；解析與編輯待辦項目、到期日；保留原始 Markdown | `pulldown-cmark` |
 | `kanban` | 辨識看板筆記、解析與編輯欄及卡片、擷取卡片連結；保留原始 Markdown | `pulldown-cmark` |
@@ -475,6 +475,14 @@ todo: true
 - 其他內容（標題、段落）原樣保留；沒有修改時，解析再輸出逐位元組相同
 - 項目索引依出現順序從 0 起算
 
+### 5.8 備份
+
+- macOS 的 `Settings → Notes Folder → Back Up…` 把整個 Vault 存成一個 ZIP，預設檔名 `HamsterNut-Backup-YYYY-MM-DD-HHMM.zip`。包含筆記、使用者資料夾、`assets/`、`.notebooks/`、`.trash/`；不含 `.notepad/`、系統檔案、符號連結與帳密
+- 文字以 Deflate 最高等級壓縮，PNG、JPEG 等已壓縮的圖片直接存入。檔名為 UTF-8，修改時間以備份當下的時差換算成本地時間
+- 開始前等同步結束並存檔。只在列出檔案與讀取筆記時取得 Vault 鎖，確保筆記用到的圖片都在清單內；讀取時也等進行中的同步結束；壓縮期間可以繼續編輯與同步。之後有圖片等檔案被移走或刪除時，備份失敗並請使用者重試
+- 先寫到目的地旁的暫存檔，逐一讀回檢查 CRC 後才取代目的檔。不接受 Vault 內的目的地，避免備份被同步或包進下一次備份
+- 還原：解壓縮後以 `Change Location…` 選擇該資料夾。重新連接原本的同步時沒有共同基準，不會推斷刪除：備份後刪除的筆記會重新出現，內容不同的筆記另存衝突副本
+
 ---
 
 ## 6. 關鍵流程
@@ -565,6 +573,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 ```
 
 - 時機：App 開啟、切回前景（macOS 至少間隔 60 秒）、存檔 5 秒後、定期（預設每 5 分鐘，可設定）、手動選 `Sync Now`（macOS 位於 `More Actions`）
+- `.notepad/sync-etags` 記錄每個檔案上次同步的遠端 ETag 與內容雜湊。遠端清單的 ETag 相同、雜湊符合 base/、本機內容也等於 base/ 時直接略過；其他情況都先以 GET（附 `If-None-Match`）重新確認遠端，再傳輸。上傳後記下伺服器回傳的強 ETag；伺服器沒有回傳，或清單沒有提供相同的 ETag 時，該檔案照樣以 GET 確認。同步中途失敗也會保存已取得的 ETag
 - 同一時間只跑一個同步；同步中又有新修改時，結束後再跑一次
 - 比對與合併前一律先轉成 UTF-8＋LF，避免換行差異造成假衝突
 - 因為檔名永不改變，改標題在同步上只是一般的內容修改；刪除則是「移到 `.trash/`」，同步上就是檔案搬移
@@ -573,7 +582,6 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 - 在 macOS、iOS 與 Windows 上，同步會對路徑逐字元套用單字元大寫對映（展開為多字元者如 `ß`、`ᾀ` 保留原字元）後再轉小寫，藉此檢查本機、遠端與 `.notepad/base/` 的所有路徑與上層資料夾（保留 `K`／`K`、`σ`／`ς`、`ᾀ`／`ᾈ` 等大小寫別名碰撞，同時維持 `straße` 與 `strasse` 區別）。單一檔案的上層路徑拼法完全相同，且基準只有一個舊檔名時，僅本機更名會請遠端搬移檔案，再更新基準（需遠端接受純大小寫搬移）；僅遠端更名會更新本機及基準；兩端都已使用同一個新檔名時只更新基準。更名依當前清單判定，本機與基準的中斷更名可從含目標檔名的暫存檔復原；若目的地已被佔用，保留暫存檔並中止。重新列出路徑後再合併內容，更名不計為刪除。資料夾更名、同端有多種拼法、一端已刪除、無法辨認唯一舊名或新名，以及新檔名的十六進位編碼超過 200 位元組時，仍以 `paths differ only by case` 錯誤中止同步
 
 ---
-- `.notepad/sync-etags` 記錄每個檔案上次同步的遠端 ETag 與內容雜湊。遠端清單的 ETag 相同、雜湊符合 base/、本機內容也等於 base/ 時直接略過；其他情況都先以 GET（附 `If-None-Match`）重新確認遠端，再傳輸。上傳後記下伺服器回傳的強 ETag；伺服器沒有回傳，或清單沒有提供相同的 ETag 時，該檔案照樣以 GET 確認。同步中途失敗也會保存已取得的 ETag
 
 ## 7. macOS 介面
 
@@ -776,6 +784,9 @@ CI 建置暫停中，目前沒有可下載的安裝程式。從原始碼建置�
 | 2026-12-19 | 縮小 macOS App：Release 移除符號表，Rust 核心啟用 LTO。 |
 | 2026-12-19 | 合併重複的程式：各 Rust 模組共用 `frontmatter`；macOS 與 iOS 共用預覽頁組合、連結判斷、行事曆分組、色碼解析與 WebDAV 設定檢查。分隔線後有空白的 front matter 在格式工具列也能正確辨識。 |
 | 2026-12-19 | macOS 左欄底部新增同步狀態圖示。 |
+| 2026-12-20 | 同步時顯示連線、檢查遠端、完成百分比與停滯提示：macOS 在左欄底部與設定頁，iOS 在設定頁。 |
+| 2026-12-20 | 同步以遠端清單的 ETag 略過沒有變更的檔案，不再逐一詢問伺服器；上傳後記下新 ETag，中途失敗也保留已取得的 ETag，避免重複下載。 |
+| 2026-12-20 | macOS 在 `Settings → Notes Folder` 新增 `Back Up…`，把整個 Vault 存成 ZIP。 |
 
 ---
 
@@ -784,8 +795,6 @@ CI 建置暫停中，目前沒有可下載的安裝程式。從原始碼建置�
 Windows 版是 `apps/windows/` 的獨立 Cargo workspace，使用 WebView2。自 2026-12-19 起暫停開發，程式與 CI 建置皆凍結；之後共用核心的變更不保證能在 Windows 編譯，恢復開發時須先重新建置驗證。
 
 - `src-tauri/` 以 Rust library 方式直接呼叫 `notepad-ffi`，沿用 [FFI 契約](FFI.md)。Windows 的 Vault 固定開在 `%USERPROFILE%\Documents\Notepad`。左欄 `More → Show Notes Folder` 開啟筆記資料夾（使用 Explorer）。檔案作業透過 Tauri 背景執行緒執行。
-| 2026-12-20 | 同步時顯示連線、檢查遠端、完成百分比與停滯提示：macOS 在左欄底部與設定頁，iOS 在設定頁。 |
-| 2026-12-20 | 同步以遠端清單的 ETag 略過沒有變更的檔案，不再逐一詢問伺服器；上傳後記下新 ETag，中途失敗也保留已取得的 ETag，避免重複下載。 |
 - `ui/` 以 Trunk 建置 Leptos CSR（`wasm32-unknown-unknown`）。介面透過 Tauri invoke 與後端交換 `api/` 的 serde 資料，編輯範圍以 UTF-16 表示。分頁順序及模式儲存在 WebView 的 localStorage。後端條件儲存比較最近讀取的磁碟內容，Vault 監看事件會重新整理清單並提示處理仍有本機編輯的衝突。
 - 編輯器的輸入區與上色圖層預設只顯示正文。`More actions → Show Note Properties`／`Hide Note Properties` 切換完整原文，分頁、條件儲存及合併一律使用完整 Markdown。正文上方的標題欄沿用改名流程，Enter 提交並聚焦正文，失去焦點（包括切換至預覽或看板）也會提交，Esc 還原。空白標題草稿會還原為目前標題，關閉分頁或 App 繼續依原有流程儲存。選擇 `Use disk version` 會一併捨棄標題草稿。新筆記選取標題，正文的第一個標題相同時，編輯與預覽均省略額外標題。
 - 預覽在 iframe 載入 Tauri 的 `notepad` 自訂 scheme（`http://notepad.localhost`）。共用 HTML、CSS 與 Mermaid，保留內嵌腳本的 CSP 雜湊。本機圖片經過相對路徑檢查及解析符號連結後的 Vault 範圍檢查。

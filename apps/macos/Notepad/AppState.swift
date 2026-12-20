@@ -1783,6 +1783,27 @@ final class AppState: ObservableObject {
         return isUnavailable || saveEditors()
     }
 
+    /// 備份前等同步結束，並存好編輯中的內容；有內容存不了時回 false
+    func saveBeforeBackup() async -> Bool {
+        commitTitleEditing()
+        repeat {
+            for controller in editorControllers.values { controller.commitCompositionIfNeeded() }
+            while syncController?.status == .syncing || EditorController.isSyncLocked {
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+            // 等待同步期間可能又開始組字
+            for controller in editorControllers.values { controller.commitCompositionIfNeeded() }
+            await reconcileEditorsAfterSync()
+            await finishVaultChanges()
+            guard !isVaultMissing, vaultFolder == .available, unsavedDrafts.isEmpty, saveEditors() else {
+                return false
+            }
+            commitTitleEditing()
+        } while isSyncing || hasPendingVaultChanges
+        // 改名失敗的標題還留在編輯器裡，沒有寫進檔案
+        return editorControllers.values.allSatisfy { $0.pendingTitleDraft == nil }
+    }
+
     /// 登出同步、清除所有設定後結束 App；筆記檔案與同步端的資料不動。失敗時回傳原因，設定維持不變
     func resetAndQuit() async -> String? {
         await vaultReopenTask?.value

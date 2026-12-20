@@ -20,6 +20,7 @@ HamsterNut 是一款 Markdown 筆記 App，支援 macOS 與 iOS／iPadOS。每�
 - **看板**：用欄與卡片整理事情，底下仍是一篇普通的 Markdown 筆記。
 - **行事曆與每日筆記**：從日期找到當天的筆記。
 - **匯出**：輸出成 HTML 或 PDF。
+- **備份**（macOS）：在 `Settings → Notes Folder` 把所有筆記與圖片存成一個 ZIP。還原時解壓縮，再用 `Change Location…` 選擇該資料夾。
 
 各平台的功能略有不同，例如 iOS 另有待辦清單與 Widget。
 

@@ -498,6 +498,21 @@ impl NotepadCore {
         Ok(self.lock()?.vault.trash_unused_images(&selected)?)
     }
 
+    /// 把整個 Vault（不含 `.notepad/`）存成 ZIP，回傳檔案數；壓縮期間可繼續編輯與存檔
+    pub fn backup(&self, destination: String, utc_offset_seconds: i32) -> Result<u32, CoreError> {
+        let vault = self.vault()?;
+        let snapshot = {
+            // 同步中可能筆記已下載、圖片還沒下載，等它結束再讀
+            let _sync_gate = self
+                .sync_note_gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            vault.backup_snapshot()?
+        };
+        let count = vault.write_backup(&snapshot, Path::new(&destination), utc_offset_seconds)?;
+        Ok(count_u32(count))
+    }
+
     pub fn list_trash(&self) -> Result<Vec<TrashEntry>, CoreError> {
         let state = self.lock()?;
         let mut entries = Vec::new();

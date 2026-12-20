@@ -431,3 +431,57 @@ fn imported_metadata_delimiters_survive_save_and_rename() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn backup_holds_every_file_except_app_state() -> Result<()> {
+    use std::io::Read;
+
+    let scratch = Scratch::new()?;
+    let vault = Vault::open(scratch.0.join("vault"))?;
+    let id = vault.create_note_with_text("備份", None, "內容\n")?;
+    let trashed = vault.create_note("Trashed", None)?;
+    vault.delete_note(trashed)?;
+    disk::create_dir(vault.root().join("工作"))?;
+    disk::write(vault.root().join("工作/說明.md"), "說明\n")?;
+    disk::write(vault.root().join("assets/photo.png"), b"image")?;
+
+    let destination = scratch.0.join("backup.zip");
+    disk::write(&destination, b"older backup")?;
+    let count = vault.write_backup(&vault.backup_snapshot()?, &destination, 8 * 60 * 60)?;
+
+    let mut zip = zip::ZipArchive::new(disk::File::open(&destination)?).unwrap();
+    let names: Vec<_> = zip
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect();
+    assert_eq!(
+        names.iter().filter(|name| !name.ends_with('/')).count(),
+        count
+    );
+    for name in ["md", "meta"].map(|kind| format!(".trash/{trashed}.{kind}")) {
+        assert!(names.contains(&name), "{name}");
+    }
+    assert!(names.iter().all(|name| !name.starts_with(".notepad")));
+    for (name, expected) in [
+        (format!("{id}.md"), vault.read_note(id)?.text.into_bytes()),
+        ("工作/說明.md".into(), "說明\n".into()),
+        ("assets/photo.png".into(), b"image".to_vec()),
+    ] {
+        let mut entry = zip.by_name(&name).unwrap();
+        assert!(entry.last_modified().unwrap().year() > 1980);
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, expected);
+    }
+
+    assert!(vault
+        .write_backup(
+            &vault.backup_snapshot()?,
+            &vault.root().join("assets/backup.zip"),
+            0
+        )
+        .is_err());
+    // Neither attempt leaves a temporary file behind.
+    assert_eq!(disk::read_dir(&scratch.0)?.count(), 2);
+    Ok(())
+}

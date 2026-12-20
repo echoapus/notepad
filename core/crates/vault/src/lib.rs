@@ -1,5 +1,6 @@
 //! Markdown notes, managed images, and the synchronized trash.
 
+mod backup;
 mod front_matter;
 #[doc(hidden)]
 pub mod fs;
@@ -20,6 +21,7 @@ use percent_encoding::percent_decode_str;
 use pulldown_cmark::{Event, Parser, Tag};
 pub use ulid::Ulid as NoteId;
 
+pub use backup::BackupSnapshot;
 pub use front_matter::{normalize, note_text, timestamp};
 pub use notebook::Notebook;
 use notebook::NOTEBOOKS;

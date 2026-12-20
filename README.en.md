@@ -20,6 +20,7 @@ HamsterNut is a Markdown notes app for macOS and iOS/iPadOS. Every note is a `.m
 - **Kanban**: arrange work in columns and cards. Underneath, a board is still an ordinary Markdown note.
 - **Calendar and daily notes**: find a day's notes by date.
 - **Export**: save a note as HTML or PDF.
+- **Back up** (macOS): save all notes and images as one ZIP in `Settings → Notes Folder`. To restore, unzip it and pick that folder with `Change Location…`.
 
 Features differ slightly between platforms. For example, iOS also has to-do lists and a widget.
 
