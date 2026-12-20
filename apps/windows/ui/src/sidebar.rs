@@ -199,7 +199,7 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                     </Show>
                 </Show>
             </nav>
-            <Show when=move || skipped_count.get() > 0>
+            <Show when=move || skipped_count.get() != 0>
                 <details class="sidebar-skipped">
                     <summary>
                         {skipped_message}
