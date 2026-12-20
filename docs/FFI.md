@@ -131,6 +131,13 @@ pub struct DeletionLimit { pub percent: u32, pub min_files: u32 }
 pub struct SyncReport { pub uploaded: u32, pub downloaded: u32, pub merged: u32, pub conflicts: u32, pub deleted: u32, pub finished_unix: i64 }
 
 #[uniffi::export(callback_interface)]
+#[derive(uniffi::Enum)]
+pub enum SyncProgress {
+    Connecting,                          // 尚未收到遠端回應；沒有同步時也是這個值
+    Listing { found: u32 },              // 正在列出遠端檔案（只有 WebDAV 會回報）
+    Syncing { done: u32, total: u32 },   // 已處理的檔案與資料夾數，含沒有變更的項目
+}
+
 pub trait SyncListener: Send + Sync {
     fn on_sync_started(&self);
     fn on_sync_finished(&self, report: SyncReport);
@@ -141,6 +148,7 @@ pub trait SyncListener: Send + Sync {
 impl NotepadCore {
     pub fn sync_now(&self, target: SyncTarget, deletions: DeletionPolicy, limit: DeletionLimit) -> Result<SyncReport, CoreError>;  // 同步執行（Swift 在背景 Task 呼叫）
     pub fn start_auto_sync(&self, target: SyncTarget, interval_minutes: u32, limit: DeletionLimit, listener: Box<dyn SyncListener>) -> Result<(), CoreError>;  // 編輯後 5 秒＋每 interval_minutes 分鐘（限 1–1440）；一律用 Ask
+    pub fn sync_progress(&self) -> SyncProgress;   // 介面在同步期間定時讀取，不等待 Vault 鎖，可在主執行緒呼叫
     pub fn notify_edited(&self);       // 每次 save_note 後呼叫（save_note 內部也會呼叫）
     pub fn trigger_sync(&self);        // 手動（由介面的 `More`／`More Actions` 觸發）
     pub fn stop_auto_sync(&self);

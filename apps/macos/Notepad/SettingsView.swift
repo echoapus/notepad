@@ -111,7 +111,7 @@ struct SettingsView: View {
             }
 
             Section {
-                LabeledContent("Sync Status", value: syncController.statusText)
+                LabeledContent("Sync Status") { SyncStatusText(sync: syncController) }
                 // 同步關閉時，以下設定都不會生效。
                 if savedSettings.kind != .none {
                     LabeledContent("Last Sync") {

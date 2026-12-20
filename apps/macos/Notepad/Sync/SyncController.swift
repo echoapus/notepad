@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import SwiftUI
 
 @MainActor
 final class SyncController: ObservableObject {
@@ -7,7 +8,17 @@ final class SyncController: ObservableObject {
         case idle, syncing, offline, pausedForDeletion, error(String)
     }
 
-    @Published private(set) var status: Status = .idle
+    @Published private(set) var status: Status = .idle {
+        didSet {
+            guard status != oldValue else { return }
+            if status == .syncing, let core {
+                progress.start(core: core)
+            } else {
+                progress.stop()
+            }
+        }
+    }
+    let progress = SyncProgressMonitor()
     @Published private(set) var lastSyncDate: Date?
     @Published private(set) var conflicts: [ConflictInfo] = []
     @Published private(set) var isEnabled = false
@@ -394,6 +405,84 @@ final class SyncController: ObservableObject {
             await previous?.value
             await Task.detached(priority: .utility) { core.stopAutoSync() }.value
         }
+    }
+}
+
+/// 同步期間定時讀取核心的進度。獨立成一個物件，避免進度更新讓觀察 SyncController 的整個畫面重繪
+@MainActor
+final class SyncProgressMonitor: ObservableObject {
+    struct Progress: Equatable {
+        /// 左欄圖示旁的短文字
+        let short: String
+        let detail: String
+        let isStalled: Bool
+    }
+
+    /// 沒有同步，或同步剛開始時為 nil
+    @Published private(set) var current: Progress?
+
+    private static let stallSeconds = 15
+    private var task: Task<Void, Never>?
+
+    func start(core: NotepadCore) {
+        stop()
+        task = Task { [weak self] in
+            var lastDetail = ""
+            // 不受系統時間調整影響，電腦睡眠期間也不計入
+            let clock = SuspendingClock()
+            var lastChange = clock.now
+            while true {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard let self else { return }
+                let (short, detail) = Self.describe(core.syncProgress())
+                if detail != lastDetail {
+                    lastDetail = detail
+                    lastChange = clock.now
+                }
+                // 每 5 秒更新一次停留時間
+                let idle = Int(lastChange.duration(to: clock.now).components.seconds) / 5 * 5
+                let isStalled = idle >= Self.stallSeconds
+                let latest = Progress(
+                    short: isStalled ? "Waiting…" : short,
+                    detail: isStalled ? "\(detail) No progress for \(idle) seconds." : detail,
+                    isStalled: isStalled
+                )
+                if latest != self.current { self.current = latest }
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        if current != nil { current = nil }
+    }
+
+    private static func describe(_ progress: SyncProgress) -> (short: String, detail: String) {
+        switch progress {
+        case .connecting:
+            return ("Connecting…", "Connecting…")
+        case .listing(let found):
+            return ("Checking…", "Checking remote files… \(found) found.")
+        case .syncing(let done, let total):
+            let percent = total == 0 ? 100 : Int(UInt64(done) * 100 / UInt64(total))
+            return ("\(percent)%", "Syncing \(percent)% (\(done) of \(total) items).")
+        }
+    }
+}
+
+/// 設定頁的同步狀態文字；同步中顯示進度
+struct SyncStatusText: View {
+    @ObservedObject var sync: SyncController
+    @ObservedObject var progress: SyncProgressMonitor
+
+    init(sync: SyncController) {
+        self.sync = sync
+        progress = sync.progress
+    }
+
+    var body: some View {
+        Text(progress.current?.detail ?? sync.statusText)
     }
 }
 

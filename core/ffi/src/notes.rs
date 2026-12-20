@@ -10,6 +10,7 @@ use notepad_vault::{canonical_id, note_id, portable_path, Note, NoteId, Notebook
 use crate::preview::{
     preview_style_css, render_export, render_with_theme, PreviewContent, PreviewStyle,
 };
+use crate::sync::SyncProgress;
 use crate::watch::VaultWatch;
 use crate::{count_u32, CoreError};
 
@@ -17,6 +18,7 @@ use crate::{count_u32, CoreError};
 pub struct NotepadCore {
     state: Mutex<State>,
     pub(crate) sync_note_gate: Arc<Mutex<()>>,
+    pub(crate) sync_progress: Arc<Mutex<SyncProgress>>,
     pub(crate) scheduler: Mutex<Option<Scheduler>>,
     pub(crate) watcher: Mutex<Option<VaultWatch>>,
 }
@@ -111,6 +113,7 @@ impl NotepadCore {
         Ok(Arc::new(Self {
             state: Mutex::new(state),
             sync_note_gate: Arc::new(Mutex::new(())),
+            sync_progress: Arc::new(Mutex::new(SyncProgress::Connecting)),
             scheduler: Mutex::new(None),
             watcher: Mutex::new(None),
         }))

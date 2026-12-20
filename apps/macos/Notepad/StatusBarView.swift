@@ -91,11 +91,21 @@ struct StatusBarView: View {
     }
 }
 
-/// 左欄底部的同步狀態圖示；點擊開啟 Sync 設定
+/// 左欄底部的同步狀態圖示，同步中另外顯示進度；點擊開啟 Sync 設定
 @MainActor
 struct SyncStatusButton: View {
+    @EnvironmentObject private var syncController: SyncController
+
+    var body: some View {
+        SyncStatusButtonContent(progress: syncController.progress)
+    }
+}
+
+@MainActor
+private struct SyncStatusButtonContent: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var syncController: SyncController
+    @ObservedObject var progress: SyncProgressMonitor
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
@@ -105,14 +115,25 @@ struct SyncStatusButton: View {
         } label: {
             Group {
                 if syncController.status == .syncing {
-                    ProgressView().controlSize(.mini)
+                    HStack(spacing: 5) {
+                        if let current = progress.current {
+                            Text(current.short)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .foregroundStyle(current.isStalled ? Color.orange : Color("SidebarMuted"))
+                        }
+                        ProgressView().controlSize(.mini)
+                    }
+                    .fixedSize()
+                    .padding(.horizontal, 6)
                 } else {
                     Image(systemName: icon)
                         .foregroundStyle(needsAttention ? Color.orange : Color("SidebarMuted"))
                 }
             }
             .font(.callout)
-            .frame(width: 28, height: 24)
+            .frame(minWidth: 28, minHeight: 24)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -133,7 +154,8 @@ struct SyncStatusButton: View {
     }
 
     private var helpText: String {
-        guard let lastSync = syncController.lastSyncText else { return syncController.statusText }
-        return "\(syncController.statusText)\nLast sync: \(lastSync)"
+        let status = progress.current?.detail ?? syncController.statusText
+        guard let lastSync = syncController.lastSyncText else { return status }
+        return "\(status)\nLast sync: \(lastSync)"
     }
 }

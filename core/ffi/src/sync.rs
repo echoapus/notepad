@@ -1,10 +1,10 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::PoisonError;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use notepad_sync::{
-    CredentialError, Credentials, Deletions, LocalDirRemote, RemoteStorage, Schedule, Scheduler,
-    WebDavRemote,
+    CredentialError, Credentials, Deletions, LocalDirRemote, Progress, RemoteStorage, Schedule,
+    Scheduler, WebDavRemote,
 };
 use notepad_vault::Vault;
 
@@ -45,6 +45,14 @@ pub struct SyncReport {
     pub finished_unix: i64,
 }
 
+/// 進行中的同步進度；沒有同步時為 `Connecting`。
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum SyncProgress {
+    Connecting,
+    Listing { found: u32 },
+    Syncing { done: u32, total: u32 },
+}
+
 #[uniffi::export(callback_interface)]
 pub trait SyncListener: Send + Sync {
     fn on_sync_started(&self);
@@ -76,7 +84,21 @@ impl NotepadCore {
             .sync_note_gate
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        run_sync(&self.vault()?, remote.as_deref(), deletions, limit)
+        run_sync(
+            &self.vault()?,
+            remote.as_deref(),
+            deletions,
+            limit,
+            &self.sync_progress,
+        )
+    }
+
+    /// 介面在同步期間定時讀取；不等待 Vault 鎖
+    pub fn sync_progress(&self) -> SyncProgress {
+        *self
+            .sync_progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn start_auto_sync(
@@ -92,6 +114,7 @@ impl NotepadCore {
         };
         let vault = self.vault()?;
         let note_gate = self.sync_note_gate.clone();
+        let progress = self.sync_progress.clone();
         let schedule = Schedule {
             periodic: Duration::from_secs(u64::from(interval_minutes.clamp(1, 24 * 60)) * 60),
             ..Schedule::default()
@@ -101,7 +124,13 @@ impl NotepadCore {
             // A panic must still report an end, or the app would show "Syncing" until it restarts.
             let result = catch_unwind(AssertUnwindSafe(|| {
                 let _note_gate = note_gate.lock().unwrap_or_else(PoisonError::into_inner);
-                run_sync(&vault, Some(remote.as_ref()), Deletions::Ask, limit)
+                run_sync(
+                    &vault,
+                    Some(remote.as_ref()),
+                    Deletions::Ask,
+                    limit,
+                    &progress,
+                )
             }))
             .unwrap_or_else(|_| {
                 Err(CoreError::Sync {
@@ -204,15 +233,32 @@ fn run_sync(
     remote: Option<&dyn RemoteStorage>,
     deletions: Deletions,
     limit: DeletionLimit,
+    progress: &Mutex<SyncProgress>,
 ) -> Result<SyncReport, CoreError> {
+    let set_progress = |value| *progress.lock().unwrap_or_else(PoisonError::into_inner) = value;
+    set_progress(SyncProgress::Connecting);
     let limit = notepad_sync::DeletionLimit {
         percent: limit.percent,
         min_files: limit.min_files as usize,
     };
-    let report = match remote {
-        Some(remote) => notepad_sync::sync_with(vault, remote, deletions, limit)?,
-        None => notepad_sync::SyncReport::default(),
+    let result = match remote {
+        Some(remote) => {
+            notepad_sync::sync_with_progress(vault, remote, deletions, limit, &|step| {
+                set_progress(match step {
+                    Progress::Listing { found } => SyncProgress::Listing {
+                        found: count_u32(found),
+                    },
+                    Progress::Syncing { done, total } => SyncProgress::Syncing {
+                        done: count_u32(done),
+                        total: count_u32(total),
+                    },
+                });
+            })
+        }
+        None => Ok(notepad_sync::SyncReport::default()),
     };
+    set_progress(SyncProgress::Connecting);
+    let report = result?;
     Ok(SyncReport {
         uploaded: count_u32(report.uploaded),
         downloaded: count_u32(report.downloaded),

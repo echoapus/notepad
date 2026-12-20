@@ -17,7 +17,7 @@ use notepad_vault::{
 
 use crate::journal::{ConflictCopy, Pending, Resolution};
 use crate::remote::{etag, ignored, read_file, validate_path};
-use crate::{Error, RemoteFile, RemoteStorage, Result};
+use crate::{Error, RemoteEntry, RemoteFile, RemoteStorage, Result};
 
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct SyncReport {
@@ -29,6 +29,14 @@ pub struct SyncReport {
     pub merged: usize,
     /// Newly synchronized conflict copy paths, relative to the vault.
     pub conflicts: Vec<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Progress {
+    /// The remote answered and is being listed.
+    Listing { found: usize },
+    /// Files and folders handled so far, including unchanged ones.
+    Syncing { done: usize, total: usize },
 }
 
 /// What to do when a sync reaches the mass-deletion threshold.
@@ -73,11 +81,23 @@ pub fn sync_with(
     deletions: Deletions,
     limit: DeletionLimit,
 ) -> Result<SyncReport> {
+    sync_with_progress(vault, remote, deletions, limit, &|_| {})
+}
+
+/// Like [`sync_with`], reporting progress on the calling thread.
+pub fn sync_with_progress(
+    vault: &Vault,
+    remote: &dyn RemoteStorage,
+    deletions: Deletions,
+    limit: DeletionLimit,
+    progress: &dyn Fn(Progress),
+) -> Result<SyncReport> {
     sync_inner(
         vault,
         remote,
         deletions,
         limit,
+        progress,
         cfg!(any(
             target_os = "macos",
             target_os = "ios",
@@ -91,6 +111,7 @@ pub(crate) fn sync_inner(
     remote: &dyn RemoteStorage,
     deletions: Deletions,
     limit: DeletionLimit,
+    progress: &dyn Fn(Progress),
     case_insensitive: bool,
 ) -> Result<SyncReport> {
     if remote
@@ -144,8 +165,10 @@ pub(crate) fn sync_inner(
         index: Index::open(vault)?,
         report: SyncReport::default(),
         cached,
+        listed_tags: BTreeMap::new(),
         deletions,
         limit,
+        progress,
         case_insensitive,
     };
     let result = (|| {
@@ -154,8 +177,12 @@ pub(crate) fn sync_inner(
         }
         engine.run()
     })();
+    // Keep validators after a failure too, so a retry does not download finished files again.
+    let saved = serde_json::to_vec(&engine.cached)
+        .map_err(Error::from)
+        .and_then(|bytes| Ok(vault_fs::atomic_write(&cache_path, &bytes)?));
     result?;
-    vault_fs::atomic_write(&cache_path, &serde_json::to_vec(&engine.cached)?)?;
+    saved?;
     Ok(engine.report)
 }
 
@@ -175,8 +202,12 @@ impl Listing {
     }
 
     fn remote(remote: &dyn RemoteStorage, case_insensitive: bool) -> Result<Self> {
+        Self::from_entries(remote.list()?, case_insensitive)
+    }
+
+    fn from_entries(entries: Vec<RemoteEntry>, case_insensitive: bool) -> Result<Self> {
         let mut listing = Self::default();
-        for entry in remote.list()? {
+        for entry in entries {
             listing.insert(entry.path, entry.is_dir, case_insensitive)?;
         }
         Ok(listing)
@@ -222,8 +253,11 @@ struct Engine<'a> {
     index: Index,
     report: SyncReport,
     cached: BTreeMap<String, CachedVersion>,
+    /// ETags from this run's remote listing. Stale once a path is written.
+    listed_tags: BTreeMap<String, String>,
     deletions: Deletions,
     limit: DeletionLimit,
+    progress: &'a dyn Fn(Progress),
     case_insensitive: bool,
 }
 
@@ -241,12 +275,23 @@ impl Engine<'_> {
 
     fn run(&mut self) -> Result<()> {
         let mut local = self.local_listing()?;
-        let mut remote = Listing::remote(self.remote, self.case_insensitive)?;
+        let progress = self.progress;
+        let entries = self
+            .remote
+            .list_with_progress(&|found| progress(Progress::Listing { found }))?;
+        self.listed_tags = entries
+            .iter()
+            .filter(|entry| !entry.is_dir)
+            .filter_map(|entry| Some((entry.path.clone(), entry.etag.clone()?)))
+            .collect();
+        let mut remote = Listing::from_entries(entries, self.case_insensitive)?;
         let mut base = Listing::disk(&self.base, self.case_insensitive)?;
         if self.case_insensitive {
             let renames = plan_case_renames(&local, &remote, &base)?;
             if !renames.is_empty() {
                 self.apply_case_renames(&renames)?;
+                // The listing below replaces the one these tags came from.
+                self.listed_tags.clear();
                 let new_local = self.local_listing()?;
                 let new_remote = Listing::remote(self.remote, true)?;
                 let new_base = Listing::disk(&self.base, true)?;
@@ -285,7 +330,11 @@ impl Engine<'_> {
                 }
             }
         }
+        let total = dirs.len() + files.len();
+        let mut done = 0;
         for &path in &dirs {
+            progress(Progress::Syncing { done, total });
+            done += 1;
             if !base.dirs.contains(path)
                 && (local.dirs.contains(path) || remote.dirs.contains(path))
             {
@@ -304,10 +353,15 @@ impl Engine<'_> {
         let moves = find_moves(&local, &remote, &base);
         let mut moved = BTreeSet::new();
         for (&from, &movement) in &moves {
+            progress(Progress::Syncing {
+                done: done + moved.len(),
+                total,
+            });
             if self.try_move(from, movement)? {
                 moved.extend([from, movement.to]);
             }
         }
+        done += moved.len();
 
         let mut files: Vec<_> = files.into_iter().collect();
         files.sort_by_key(|&path| {
@@ -317,7 +371,9 @@ impl Engine<'_> {
         });
         for path in files {
             if !moved.contains(path) {
+                progress(Progress::Syncing { done, total });
                 self.reconcile(path, moves.get(path).copied())?;
+                done += 1;
             }
         }
         if base
@@ -327,6 +383,7 @@ impl Engine<'_> {
         {
             self.remove_empty_dirs(&base)?;
         }
+        progress(Progress::Syncing { done, total });
         Ok(())
     }
 
@@ -358,9 +415,9 @@ impl Engine<'_> {
         }
         for rename in renames {
             rename_case_file(&self.base, rename.old, rename.new, |_| Ok(()))?;
-            if let Some(version) = self.cached.remove(rename.old) {
-                self.cached.insert(rename.new.into(), version);
-            }
+            // ETags belong to one URL; the same tag at the new path may be another version.
+            self.cached.remove(rename.old);
+            self.cached.remove(rename.new);
             self.checkpoint_index(rename.new, self.base_file(rename.new)?.as_deref())?;
             let old = Path::new(rename.old);
             let old_id = note_id(old);
@@ -537,6 +594,17 @@ impl Engine<'_> {
     fn reconcile(&mut self, path: &str, movement: Option<Move<'_>>) -> Result<()> {
         let file = checked(self.vault.root(), path)?;
         let base = self.base_file(path)?;
+        if let Some(base) = base
+            .as_deref()
+            .filter(|base| self.listed_unchanged(path, base))
+        {
+            let _guard = self.vault.lock()?;
+            let local = read_file(&file)?.map(|bytes| normalize_bytes(path, bytes));
+            if local.as_deref() == Some(base) {
+                return self.checkpoint(path, Some(base));
+            }
+        }
+        // Anything that may transfer data is revalidated first, since the listing can be outdated.
         let remote = self.remote_file(path)?;
         let moved_destination = self.move_destination_exists(movement)?;
         let guard = self.vault.lock()?;
@@ -744,6 +812,13 @@ impl Engine<'_> {
         })
     }
 
+    /// Whether the remote listing still has the version that produced the base.
+    fn listed_unchanged(&self, path: &str, base: &[u8]) -> bool {
+        self.cached.get(path).is_some_and(|version| {
+            self.listed_tags.get(path) == Some(&version.tag) && version.hash == etag(base)
+        })
+    }
+
     fn remote_file(&mut self, path: &str) -> Result<Option<RemoteFile>> {
         // A crash can leave the base and validator cache at different versions.
         let cached = match (self.cached.get(path), self.base_file(path)?) {
@@ -791,14 +866,15 @@ impl Engine<'_> {
         previous: Option<&RemoteFile>,
         bytes: Option<&[u8]>,
     ) -> Result<()> {
+        self.listed_tags.remove(path);
         match (previous, bytes) {
             (Some(previous), Some(bytes)) => {
-                self.remote.put(path, bytes, previous.etag.as_deref())?;
-                self.report.uploaded += 1;
+                let tag = self.remote.put(path, bytes, previous.etag.as_deref())?;
+                self.uploaded(path, bytes, tag);
             }
             (None, Some(bytes)) => {
-                self.remote.create(path, bytes)?;
-                self.report.uploaded += 1;
+                let tag = self.remote.create(path, bytes)?;
+                self.uploaded(path, bytes, tag);
             }
             (Some(previous), None) => {
                 self.remote.delete(path, previous.etag.as_deref())?;
@@ -807,6 +883,15 @@ impl Engine<'_> {
             (None, None) => {}
         }
         Ok(())
+    }
+
+    /// Remember the uploaded version so the next sync does not download it again.
+    fn uploaded(&mut self, path: &str, bytes: &[u8], tag: Option<String>) {
+        self.report.uploaded += 1;
+        if let Some(tag) = tag {
+            let hash = etag(bytes);
+            self.cached.insert(path.into(), CachedVersion { tag, hash });
+        }
     }
 
     fn write_local(&mut self, path: &Path, bytes: Option<&[u8]>) -> Result<()> {

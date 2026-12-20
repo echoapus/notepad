@@ -7,7 +7,7 @@ use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::NsReader;
-use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::header::{CONTENT_TYPE, ETAG, IF_MATCH, IF_NONE_MATCH};
 use reqwest::{Method, StatusCode, Url};
 
@@ -115,7 +115,13 @@ impl WebDavRemote {
         Ok(())
     }
 
-    fn write(&self, path: &str, bytes: &[u8], if_match: Option<&str>, create: bool) -> Result<()> {
+    fn write(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        if_match: Option<&str>,
+        create: bool,
+    ) -> Result<Option<String>> {
         let url = path_url(&self.base_url, path, false)?;
         let mut request = match_etag(self.request(Method::PUT, &url), if_match);
         if create {
@@ -123,8 +129,9 @@ impl WebDavRemote {
         }
         let request = request.body(bytes.to_vec()).build().map_err(remote_error)?;
         self.ensure_parent(path)?;
-        let status = self.client.execute(request).map_err(remote_error)?.status();
-        mutation_status("PUT", path, status, if_match.is_some())
+        let response = self.client.execute(request).map_err(remote_error)?;
+        mutation_status("PUT", path, response.status(), if_match.is_some())?;
+        Ok(response_etag(&response))
     }
 
     fn delete_locked(
@@ -222,6 +229,10 @@ impl WebDavRemote {
 
 impl RemoteStorage for WebDavRemote {
     fn list(&self) -> Result<Vec<RemoteEntry>> {
+        self.list_with_progress(&|_| {})
+    }
+
+    fn list_with_progress(&self, found: &dyn Fn(usize)) -> Result<Vec<RemoteEntry>> {
         let mut pending = vec![String::new()];
         let mut entries = Vec::new();
         while let Some(parent) = pending.pop() {
@@ -256,6 +267,7 @@ impl RemoteStorage for WebDavRemote {
                 }
                 entries.push(child);
             }
+            found(entries.len());
         }
         entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
         Ok(entries)
@@ -281,13 +293,8 @@ impl RemoteStorage for WebDavRemote {
             StatusCode::NOT_FOUND => Ok(None),
             StatusCode::OK => {
                 // The engine needs a validator for safe writes after reading a remote file.
-                let etag = response
-                    .headers()
-                    .get(ETAG)
-                    .and_then(|value| value.to_str().ok())
-                    .filter(|value| strong_etag(value))
-                    .ok_or_else(|| Error::WebDav(format!("GET {path} returned no strong ETag")))?
-                    .to_owned();
+                let etag = response_etag(&response)
+                    .ok_or_else(|| Error::WebDav(format!("GET {path} returned no strong ETag")))?;
                 Ok(Some(RemoteFile {
                     bytes: response.bytes().map_err(remote_error)?.to_vec(),
                     etag: Some(etag),
@@ -297,11 +304,11 @@ impl RemoteStorage for WebDavRemote {
         }
     }
 
-    fn put(&self, path: &str, bytes: &[u8], if_match: Option<&str>) -> Result<()> {
+    fn put(&self, path: &str, bytes: &[u8], if_match: Option<&str>) -> Result<Option<String>> {
         self.write(path, bytes, if_match, false)
     }
 
-    fn create(&self, path: &str, bytes: &[u8]) -> Result<()> {
+    fn create(&self, path: &str, bytes: &[u8]) -> Result<Option<String>> {
         self.write(path, bytes, None, true)
     }
 
@@ -382,6 +389,15 @@ fn match_etag(request: RequestBuilder, if_match: Option<&str>) -> RequestBuilder
         Some(tag) => request.header(IF_MATCH, tag),
         None => request,
     }
+}
+
+fn response_etag(response: &Response) -> Option<String> {
+    response
+        .headers()
+        .get(ETAG)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| strong_etag(value))
+        .map(str::to_owned)
 }
 
 fn strong_etag(tag: &str) -> bool {

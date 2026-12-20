@@ -13,7 +13,9 @@ mod scheduler;
 mod tests;
 mod webdav;
 
-pub use engine::{sync, sync_with, DeletionLimit, Deletions, SyncReport};
+pub use engine::{
+    sync, sync_with, sync_with_progress, DeletionLimit, Deletions, Progress, SyncReport,
+};
 pub use remote::{LocalDirRemote, RemoteEntry, RemoteFile, RemoteStorage};
 pub use scheduler::{Schedule, Scheduler};
 pub use webdav::WebDavRemote;

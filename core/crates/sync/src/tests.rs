@@ -11,8 +11,8 @@ use crate::engine::{case_key, plan_case_renames, sync_inner, CaseRename, CaseSid
 use crate::journal::{ConflictCopy, Pending, Resolution};
 use crate::remote::etag;
 use crate::{
-    sync, sync_with, windows_account, CredentialError, DeletionLimit, Deletions, Error,
-    LocalDirRemote, RemoteStorage, WINDOWS_MAX_ACCOUNT_LEN,
+    sync, sync_with, sync_with_progress, windows_account, CredentialError, DeletionLimit,
+    Deletions, Error, LocalDirRemote, Progress, RemoteStorage, WINDOWS_MAX_ACCOUNT_LEN,
 };
 
 struct Fixture {
@@ -683,6 +683,8 @@ struct CheckedRemote<'a> {
     vault: &'a Vault,
     on_request: RequestHook<'a>,
     extra_entries: Vec<crate::RemoteEntry>,
+    /// List ETags, as WebDAV servers do.
+    lists_tags: bool,
     downloads: std::sync::atomic::AtomicUsize,
     cache_hits: std::sync::atomic::AtomicUsize,
 }
@@ -694,6 +696,7 @@ impl<'a> CheckedRemote<'a> {
             vault,
             on_request: Box::new(|_, _| {}),
             extra_entries: Vec::new(),
+            lists_tags: false,
             downloads: std::sync::atomic::AtomicUsize::new(0),
             cache_hits: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -714,6 +717,11 @@ impl RemoteStorage for CheckedRemote<'_> {
     fn list(&self) -> crate::Result<Vec<crate::RemoteEntry>> {
         self.request("list", "");
         let mut entries = self.inner.list()?;
+        if self.lists_tags {
+            for entry in entries.iter_mut().filter(|entry| !entry.is_dir) {
+                entry.etag = self.inner.get(&entry.path)?.and_then(|file| file.etag);
+            }
+        }
         entries.extend(self.extra_entries.iter().cloned());
         Ok(entries)
     }
@@ -742,12 +750,12 @@ impl RemoteStorage for CheckedRemote<'_> {
         Ok(current)
     }
 
-    fn put(&self, path: &str, bytes: &[u8], tag: Option<&str>) -> crate::Result<()> {
+    fn put(&self, path: &str, bytes: &[u8], tag: Option<&str>) -> crate::Result<Option<String>> {
         self.request("put", path);
         self.inner.put(path, bytes, tag)
     }
 
-    fn create(&self, path: &str, bytes: &[u8]) -> crate::Result<()> {
+    fn create(&self, path: &str, bytes: &[u8]) -> crate::Result<Option<String>> {
         self.request("create", path);
         self.inner.create(path, bytes)
     }
@@ -890,6 +898,52 @@ fn persisted_etags_skip_unchanged_bodies_and_revalidate_changes() {
 }
 
 #[test]
+fn listed_etags_skip_requests_for_unchanged_files() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let pair = Fixture::new();
+    // Sorts before the note, so it finishes before the failure below.
+    pair.remote.create("0.bin", b"first").unwrap();
+    let id = pair
+        .a
+        .create_note_with_text("Note", None, "original\n")
+        .unwrap();
+    let note = format!("{id}.md");
+    let gets = std::sync::Mutex::new(Vec::new());
+    let interrupt = AtomicBool::new(true);
+    let mut remote = CheckedRemote::new(&pair.remote, &pair.a);
+    remote.lists_tags = true;
+    remote.on_request = Box::new(|operation, path| {
+        if operation == "get" {
+            gets.lock().unwrap().push(path.to_owned());
+        }
+        if operation == "create" && path == note && interrupt.swap(false, SeqCst) {
+            pair.a.save_note(id, "edited\n").unwrap();
+        }
+    });
+    let synced_gets = || {
+        gets.lock().unwrap().clear();
+        sync(&pair.a, &remote).unwrap();
+        std::mem::take(&mut *gets.lock().unwrap())
+    };
+
+    // Files finished before a failed sync are not requested again.
+    assert!(matches!(sync(&pair.a, &remote), Err(Error::Changed(_))));
+    assert!(!synced_gets().contains(&"0.bin".to_owned()));
+    // Neither are files this device uploaded.
+    assert!(synced_gets().is_empty());
+
+    pair.remote.put("0.bin", b"changed", None).unwrap();
+    assert_eq!(synced_gets(), ["0.bin"]);
+    assert_eq!(fs::read(pair.a.root().join("0.bin")).unwrap(), b"changed");
+    pair.a.save_note(id, "local\n").unwrap();
+    assert_eq!(synced_gets(), [note.as_str()]);
+    assert!(String::from_utf8(pair.remote_bytes(&note))
+        .unwrap()
+        .ends_with("local\n"));
+    assert!(synced_gets().is_empty());
+}
+
+#[test]
 fn an_edit_during_a_plain_upload_is_not_marked_synced() {
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     let pair = Fixture::new();
@@ -922,8 +976,44 @@ fn sync_case_insensitive(
         remote,
         Deletions::Ask,
         DeletionLimit::default(),
+        &|_| {},
         true,
     )
+}
+
+#[test]
+fn progress_counts_up_to_every_file_and_folder_including_moves() {
+    let pair = Fixture::new();
+    let moved = pair.seed("moved\n");
+    pair.seed("unchanged\n");
+    pair.a.create_note_with_text("New", None, "new\n").unwrap();
+    fs::create_dir(pair.a.root().join("folder")).unwrap();
+    fs::rename(
+        pair.a.root().join(format!("{moved}.md")),
+        pair.a.root().join(format!("folder/{moved}.md")),
+    )
+    .unwrap();
+
+    let steps = std::cell::RefCell::new(Vec::new());
+    let report = sync_with_progress(
+        &pair.a,
+        &pair.remote,
+        Deletions::Ask,
+        DeletionLimit::default(),
+        &|step| {
+            if let Progress::Syncing { done, total } = step {
+                steps.borrow_mut().push((done, total));
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(report.moved, 1);
+    let steps = steps.into_inner();
+    let &(done, total) = steps.last().unwrap();
+    // Four note paths (old and new location of the moved one), `folder`, `assets` and `.trash`.
+    assert_eq!((done, total), (7, 7));
+    assert!(steps.iter().all(|step| step.1 == total));
+    assert!(steps.windows(2).all(|pair| pair[0].0 <= pair[1].0));
 }
 
 #[test]

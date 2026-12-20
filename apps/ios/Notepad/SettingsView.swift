@@ -46,7 +46,7 @@ struct SettingsView: View {
                 }
                 ImageImportSettings()
                 Section("Sync") {
-                    LabeledContent("Status", value: sync.statusText)
+                    LabeledContent("Status") { SyncStatusText(sync: sync) }
                     if !sync.conflicts.isEmpty {
                         LabeledContent("Sync Conflicts", value: sync.conflicts.count.formatted())
                     }

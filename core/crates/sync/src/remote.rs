@@ -27,14 +27,19 @@ pub struct RemoteFile {
 /// Writes and moves create missing parents. A failed precondition returns Error::Changed.
 pub trait RemoteStorage: Send + Sync {
     fn list(&self) -> Result<Vec<RemoteEntry>>;
+    /// Like `list`, reporting the number of entries found after each remote response.
+    fn list_with_progress(&self, _found: &dyn Fn(usize)) -> Result<Vec<RemoteEntry>> {
+        self.list()
+    }
     fn get(&self, path: &str) -> Result<Option<RemoteFile>>;
     /// Revalidate cached bytes before reusing them; backends may avoid transferring the body.
     fn get_cached(&self, path: &str, _cached: Option<RemoteFile>) -> Result<Option<RemoteFile>> {
         self.get(path)
     }
-    fn put(&self, path: &str, bytes: &[u8], if_match: Option<&str>) -> Result<()>;
-    /// Write only if the path is vacant.
-    fn create(&self, path: &str, bytes: &[u8]) -> Result<()>;
+    /// Return the strong ETag of the written version when the backend reports one.
+    fn put(&self, path: &str, bytes: &[u8], if_match: Option<&str>) -> Result<Option<String>>;
+    /// Write only if the path is vacant. Returns the same as `put`.
+    fn create(&self, path: &str, bytes: &[u8]) -> Result<Option<String>>;
     /// A missing path succeeds without a precondition. Directories must be empty.
     fn delete(&self, path: &str, if_match: Option<&str>) -> Result<()>;
     /// Remove an empty directory without deleting a file that replaced it.
@@ -125,20 +130,22 @@ impl RemoteStorage for LocalDirRemote {
         Self::read(&self.path(path)?)
     }
 
-    fn put(&self, path: &str, bytes: &[u8], if_match: Option<&str>) -> Result<()> {
+    fn put(&self, path: &str, bytes: &[u8], if_match: Option<&str>) -> Result<Option<String>> {
         let _guard = self.lock()?;
         let file = self.path(path)?;
         Self::check_match(&file, path, if_match)?;
-        Ok(vault_fs::atomic_write(&file, bytes)?)
+        vault_fs::atomic_write(&file, bytes)?;
+        Ok(Some(etag(bytes)))
     }
 
-    fn create(&self, path: &str, bytes: &[u8]) -> Result<()> {
+    fn create(&self, path: &str, bytes: &[u8]) -> Result<Option<String>> {
         let _guard = self.lock()?;
         let file = self.path(path)?;
         if file.try_exists()? {
             return Err(Error::Changed(path.into()));
         }
-        Ok(vault_fs::atomic_write(&file, bytes)?)
+        vault_fs::atomic_write(&file, bytes)?;
+        Ok(Some(etag(bytes)))
     }
 
     fn delete(&self, path: &str, if_match: Option<&str>) -> Result<()> {
