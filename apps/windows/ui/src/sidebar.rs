@@ -11,10 +11,10 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::bridge::{delay, focus_note_title, invoke, load, purge_trashed_note, store};
+use crate::calendar::creation_time;
 use crate::kanban::new_board;
 use crate::settings::SettingsButton;
-use crate::state::{App, CALENDAR_TAB, TODO_TAB};
-use crate::todo::creation_time;
+use crate::state::{App, CALENDAR_TAB};
 
 const LIST_MENU: &str = "note-list";
 const COLLAPSED_KEY: &str = "notepad.sidebar.collapsedIDs";
@@ -28,7 +28,8 @@ pub(crate) fn new_note(app: App, notebook: String) {
             json!({ "title": "Untitled Note", "notebook": notebook }),
         )
         .await?;
-        app.open_note(note.id.clone()).await?;
+        app.open_note_in(note.id.clone(), crate::state::Mode::Edit)
+            .await?;
         focus_note_title(&note.id);
         Ok(())
     });
@@ -55,7 +56,7 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
         search_revision.update(|revision| *revision += 1);
         let revision = search_revision.get_untracked();
         searched.set(false);
-        if query.trim().is_empty() || !app.ready.get() {
+        if query.trim().is_empty() || !app.ready.get() || app.vault_location.with(Option::is_none) {
             search_hits.set(Vec::new());
             return;
         }
@@ -126,7 +127,7 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                 <NoteOptions app=app context=context/>
                 <button class="new-note" type="button" aria-label="New Note"
                     title="New Note (Ctrl+N)" aria-keyshortcuts="Control+N"
-                    disabled=move || !app.ready.get() || app.busy.get()
+                    disabled=move || !app.ready.get() || app.vault_location.with(Option::is_none) || app.busy.get()
                     on:click=move |_| {
                         context.set(None);
                         new_note(app, app.selected_notebook());
@@ -140,17 +141,16 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                 </button>
             </header>
             <input id="sidebar-search" type="search" aria-label="Search notes" placeholder="Search"
-                disabled=move || !app.ready.get()
+                disabled=move || !app.ready.get() || app.vault_location.with(Option::is_none)
                 prop:value=move || filter.get()
                 on:input=move |event| filter.set(event_target_value(&event))/>
             <div class="sidebar-quick-actions" role="group" aria-label="Shortcuts">
                 {[
-                    (TODO_TAB, "Todo", "m3 5 2 2 4-4 M12 6h9 M3 12l2 2 4-4 M12 13h9 M3 19l2 2 4-4 M12 20h9"),
                     (CALENDAR_TAB, "Calendar", "M5 4h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M7 2v4 M17 2v4 M3 9h18"),
                 ].into_iter().map(|(id, title, icon)| view! {
                     <button type="button" aria-label=title title=title
                         aria-pressed=move || (!app.show_trash.get() && app.active.with(|active| active.as_deref() == Some(id))).to_string()
-                        disabled=move || !app.ready.get() || app.busy.get()
+                        disabled=move || !app.ready.get() || app.vault_location.with(Option::is_none) || app.busy.get()
                         on:click=move |_| {
                             context.set(None);
                             app.open_shortcut(id);
@@ -235,15 +235,15 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                 <nav id="sidebar-shortcuts" class="sidebar-shortcuts" aria-label="More"
                     hidden=move || !more.get()>
                     <button type="button" aria-pressed=move || app.show_trash.get().to_string()
+                        disabled=move || app.vault_location.with(Option::is_none) || app.busy.get()
                         on:click=move |_| {
                             context.set(None);
-                            app.todo_undo.update(Vec::clear);
                             app.show_trash.set(true);
                             app.refresh();
                         }>"Trash"</button>
                     <SettingsButton app=app/>
                     <button type="button" aria-label="Show Notes Folder"
-                        disabled=move || !app.ready.get()
+                        disabled=move || !app.ready.get() || app.vault_location.with(Option::is_none)
                         on:click=move |_| {
                             spawn_local(async move {
                                 if let Err(error) = invoke::<()>("show_notes_folder", json!({})).await {
@@ -252,7 +252,7 @@ pub(crate) fn Sidebar(app: App) -> impl IntoView {
                             });
                         }>"Show Notes Folder"</button>
                     <button type="button" title="Sync Now (Ctrl+Shift+S)" aria-keyshortcuts="Control+Shift+S"
-                        disabled=move || !app.ready.get() || app.busy.get() || !app.sync.enabled()
+                        disabled=move || !app.ready.get() || app.vault_location.with(Option::is_none) || app.busy.get() || !app.sync.enabled()
                         on:click=move |_| app.sync.request(app)>"Sync Now"</button>
                 </nav>
             </div>
@@ -325,7 +325,7 @@ fn NoteOptions(app: App, context: RwSignal<Option<String>>) -> impl IntoView {
                     }).collect_view()}
                 </div>
                 <hr/>
-                <button type="button" disabled=move || !app.ready.get() || app.busy.get()
+                <button type="button" disabled=move || !app.ready.get() || app.vault_location.with(Option::is_none) || app.busy.get()
                     on:click=move |_| {
                         close();
                         app.ask("New notebook name", "", "Create Notebook", move |title| {
@@ -333,12 +333,12 @@ fn NoteOptions(app: App, context: RwSignal<Option<String>>) -> impl IntoView {
                         });
                     }>"New Notebook…"</button>
                 <button type="button" title="New Kanban Board (Ctrl+Shift+N)" aria-keyshortcuts="Control+Shift+N"
-                    disabled=move || !app.ready.get() || app.busy.get()
+                    disabled=move || !app.ready.get() || app.vault_location.with(Option::is_none) || app.busy.get()
                     on:click=move |_| {
                         close();
                         new_board(app, app.selected_notebook());
                     }>"New Kanban Board"</button>
-                <button type="button" disabled=move || !app.ready.get()
+                <button type="button" disabled=move || !app.ready.get() || app.vault_location.with(Option::is_none)
                     on:click=move |_| {
                         close();
                         spawn_local(async move {

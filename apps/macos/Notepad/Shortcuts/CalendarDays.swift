@@ -7,13 +7,12 @@ struct CalendarNoteActivity: Identifiable, Sendable {
     var id: String { note.id }
 }
 
-/// 行事曆每天的每日筆記、筆記活動與到期待辦
+/// 行事曆每天的每日筆記與筆記活動
 struct CalendarDays: Sendable {
     var daily: [String: NoteSummary] = [:]
     var activity: [String: [CalendarNoteActivity]] = [:]
-    var due: [String: [TodoEntry]] = [:]
 
-    static func grouped(notes: [NoteSummary], todos: [TodoEntry] = [], in calendar: Calendar) -> Self {
+    static func grouped(notes: [NoteSummary], in calendar: Calendar) -> Self {
         let creationDates = VaultDates.creationDates(notes)
         var days = Self()
         for note in notes {
@@ -37,9 +36,6 @@ struct CalendarDays: Sendable {
             if modifiedDay != createdDay {
                 days.activity[modifiedDay, default: []].append(CalendarNoteActivity(note: note, created: false))
             }
-        }
-        for entry in todos where !entry.item.due.isEmpty {
-            days.due[entry.item.due, default: []].append(entry)
         }
         return days
     }

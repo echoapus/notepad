@@ -5,7 +5,7 @@ use js_sys::{Date, Promise};
 use leptos::prelude::*;
 use notepad_windows_api::{
     DeletionPolicy, EditorPalette, Error, ErrorKind, NoteDocument, NoteSummary, NoteTextMerge,
-    PreviewStyle, ThemeInfo, TodoUndo, TrashEntry, TreeOrder, VaultListing,
+    PreviewStyle, ThemeInfo, TrashEntry, TreeOrder, VaultListing,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -33,12 +33,10 @@ pub(crate) const MAX_FONT_SIZE: u32 = 32;
 pub(crate) const MAX_PREVIEW_FONT_SIZE: u32 = 34;
 const DEFAULT_FONT_SIZE: u32 = 16;
 
-pub(crate) const TODO_TAB: &str = "shortcut:todo";
 pub(crate) const CALENDAR_TAB: &str = "shortcut:calendar";
 
 fn shortcut_title(id: &str) -> Option<&'static str> {
     match id {
-        TODO_TAB => Some("Todo"),
         CALENDAR_TAB => Some("Calendar"),
         _ => None,
     }
@@ -112,6 +110,7 @@ pub(crate) struct Tab {
     pub saved: Option<f64>,
     pub mode: Mode,
     pub saving: bool,
+    pending_save: Option<String>,
     pub edit: u64,
     pub show_properties: bool,
     pub title_draft: Option<TitleDraft>,
@@ -127,6 +126,7 @@ impl Tab {
             saved: None,
             mode,
             saving: false,
+            pending_save: None,
             edit: 0,
             show_properties: false,
             title_draft: None,
@@ -183,6 +183,29 @@ impl Tab {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct RecoveryDraft {
+    id: String,
+    title: String,
+    notebook: String,
+    base: String,
+    text: String,
+    pending: Option<String>,
+}
+
+impl RecoveryDraft {
+    fn from_tab(tab: &Tab) -> Option<Self> {
+        (tab.dirty() || tab.pending_save.is_some()).then(|| Self {
+            id: tab.summary.id.clone(),
+            title: tab.summary.title.clone(),
+            notebook: tab.summary.notebook.clone(),
+            base: tab.base.clone(),
+            text: tab.text.clone(),
+            pending: tab.pending_save.clone(),
+        })
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 struct Session {
     tabs: Vec<(String, SavedMode)>,
@@ -230,34 +253,57 @@ pub(crate) enum ImageFileNames {
     NoteTitle,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct EditorPrefs {
     pub auto_pair: bool,
+    pub kanban_auto_done: bool,
     pub continue_lists: bool,
     pub typewriter_mode: bool,
     pub paste_urls_as_links: bool,
     pub paste_web_content_as_markdown: bool,
     pub resize_large_images: u32,
     pub image_file_names: ImageFileNames,
+    pub font_family: String,
+    pub line_spacing: f64,
+    pub limit_line_width: bool,
+    pub max_line_width: u32,
+    pub tab_width: u32,
+    pub autosave_delay: f64,
+    pub smart_quotes: bool,
+    pub smart_dashes: bool,
+    pub spell_check: bool,
+    pub open_mode: Mode,
 }
 
 impl Default for EditorPrefs {
     fn default() -> Self {
         Self {
             auto_pair: true,
+            kanban_auto_done: true,
             continue_lists: true,
             typewriter_mode: false,
             paste_urls_as_links: true,
             paste_web_content_as_markdown: true,
             resize_large_images: 2400,
             image_file_names: ImageFileNames::Random,
+            font_family: String::new(),
+            line_spacing: 1.6,
+            limit_line_width: true,
+            max_line_width: 80,
+            tab_width: 4,
+            autosave_delay: 1.0,
+            smart_quotes: false,
+            smart_dashes: false,
+            spell_check: false,
+            open_mode: Mode::Edit,
         }
     }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct App {
+    pub vault_location: RwSignal<Option<String>>,
     pub listing: RwSignal<VaultListing>,
     pub listing_revision: RwSignal<u64>,
     pub trash: RwSignal<Vec<TrashEntry>>,
@@ -271,7 +317,6 @@ pub(crate) struct App {
     pub selected_notebook_id: RwSignal<Option<String>>,
     closed_tabs: RwSignal<Vec<String>>,
     pub new_board_notebook: RwSignal<Option<String>>,
-    pub todo_undo: RwSignal<Vec<TodoUndo>>,
     pub calendar_date: RwSignal<f64>,
     pub tabs: RwSignal<Vec<Tab>>,
     pub active: RwSignal<Option<String>>,
@@ -288,29 +333,45 @@ pub(crate) struct App {
     pub sync: Sync,
     pub working: RwSignal<bool>,
     pub sync_working: RwSignal<bool>,
+    pub vault_working: RwSignal<bool>,
     pub ready: RwSignal<bool>,
     pub refreshing: RwSignal<bool>,
     closing: RwSignal<bool>,
     refresh_pending: RwSignal<bool>,
     serial: RwSignal<u64>,
     composing: RwSignal<BTreeSet<String>>,
+    draft_queue: RwSignal<BTreeSet<String>>,
+    draft_writing: RwSignal<bool>,
 }
 
 impl App {
     pub fn editor_locked(self) -> bool {
-        self.closing.get() || self.working.get() || (self.busy.get() && !self.sync.running())
+        self.closing.get()
+            || self.working.get()
+            || self.vault_working.get()
+            || (self.busy.get() && !self.sync.running())
     }
 
     pub fn new() -> Self {
         let sync = Sync::new();
         let working = RwSignal::new(false);
         let sync_working = RwSignal::new(false);
+        let vault_working = RwSignal::new(false);
         let closing = RwSignal::new(false);
         let mut preview_style: PreviewStyle = load(PREVIEW_STYLE_KEY).unwrap_or_default();
         preview_style.font_size = preview_style
             .font_size
             .clamp(MIN_FONT_SIZE, MAX_PREVIEW_FONT_SIZE);
+        let mut editor_prefs: EditorPrefs = load(EDITOR_PREFS_KEY).unwrap_or_default();
+        editor_prefs.line_spacing = editor_prefs.line_spacing.clamp(1.0, 1.6);
+        editor_prefs.max_line_width = editor_prefs.max_line_width.clamp(60, 140);
+        editor_prefs.tab_width = editor_prefs.tab_width.clamp(1, 8);
+        editor_prefs.autosave_delay = editor_prefs.autosave_delay.clamp(0.5, 10.0);
+        if editor_prefs.open_mode == Mode::Board {
+            editor_prefs.open_mode = Mode::Edit;
+        }
         Self {
+            vault_location: RwSignal::new(None),
             listing: RwSignal::new(VaultListing::default()),
             listing_revision: RwSignal::new(0),
             trash: RwSignal::new(Vec::new()),
@@ -323,12 +384,11 @@ impl App {
                     .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
             ),
             preview_style: RwSignal::new(preview_style),
-            editor_prefs: RwSignal::new(load(EDITOR_PREFS_KEY).unwrap_or_default()),
+            editor_prefs: RwSignal::new(editor_prefs),
             sidebar_collapsed: RwSignal::new(load(SIDEBAR_KEY).unwrap_or(false)),
             selected_notebook_id: RwSignal::new(None),
             closed_tabs: RwSignal::new(Vec::new()),
             new_board_notebook: RwSignal::new(None),
-            todo_undo: RwSignal::new(Vec::new()),
             calendar_date: RwSignal::new(Date::now()),
             tabs: RwSignal::new(Vec::new()),
             active: RwSignal::new(None),
@@ -342,17 +402,24 @@ impl App {
             warning: RwSignal::new(None),
             exported_path: RwSignal::new(None),
             busy: Signal::derive(move || {
-                closing.get() || working.get() || sync_working.get() || sync.auto_active.get()
+                closing.get()
+                    || working.get()
+                    || sync_working.get()
+                    || vault_working.get()
+                    || sync.auto_active.get()
             }),
             sync,
             working,
             sync_working,
+            vault_working,
             ready: RwSignal::new(false),
             refreshing: RwSignal::new(false),
             closing,
             refresh_pending: RwSignal::new(false),
             serial: RwSignal::new(0),
             composing: RwSignal::new(BTreeSet::new()),
+            draft_queue: RwSignal::new(BTreeSet::new()),
+            draft_writing: RwSignal::new(false),
         }
     }
 
@@ -408,7 +475,6 @@ impl App {
             false
         });
         let sync_now = Closure::<dyn FnMut()>::new(move || self.sync.request(self));
-        let undo_todo = Closure::<dyn FnMut() -> bool>::new(move || crate::todo::undo(self));
         let open_note = Closure::<dyn FnMut(String)>::new(move |id| {
             self.run(move || async move {
                 match self.open_note(id).await {
@@ -420,6 +486,7 @@ impl App {
         let quick_open = Closure::<dyn FnMut() -> bool>::new(move || {
             if !self.ready.get_untracked()
                 || self.busy.get_untracked()
+                || self.vault_location.with_untracked(Option::is_none)
                 || self.show_trash.get_untracked()
                 || self.quick_open.get_untracked()
             {
@@ -430,20 +497,28 @@ impl App {
         });
         let run_command =
             Closure::<dyn FnMut(String)>::new(move |name: String| self.run_command(&name));
+        let open_external = Closure::<dyn FnMut(String)>::new(move |url| {
+            spawn_local(async move {
+                if let Err(error) = invoke::<()>("open_external_link", json!({ "url": url })).await
+                {
+                    self.report(error);
+                }
+            });
+        });
         listen_shortcuts(
             toggle_preview.as_ref().unchecked_ref(),
             sync_now.as_ref().unchecked_ref(),
-            undo_todo.as_ref().unchecked_ref(),
             open_note.as_ref().unchecked_ref(),
             quick_open.as_ref().unchecked_ref(),
             run_command.as_ref().unchecked_ref(),
+            open_external.as_ref().unchecked_ref(),
         );
         toggle_preview.forget();
         sync_now.forget();
-        undo_todo.forget();
         open_note.forget();
         quick_open.forget();
         run_command.forget();
+        open_external.forget();
 
         if let Ok(Some(media)) = window().match_media("(prefers-color-scheme: dark)") {
             self.system_dark.set(media.matches());
@@ -526,19 +601,26 @@ impl App {
                 self.warning
                     .set(Some("Could not receive automatic sync events.".into()));
             }
+            match invoke::<Option<String>>("vault_location", json!({})).await {
+                Ok(location) => self.vault_location.set(location),
+                Err(error) => self.report(error),
+            }
             match invoke::<Option<String>>("vault_warning", json!({})).await {
                 Ok(Some(message)) => self.warning.set(Some(message)),
                 Ok(None) => {}
-                Err(error) => self.report(error),
+                Err(error) => self.warning.set(Some(error.message)),
             }
             match invoke("list_themes", json!({})).await {
                 Ok(themes) => self.themes.set(themes),
                 Err(error) => self.report(error),
             }
-            self.restore_session().await;
-            self.refresh_pending.set(false);
-            if let Err(error) = self.reload().await {
-                self.report(error);
+            if self.vault_location.with_untracked(Option::is_some) {
+                self.recover_drafts().await;
+                self.restore_session().await;
+                self.refresh_pending.set(false);
+                if let Err(error) = self.reload().await {
+                    self.report(error);
+                }
             }
             self.ready.set(true);
             self.sync.request(self);
@@ -608,6 +690,45 @@ impl App {
         }
     }
 
+    pub fn reset_settings(self) {
+        if !self.ready.get_untracked() || self.busy.get_untracked() {
+            return;
+        }
+        self.commit_composition();
+        self.working.set(true);
+        spawn_local(async move {
+            while self.refreshing.get_untracked() {
+                delay(25).await;
+            }
+            let result = async {
+                if !self.save_all_tabs().await {
+                    return Err(io_error("Reset canceled. Some changes aren’t saved yet."));
+                }
+                if self.vault_location.with_untracked(Option::is_some) {
+                    self.sync.stop_scheduler().await?;
+                }
+                self.sync.sign_out().await?;
+                let storage = window()
+                    .local_storage()
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| io_error("Local preferences are unavailable."))?;
+                storage
+                    .clear()
+                    .map_err(|_| io_error("Could not reset preferences."))?;
+                invoke::<()>("reset_settings_and_quit", json!({})).await
+            }
+            .await;
+            if let Err(error) = result {
+                self.report(error);
+                self.working.set(false);
+                if self.vault_location.with_untracked(Option::is_some) {
+                    self.sync.start_scheduler().await;
+                }
+            }
+        });
+    }
+
     pub fn toggle_sidebar(self) {
         let collapsed = !self.sidebar_collapsed.get_untracked();
         self.sidebar_collapsed.set(collapsed);
@@ -667,8 +788,8 @@ impl App {
             if self.tab(&id).is_some() {
                 continue;
             }
-            if let Some(shortcut) = [TODO_TAB, CALENDAR_TAB].into_iter().find(|tab| *tab == id) {
-                self.open_shortcut(shortcut);
+            if id == CALENDAR_TAB {
+                self.open_shortcut(CALENDAR_TAB);
                 return;
             }
             // 關閉後被刪除的筆記略過，改開更早關閉的分頁
@@ -696,11 +817,195 @@ impl App {
     }
 
     pub fn update_tab(self, id: &str, update: impl FnOnce(&mut Tab)) {
+        let before = self.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .find(|tab| tab.summary.id == id)
+                .and_then(RecoveryDraft::from_tab)
+        });
         self.tabs.update(|tabs| {
             if let Some(tab) = tabs.iter_mut().find(|tab| tab.summary.id == id) {
                 update(tab);
             }
         });
+        let after = self.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .find(|tab| tab.summary.id == id)
+                .and_then(RecoveryDraft::from_tab)
+        });
+        if before != after {
+            self.queue_draft(id.to_owned());
+        }
+    }
+
+    fn queue_draft(self, id: String) {
+        if self.draft_queue.with_untracked(|queue| queue.contains(&id)) {
+            return;
+        }
+        self.draft_queue.update(|queue| {
+            queue.insert(id.clone());
+        });
+        let location = self.vault_location.get_untracked();
+        spawn_local(async move {
+            delay(250).await;
+            while self.draft_writing.get_untracked() {
+                delay(25).await;
+            }
+            if self.vault_location.get_untracked() == location
+                && self.draft_queue.try_update(|queue| queue.remove(&id)) == Some(true)
+            {
+                if let Err(error) = self.persist_draft(&id).await {
+                    self.report(error);
+                }
+            }
+        });
+    }
+
+    async fn persist_draft(self, id: &str) -> Result<(), Error> {
+        let Some(location) = self.vault_location.get_untracked() else {
+            return Ok(());
+        };
+        while self.draft_writing.get_untracked() {
+            delay(25).await;
+        }
+        if self.vault_location.get_untracked().as_ref() != Some(&location) {
+            return Ok(());
+        }
+        let draft = self.tab(id).as_ref().and_then(RecoveryDraft::from_tab);
+        let encoded = draft
+            .map(|draft| serde_json::to_string(&draft))
+            .transpose()
+            .map_err(|error| io_error(error.to_string()))?;
+        self.draft_writing.set(true);
+        let result = invoke(
+            "write_draft",
+            json!({ "location": location, "id": id, "draft": encoded }),
+        )
+        .await;
+        self.draft_writing.set(false);
+        result
+    }
+
+    async fn recover_drafts(self) {
+        let drafts: Vec<String> = match invoke("read_drafts", json!({})).await {
+            Ok(drafts) => drafts,
+            Err(error) => {
+                self.report(error);
+                return;
+            }
+        };
+        for encoded in drafts {
+            let draft = match serde_json::from_str::<RecoveryDraft>(&encoded) {
+                Ok(draft) => draft,
+                Err(error) => {
+                    self.report(io_error(format!("Could not read recovery draft. {error}")));
+                    continue;
+                }
+            };
+            if let Err(error) = self.recover_draft(&draft).await {
+                self.report(error);
+                // Keep a failed recovery available in the editor and on disk.
+                let (document, disk) =
+                    match invoke::<NoteDocument>("read_note", json!({ "id": draft.id })).await {
+                        Ok(document) => {
+                            let disk = (document.text != draft.base
+                                && document.text != draft.text
+                                && draft.pending.as_ref() != Some(&document.text))
+                            .then(|| DiskChange::Modified(document.text.clone()));
+                            (document, disk)
+                        }
+                        Err(error) => {
+                            let document = NoteDocument {
+                                summary: NoteSummary {
+                                    id: draft.id.clone(),
+                                    title: draft.title.clone(),
+                                    notebook: draft.notebook.clone(),
+                                    ..NoteSummary::default()
+                                },
+                                text: draft.base.clone(),
+                            };
+                            (
+                                document,
+                                (error.kind == ErrorKind::NotFound).then_some(DiskChange::Deleted),
+                            )
+                        }
+                    };
+                let mut tab = Tab::new(document, Mode::Edit);
+                if tab.base != draft.text {
+                    if draft.pending.as_ref() != Some(&tab.base) {
+                        tab.base = draft.base;
+                    }
+                    tab.text = draft.text;
+                    tab.disk = disk;
+                }
+                self.tabs.update(|tabs| tabs.push(tab));
+            }
+        }
+    }
+
+    async fn recover_draft(self, draft: &RecoveryDraft) -> Result<(), Error> {
+        let remote = match invoke::<NoteDocument>("read_note", json!({ "id": draft.id })).await {
+            Ok(document) => Some(document.text),
+            Err(error) if error.kind == ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let mut copy = remote.is_none();
+        if let Some(remote) = remote {
+            if remote != draft.text {
+                let base = if draft.pending.as_ref() == Some(&remote) {
+                    &remote
+                } else {
+                    &draft.base
+                };
+                let merged: NoteTextMerge = invoke(
+                    "merge_note_text",
+                    json!({
+                        "base": base, "local": draft.text, "remote": remote
+                    }),
+                )
+                .await?;
+                copy = merged.conflicted;
+                if !copy {
+                    invoke::<NoteDocument>(
+                        "save_note_if_unchanged",
+                        json!({
+                            "id": draft.id, "text": merged.text, "expected": remote
+                        }),
+                    )
+                    .await?;
+                }
+            }
+        }
+        if copy {
+            let title = format!("{} (Unsaved Edits)", draft.title);
+            let created = invoke::<NoteSummary>(
+                "create_note",
+                json!({ "title": title, "notebook": draft.notebook }),
+            )
+            .await;
+            let created = match created {
+                Err(_) if !draft.notebook.is_empty() => {
+                    invoke("create_note", json!({ "title": title, "notebook": "" })).await?
+                }
+                result => result?,
+            };
+            let original: NoteDocument = invoke("read_note", json!({ "id": created.id })).await?;
+            invoke::<NoteDocument>(
+                "save_note_if_unchanged",
+                json!({
+                    "id": created.id, "text": draft.text, "expected": original.text
+                }),
+            )
+            .await?;
+            invoke::<NoteSummary>("rename_note", json!({ "id": created.id, "title": title }))
+                .await?;
+        }
+        invoke(
+            "write_draft",
+            json!({
+                "location": self.vault_location.get_untracked(), "id": draft.id, "draft": null
+            }),
+        )
+        .await
     }
 
     pub fn select(self, id: String) {
@@ -710,9 +1015,6 @@ impl App {
             .with_untracked(|active| active.as_ref() != Some(&id))
         {
             blur_title(None);
-        }
-        if id != TODO_TAB {
-            self.todo_undo.update(Vec::clear);
         }
         self.show_trash.set(false);
         self.active.set(Some(id));
@@ -724,10 +1026,17 @@ impl App {
     }
 
     pub async fn open_note(self, id: String) -> Result<(), Error> {
+        self.open_note_in(id, self.editor_prefs.get_untracked().open_mode)
+            .await
+    }
+
+    pub async fn open_note_in(self, id: String, requested: Mode) -> Result<(), Error> {
         if self.tab(&id).is_none() {
             let document: NoteDocument = invoke("read_note", json!({ "id": id })).await?;
             let mode = if document.summary.is_kanban {
                 Mode::Board
+            } else if requested == Mode::Preview {
+                Mode::Preview
             } else {
                 Mode::Edit
             };
@@ -773,7 +1082,10 @@ impl App {
     where
         Fut: Future<Output = Result<(), Error>> + 'static,
     {
-        if !self.ready.get_untracked() || self.busy.get_untracked() {
+        if !self.ready.get_untracked()
+            || self.busy.get_untracked()
+            || self.vault_location.with_untracked(Option::is_none)
+        {
             return;
         }
         working.set(true);
@@ -883,7 +1195,7 @@ impl App {
             tab.edit = edit;
         });
         spawn_local(async move {
-            delay(1000).await;
+            delay((self.editor_prefs.get_untracked().autosave_delay * 1000.0) as u32).await;
             while let Some(tab) = self.tab(&id) {
                 if tab.edit != edit || !tab.dirty() || tab.disk.is_some() {
                     break;
@@ -939,16 +1251,32 @@ impl App {
         let expected = match keep_mine {
             Some(expected) => expected,
             None if tab.disk.is_some() => return SaveResult::Failed,
-            None if !tab.dirty() => return SaveResult::Saved,
+            None if !tab.dirty() => {
+                if self.draft_queue.with_untracked(|queue| queue.contains(id)) {
+                    if let Err(error) = self.persist_draft(id).await {
+                        self.report(error);
+                    }
+                }
+                return SaveResult::Saved;
+            }
             None => tab.base,
         };
-        self.update_tab(id, |tab| tab.saving = true);
+        self.update_tab(id, |current| {
+            current.saving = true;
+            current.pending_save = Some(tab.text.clone());
+        });
+        if let Err(error) = self.persist_draft(id).await {
+            self.report(error);
+        }
         let result = invoke::<NoteDocument>(
             "save_note_if_unchanged",
             json!({ "id": id, "text": tab.text, "expected": expected }),
         )
         .await;
-        self.update_tab(id, |tab| tab.saving = false);
+        self.update_tab(id, |tab| {
+            tab.saving = false;
+            tab.pending_save = None;
+        });
         match result {
             Ok(document) => {
                 self.update_tab(id, |current| {
@@ -960,6 +1288,9 @@ impl App {
                     current.disk = None;
                     current.saved = Some(Date::now());
                 });
+                if let Err(error) = self.persist_draft(id).await {
+                    self.report(error);
+                }
                 self.refresh();
                 SaveResult::Saved
             }
@@ -1038,6 +1369,150 @@ impl App {
         self.flush(ids).await
     }
 
+    async fn save_all_tabs(self) -> bool {
+        let titles = self.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .filter(|tab| tab.title_draft.is_some())
+                .map(|tab| tab.summary.id.clone())
+                .collect::<Vec<_>>()
+        });
+        for id in titles {
+            match self.save_title(&id).await {
+                Ok(true) => {}
+                Ok(false) => return false,
+                Err(error) => {
+                    self.select(id);
+                    self.report(error);
+                    return false;
+                }
+            }
+        }
+        if !self.flush_tabs().await {
+            return false;
+        }
+        // Flush queued deletions for closed tabs before leaving the vault.
+        loop {
+            while self.draft_writing.get_untracked() {
+                delay(25).await;
+            }
+            let Some(id) = self.draft_queue.try_update(BTreeSet::pop_first).flatten() else {
+                return true;
+            };
+            if let Err(error) = self.persist_draft(&id).await {
+                self.queue_draft(id);
+                self.report(error);
+                return false;
+            }
+        }
+    }
+
+    pub fn vault_action(self, backup: bool, message: RwSignal<Option<String>>) {
+        if !self.ready.get_untracked()
+            || self.working.get_untracked()
+            || self.vault_working.get_untracked()
+            || self.closing.get_untracked()
+        {
+            return;
+        }
+        self.commit_composition();
+        self.vault_working.set(true);
+        message.set(Some(
+            if backup {
+                "Preparing backup…"
+            } else {
+                "Preparing to change notes folder…"
+            }
+            .into(),
+        ));
+        spawn_local(async move {
+            // An in-flight manual sync operation can restart the scheduler.
+            while self.sync_working.get_untracked() {
+                delay(25).await;
+            }
+            self.working.set(true);
+            let result = self.perform_vault_action(backup).await;
+            match result {
+                Ok(text) => message.set(text),
+                Err(error) => message.set(Some(error.message)),
+            }
+            if self.vault_location.with_untracked(Option::is_some) {
+                if let Err(error) = self.reload().await {
+                    self.report(error);
+                }
+                self.sync.start_scheduler().await;
+            }
+            self.working.set(false);
+            self.vault_working.set(false);
+            if self.refresh_pending.get_untracked() {
+                self.refresh();
+            }
+        });
+    }
+
+    async fn perform_vault_action(self, backup: bool) -> Result<Option<String>, Error> {
+        if self.vault_location.with_untracked(Option::is_some) {
+            self.sync.stop_scheduler().await?;
+            while untrack(|| self.sync.running())
+                || self.sync_working.get_untracked()
+                || self.refreshing.get_untracked()
+            {
+                delay(25).await;
+            }
+            self.reload().await?;
+            if !self.save_all_tabs().await {
+                return Err(io_error(if backup {
+                    "Backup canceled. Some changes aren’t saved yet."
+                } else {
+                    "Folder change canceled. Some changes aren’t saved yet."
+                }));
+            }
+        }
+        if backup {
+            let now = Date::new_0();
+            let file_name = format!(
+                "HamsterNut-Backup-{:04}-{:02}-{:02}-{:02}{:02}.zip",
+                now.get_full_year(),
+                now.get_month() + 1,
+                now.get_date(),
+                now.get_hours(),
+                now.get_minutes()
+            );
+            return invoke(
+                "backup_notes",
+                json!({
+                    "file_name": file_name,
+                    "utc_offset_seconds": -60 * now.get_timezone_offset() as i32,
+                }),
+            )
+            .await
+            .map_err(|error| io_error(format!("Backup failed. {}", error.message)));
+        }
+        let location: Option<String> = invoke("change_notes_folder", json!({})).await?;
+        if let Some(location) = location {
+            if self
+                .vault_location
+                .with_untracked(|current| current.as_ref() != Some(&location))
+            {
+                self.vault_location.set(Some(location));
+                self.tabs.set(Vec::new());
+                self.active.set(None);
+                self.closed_tabs.set(Vec::new());
+                self.selected_notebook_id.set(None);
+                self.show_trash.set(false);
+                self.trash.set(Vec::new());
+                self.listing.set(VaultListing::default());
+                self.sync.reset_target_status();
+                self.sync.conflicts.set(Vec::new());
+                self.warning.set(invoke("vault_warning", json!({})).await?);
+                self.recover_drafts().await;
+                self.restore_session().await;
+                self.reload().await?;
+                self.sync.sync_saved_notes(DeletionPolicy::Ask).await;
+            }
+        }
+        Ok(None)
+    }
+
     async fn prepare_exit(self, on_flushed: js_sys::Function) -> bool {
         if !self.ready.get_untracked() {
             return true;
@@ -1045,8 +1520,14 @@ impl App {
         self.commit_composition();
         self.closing.set(true);
         // Local operations can still add a draft, such as when inserting an image.
-        while self.working.get_untracked() || self.refreshing.get_untracked() {
+        while self.working.get_untracked()
+            || self.vault_working.get_untracked()
+            || self.refreshing.get_untracked()
+        {
             delay(25).await;
+        }
+        if self.vault_location.with_untracked(Option::is_none) {
+            return true;
         }
         while untrack(|| self.sync.running())
             || self.sync_working.get_untracked()
@@ -1058,30 +1539,7 @@ impl App {
         if let Err(error) = self.reload().await {
             self.report(error);
         }
-        let titles = self.tabs.with_untracked(|tabs| {
-            tabs.iter()
-                .filter(|tab| tab.title_draft.is_some())
-                .map(|tab| tab.summary.id.clone())
-                .collect::<Vec<_>>()
-        });
-        for id in titles {
-            match self.save_title(&id).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    self.closing.set(false);
-                    self.refresh();
-                    return false;
-                }
-                Err(error) => {
-                    self.select(id);
-                    self.report(error);
-                    self.closing.set(false);
-                    self.refresh();
-                    return false;
-                }
-            }
-        }
-        if !self.flush_tabs().await {
+        if !self.save_all_tabs().await {
             self.closing.set(false);
             self.refresh();
             return false;
@@ -1209,6 +1667,7 @@ impl App {
                     )
                     .await?;
                     self.remove_tab(&id);
+                    self.persist_draft(&id).await?;
                     let mut recovered = Tab::new(document, tab.mode);
                     recovered.title_draft = tab.title_draft;
                     self.tabs.update(|tabs| tabs.push(recovered));
@@ -1227,6 +1686,7 @@ impl App {
                 Err(error) if error.kind == ErrorKind::NotFound => self.remove_tab(&id),
                 Err(error) => return Err(error),
             }
+            self.persist_draft(&id).await?;
             Ok(())
         });
     }
@@ -1236,6 +1696,7 @@ impl App {
         if self.refreshing.get_untracked()
             || self.busy.get_untracked()
             || !self.ready.get_untracked()
+            || self.vault_location.with_untracked(Option::is_none)
         {
             return;
         }
@@ -1358,9 +1819,13 @@ impl App {
     }
 
     fn remove_tab(self, id: &str) {
-        if id == TODO_TAB {
-            self.todo_undo.update(Vec::clear);
-        } else if id == CALENDAR_TAB {
+        if self
+            .tab(id)
+            .is_some_and(|tab| RecoveryDraft::from_tab(&tab).is_some())
+        {
+            self.queue_draft(id.to_owned());
+        }
+        if id == CALENDAR_TAB {
             self.calendar_date.set(Date::now());
         }
         let mut next = None;
@@ -1391,15 +1856,26 @@ impl App {
             }),
             active: self.active.get_untracked(),
         };
-        if let Err(error) = store(SESSION_KEY, &session) {
+        let Some(location) = self.vault_location.get_untracked() else {
+            return;
+        };
+        if let Err(error) = store(&format!("{SESSION_KEY}:{location}"), &session) {
             self.report(error);
         }
     }
 
     async fn restore_session(self) {
-        let session: Session = load(SESSION_KEY).unwrap_or_default();
+        let Some(location) = self.vault_location.get_untracked() else {
+            return;
+        };
+        let session: Session = load(&format!("{SESSION_KEY}:{location}")).unwrap_or_default();
+        let mut recovered = self.tabs.get_untracked();
         let mut tabs = Vec::new();
         for (id, saved_mode) in session.tabs {
+            if let Some(index) = recovered.iter().position(|tab| tab.summary.id == id) {
+                tabs.push(recovered.remove(index));
+                continue;
+            }
             if let Some(title) = shortcut_title(&id) {
                 tabs.push(Tab::shortcut(&id, title));
                 continue;
@@ -1413,6 +1889,7 @@ impl App {
                 Err(error) => self.report(error),
             }
         }
+        tabs.extend(recovered);
         let active = session
             .active
             .filter(|id| tabs.iter().any(|tab| &tab.summary.id == id))
@@ -1426,7 +1903,7 @@ impl App {
 mod tests {
     use super::{
         shortcut_title, DiskChange, EditorPrefs, ImageFileNames, Mode, NoteDocument, NoteSummary,
-        Session, Tab, TitleDraft, TODO_TAB,
+        Session, Tab, TitleDraft, CALENDAR_TAB,
     };
 
     fn note(text: &str) -> NoteDocument {
@@ -1439,7 +1916,6 @@ mod tests {
                 created: String::new(),
                 modified_unix: 0,
                 is_kanban: false,
-                is_todo: false,
                 daily: String::new(),
                 is_pinned: false,
                 excerpt: String::new(),
@@ -1449,9 +1925,52 @@ mod tests {
     }
 
     #[test]
+    fn recovery_draft_round_trip() {
+        let mut tab = Tab::new(note("original 🐹"), Mode::Edit);
+        tab.text = "unsaved\nedit".into();
+        let draft = super::RecoveryDraft::from_tab(&tab).unwrap();
+        let encoded = serde_json::to_string(&draft).unwrap();
+        assert_eq!(
+            serde_json::from_str::<super::RecoveryDraft>(&encoded).unwrap(),
+            draft
+        );
+        tab.base = tab.text.clone();
+        assert!(super::RecoveryDraft::from_tab(&tab).is_none());
+    }
+
+    #[test]
+    fn editor_settings_defaults_and_partial_preferences() {
+        let prefs: EditorPrefs =
+            serde_json::from_str(r#"{"tab_width":8,"smart_quotes":true}"#).unwrap();
+        assert_eq!(prefs.tab_width, 8);
+        assert!(prefs.smart_quotes);
+        assert_eq!(prefs.autosave_delay, 1.0);
+        assert_eq!(prefs.line_spacing, 1.6);
+        assert_eq!(prefs.max_line_width, 80);
+        assert!(prefs.font_family.is_empty());
+        assert!(prefs.limit_line_width);
+        assert!(!prefs.smart_dashes && !prefs.spell_check);
+        assert!(prefs.open_mode == Mode::Edit);
+
+        let prefs: EditorPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.tab_width, 4);
+        assert!(prefs.font_family.is_empty());
+        assert_eq!(prefs.line_spacing, 1.6);
+        assert_eq!(prefs.max_line_width, 80);
+        assert_eq!(prefs.autosave_delay, 1.0);
+        assert!(prefs.limit_line_width);
+        assert!(!prefs.smart_quotes && !prefs.smart_dashes && !prefs.spell_check);
+        assert!(prefs.open_mode == Mode::Edit);
+    }
+
+    #[test]
     fn existing_editor_preferences_get_default_image_settings() {
         let prefs: EditorPrefs = serde_json::from_str(r#"{"auto_pair":false}"#).unwrap();
         assert!(!prefs.auto_pair);
+        assert!(prefs.kanban_auto_done);
+        assert!(EditorPrefs::default().kanban_auto_done);
+        let disabled: EditorPrefs = serde_json::from_str(r#"{"kanban_auto_done":false}"#).unwrap();
+        assert!(!disabled.kanban_auto_done);
         assert_eq!(prefs.resize_large_images, 2400);
         assert!(matches!(prefs.image_file_names, ImageFileNames::Random));
     }
@@ -1466,8 +1985,9 @@ mod tests {
         assert!(session.tabs[0].1.resolve(true) == Mode::Board);
         assert!(session.tabs[1].1.resolve(true) == Mode::Board);
         assert!(session.tabs[1].1.resolve(false) == Mode::Edit);
-        assert_eq!(shortcut_title(&session.tabs[2].0), Some("Todo"));
-        assert_eq!(session.active.as_deref(), Some(TODO_TAB));
+        assert_eq!(shortcut_title(&session.tabs[2].0), None);
+        assert_eq!(session.active.as_deref(), Some("shortcut:todo"));
+        assert_eq!(shortcut_title(CALENDAR_TAB), Some("Calendar"));
     }
 
     #[test]

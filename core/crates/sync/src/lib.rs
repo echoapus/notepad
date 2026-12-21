@@ -16,7 +16,9 @@ mod webdav;
 pub use engine::{
     sync, sync_with, sync_with_progress, DeletionLimit, Deletions, Progress, SyncReport,
 };
-pub use remote::{LocalDirRemote, RemoteEntry, RemoteFile, RemoteStorage};
+pub use remote::{
+    windows_incompatible_paths, LocalDirRemote, RemoteEntry, RemoteFile, RemoteStorage,
+};
 pub use scheduler::{Schedule, Scheduler};
 pub use webdav::WebDavRemote;
 

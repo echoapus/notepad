@@ -43,7 +43,6 @@ pub struct NoteSummary {
     pub created: String,
     pub modified_unix: i64,
     pub is_kanban: bool,
-    pub is_todo: bool,
     pub daily: String,
     pub is_pinned: bool,
     pub excerpt: String,
@@ -292,6 +291,14 @@ pub enum SyncFailure {
     MassDeletion(PendingDeletion),
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SyncProgress {
+    Connecting,
+    Listing { found: u32 },
+    Syncing { done: u32, total: u32 },
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SyncReport {
     pub uploaded: u32,
@@ -377,33 +384,4 @@ pub enum BoardEdit {
         to_column: u32,
         to_index: u32,
     },
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct TodoItem {
-    pub text: String,
-    pub done: bool,
-    pub due: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct TodoSource {
-    pub document: NoteDocument,
-    pub items: Vec<TodoItem>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum TodoEdit {
-    Text { text: String },
-    Done { done: bool },
-    Due { due: String },
-    Delete,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct TodoUndo {
-    pub id: String,
-    pub before: String,
-    pub after: String,
 }

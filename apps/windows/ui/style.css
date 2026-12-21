@@ -105,7 +105,7 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 
 .sidebar-quick-actions {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 4px;
     flex: 0 0 auto;
     container-type: inline-size;
@@ -321,12 +321,12 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
     color: var(--editor-fg, var(--text));
 }
 .editor-column {
-    --editor-font: var(--editor-font-size, 16px)/1.8 Consolas, "Cascadia Mono", monospace;
+    --editor-font: var(--editor-font-size, 16px)/var(--editor-line-spacing, 1.6) var(--editor-family, system-ui);
     --editor-gutter: clamp(20px, 5vw, 44px);
     display: flex;
     flex-direction: column;
     height: 100%;
-    max-width: calc(80ch + 2 * var(--editor-gutter) + 1rem);
+    max-width: var(--editor-max-width, calc(80ch + 2 * var(--editor-gutter) + 1rem));
     margin-inline: auto;
     font: var(--editor-font);
 }
@@ -356,7 +356,7 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
     overflow-wrap: anywhere;
     overflow-x: hidden;
     overflow-y: scroll;
-    tab-size: 4;
+    tab-size: var(--editor-tab-width, 4);
     overflow-anchor: none;
     font: var(--editor-font);
     font-variant-ligatures: none;
@@ -481,7 +481,7 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 
 .feature-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .shortcut-panel { overflow: auto; padding: 16px; gap: 12px; }
-.shortcut-panel input:not([type="checkbox"]), .sync-dialog form input, .sync-dialog form textarea {
+.sync-dialog form input, .sync-dialog form textarea {
     min-width: 0;
     padding: 5px 9px;
     color: inherit;
@@ -501,7 +501,7 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .board-column { flex: 0 0 270px; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .board-column h2 { margin: 0 0 8px; font-size: 16px; overflow-wrap: anywhere; }
 .board-column header, .board-card { cursor: grab; }
-.board-cards, .todo-list, .calendar-notes { list-style: none; padding: 0; margin: 0; }
+.board-cards, .calendar-notes { list-style: none; padding: 0; margin: 0; }
 .board-cards { display: grid; }
 .board-card { padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); }
 .board-card label { align-items: start; flex-wrap: nowrap; margin-bottom: 6px; }
@@ -510,15 +510,9 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .board-card-gap.dragging { border: 1px dashed var(--line); }
 .board-card-gap.dragging.drop-target { border-color: var(--accent); background: var(--accent); }
 .note-link { text-align: left; overflow-wrap: anywhere; color: var(--accent); }
-.board-card.completed label span, .todo-row.completed .todo-text, .todo-row.completed label span { text-decoration: line-through; }
+.board-card.completed label span { text-decoration: line-through; }
 
-.new-todo, .todo-text, .todo-editor { flex: 1 1 170px; min-width: 0; }
-.todo-text { text-align: left; overflow-wrap: anywhere; border-color: transparent; }
-.todo-editor input { flex: 1; }
-.todo-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 0; border-bottom: 1px solid var(--line); }
-.todo-row small, .calendar-notes small { color: var(--muted); }
-.todo-row .overdue { color: #a73022; background: var(--notice); }
-.dark .todo-row .overdue { color: #ffb2a7; }
+.calendar-notes small { color: var(--muted); }
 
 .calendar { width: min(100%, 720px); margin-inline: auto; }
 .calendar h2 { font-size: 17px; margin: 0; }
@@ -531,9 +525,20 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .calendar-dots { display: flex; justify-content: center; align-items: center; gap: 3px; min-height: 7px; }
 .calendar-dots i { border-radius: 50%; width: 5px; height: 5px; background: var(--accent); }
 .calendar-dots .activity-dot { background: var(--muted); }
-.calendar-dots .due-dot { background: #b7611b; }
-.dark .calendar-dots .due-dot { background: #ffad65; }
 .calendar-details { display: grid; justify-items: start; gap: 6px; padding-top: 12px; border-top: 1px solid var(--line); }
 .calendar-details ul { width: 100%; }
 .calendar-notes li { margin: 4px 0; }
 .calendar-notes small { margin-right: 6px; }
+
+.find-bar, .replace-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px var(--editor-gutter);
+}
+.find-bar[hidden], .replace-bar[hidden] { display: none; }
+.find-bar input:not([type=checkbox]), .replace-bar input { min-width: 6rem; flex: 1; }
+.replace-bar { flex-basis: 100%; padding: 0; }
+.unused-images { max-height: 12rem; overflow-y: auto; }
+.unused-images label { display: block; overflow-wrap: anywhere; }

@@ -251,6 +251,45 @@ pub(crate) fn validate_windows_path(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// 掃描 Vault，回傳 Windows 無法儲存的相對路徑（已排序）。
+pub fn windows_incompatible_paths(root: &Path) -> Result<Vec<String>> {
+    fn visit(entries: fs::ReadDir, prefix: &str, paths: &mut Vec<String>) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if vault_fs::ignored_name(name) {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_file() && !kind.is_dir() {
+                continue;
+            }
+            let relative = if prefix.is_empty() {
+                name.to_string()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if validate_windows_path(name).is_err() {
+                paths.push(relative);
+                continue;
+            }
+            if !kind.is_dir() {
+                continue;
+            }
+            if let Ok(sub_entries) = fs::read_dir(entry.path()) {
+                visit(sub_entries, &relative, paths);
+            }
+        }
+    }
+
+    let mut paths = Vec::new();
+    visit(fs::read_dir(root)?, "", &mut paths);
+    paths.sort();
+    Ok(paths)
+}
+
 pub(crate) fn ignored(path: &str) -> bool {
     path.split('/').any(vault_fs::ignored_name)
 }

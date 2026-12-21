@@ -15,14 +15,12 @@ HamsterNut is a Markdown notes app for macOS and iOS/iPadOS. Every note is a `.m
 
 ## What it does
 
-- **Write**: edit Markdown directly, with syntax highlighting and formatting shortcuts. Switch to the preview with one click. Images, code blocks and Mermaid diagrams are supported.
+- **Write**: edit Markdown directly, with syntax highlighting and formatting shortcuts (including task lists, `- [ ]`). Switch to the preview with one click. Images, code blocks and Mermaid diagrams are supported.
 - **Organize and find**: notebooks, pinned notes, full-text search, `[[note links]]` and backlinks.
 - **Kanban**: arrange work in columns and cards. Underneath, a board is still an ordinary Markdown note.
 - **Calendar and daily notes**: find a day's notes by date.
 - **Export**: save a note as HTML or PDF.
 - **Back up** (macOS): save all notes and images as one ZIP in `Settings → Notes Folder`. To restore, unzip it and pick that folder with `Change Location…`.
-
-Features differ slightly between platforms. For example, iOS also has to-do lists and a widget.
 
 ## How it works
 
@@ -60,7 +58,7 @@ For example, a vault named `MyNotes`:
 ```text
 MyNotes/
 ├── 01JE8Z3KXQ7M2T5V9B4N6R8WCD.md      A note
-├── 01JE9A0B1C2D3E4F5G6H7J8K9M.md      Boards, daily notes and to-do lists are .md too
+├── 01JE9A0B1C2D3E4F5G6H7J8K9M.md      Boards and daily notes are .md too
 ├── Work/                              A folder you made yourself (optional)
 │   └── 01JE7X….md
 ├── assets/                            Images used in notes

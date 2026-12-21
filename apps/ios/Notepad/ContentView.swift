@@ -6,10 +6,10 @@ struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var compactColumn: NavigationSplitViewColumn = .sidebar
     @State private var isShowingSettings = false
+    @State private var reviewDeletionsOnDismiss = false
     @State private var shortcut: Shortcut?
 
     private enum Shortcut {
-        case todo(UUID)
         case calendar
     }
 
@@ -21,7 +21,6 @@ struct ContentView: View {
                         isShowingSettings: $isShowingSettings,
                         selection: noteSelection,
                         isCompact: horizontalSizeClass == .compact,
-                        openTodo: { openShortcut(.todo(UUID())) },
                         openCalendar: { openShortcut(.calendar) }
                     )
                 } detail: {
@@ -48,11 +47,6 @@ struct ContentView: View {
                     Task { await model.openVault() }
                 }
             }
-        }
-        .onOpenURL { url in
-            guard url == TodoWidgetStore.todoURL else { return }
-            isShowingSettings = false
-            openShortcut(.todo(UUID()))
         }
         .alert("Error", isPresented: Binding(
             get: { model.errorMessage != nil },
@@ -83,16 +77,22 @@ struct ContentView: View {
                 and the sync destination is missing \(pending.remoteMissing) \(pending.remoteMissing == 1 ? "file" : "files").
                 """)
         }
-        .sheet(isPresented: $isShowingSettings) {
-            SettingsView(sync: model.sync)
+        .sheet(isPresented: $isShowingSettings, onDismiss: {
+            if reviewDeletionsOnDismiss {
+                reviewDeletionsOnDismiss = false
+                model.sync.syncNow()
+            }
+        }) {
+            SettingsView(sync: model.sync) {
+                reviewDeletionsOnDismiss = true
+                isShowingSettings = false
+            }
         }
     }
 
     @ViewBuilder
     private var detailRoot: some View {
         switch shortcut {
-        case .todo(let id):
-            TodoListView().id(id)
         case .calendar:
             CalendarScreen()
         case nil:

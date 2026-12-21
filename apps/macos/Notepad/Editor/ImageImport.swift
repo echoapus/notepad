@@ -6,22 +6,28 @@ import UniformTypeIdentifiers
 
 struct ImageImportSettings: View {
     @AppStorage("resizeLargeImages") private var maxPixels = 2400
+    @AppStorage("convertImagesForWindows") private var convertImages = true
     @AppStorage("imageFileNames") private var fileNames = "random"
 
     var body: some View {
-        Section("Images") {
+        Section {
             Picker("Resize Large Images", selection: $maxPixels) {
                 Text("Off").tag(0)
                 Text("1600 px").tag(1600)
                 Text("2400 px").tag(2400)
             }
             .accessibilityLabel("Resize Large Images")
+            Toggle("Convert HEIC, TIFF and BMP to JPEG or PNG", isOn: $convertImages)
             Picker("Image File Names", selection: $fileNames) {
                 Text("Random").tag("random")
                 Text("Date and Time").tag("date")
                 Text("Note Title").tag("title")
             }
             .accessibilityLabel("Image File Names")
+        } header: {
+            Text("Images")
+        } footer: {
+            Text("Windows can’t show HEIC or TIFF images.")
         }
     }
 }
@@ -37,9 +43,8 @@ struct ImportedImage {
         return ImportedImage(data: data, ext: ext)
     }
 
-    func resized(maxPixels: Int) -> ImportedImage {
-        guard maxPixels > 0,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
+    func resized(maxPixels: Int, convert: Bool = true) -> ImportedImage {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) == 1,
               let identifier = CGImageSourceGetType(source),
               let type = UTType(identifier as String),
@@ -47,12 +52,19 @@ struct ImportedImage {
               type != .png || !isAnimatedPNG,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
               let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
-              max(width, height) > maxPixels,
-              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+              let height = properties[kCGImagePropertyPixelHeight as String] as? Int else { return self }
+
+        let maxDimension = max(width, height)
+        guard maxDimension > 0 else { return self }
+        let mustConvert = convert && [UTType.heic, .heif, .tiff, .bmp].contains(type)
+        let needsResize = maxPixels > 0 && maxDimension > maxPixels
+        guard mustConvert || needsResize else { return self }
+
+        let targetMaxPixels = needsResize ? maxPixels : maxDimension
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: maxPixels
+                  kCGImageSourceThumbnailMaxPixelSize: targetMaxPixels
               ] as CFDictionary) else { return self }
 
         let preservesAlpha = [.first, .last, .premultipliedFirst, .premultipliedLast].contains(thumbnail.alphaInfo)
@@ -83,7 +95,8 @@ struct ImportedImage {
     func store(core: NotepadCore, noteID: String) throws -> String {
         let defaults = UserDefaults.standard
         let maxPixels = defaults.object(forKey: "resizeLargeImages") as? Int ?? 2400
-        let image = resized(maxPixels: maxPixels)
+        let convert = defaults.object(forKey: "convertImagesForWindows") as? Bool ?? true
+        let image = resized(maxPixels: maxPixels, convert: convert)
         let base: String?
         switch defaults.string(forKey: "imageFileNames") {
         case "date":

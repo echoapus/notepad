@@ -9,7 +9,6 @@ struct NoteListView: View {
     @Binding var selection: String?
     /// 由外層判斷：iPad 左欄內的 horizontalSizeClass 一律是 compact
     let isCompact: Bool
-    let openTodo: () -> Void
     let openCalendar: () -> Void
     @State private var scope: NoteListScope = .all
     @State private var showSkippedFiles = false
@@ -214,7 +213,6 @@ struct NoteListView: View {
             Spacer(minLength: 0)
 
             Menu {
-                Button("Todo", action: openTodo)
                 Button("Calendar", action: openCalendar)
                 scopeButton("Kanban", for: .kanban, current: currentScope)
                 Button("Settings") { isShowingSettings = true }

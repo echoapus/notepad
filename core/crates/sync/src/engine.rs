@@ -420,7 +420,7 @@ impl Engine<'_> {
         for path in files {
             if !moved.contains(path) {
                 progress(Progress::Syncing { done, total });
-                self.reconcile(path, moves.get(path).copied())?;
+                self.reconcile(path, moves.get(path).copied(), remote.files.contains(path))?;
                 done += 1;
             }
         }
@@ -646,7 +646,12 @@ impl Engine<'_> {
         Ok(true)
     }
 
-    fn reconcile(&mut self, path: &str, movement: Option<Move<'_>>) -> Result<()> {
+    fn reconcile(
+        &mut self,
+        path: &str,
+        movement: Option<Move<'_>>,
+        remote_was_listed: bool,
+    ) -> Result<()> {
         let file = checked(self.vault.root(), path)?;
         let base = self.base_file(path)?;
         if let Some(base) = base
@@ -677,6 +682,9 @@ impl Engine<'_> {
             return self.checkpoint(path, local_bytes);
         }
         if base.is_some() && local_bytes == base.as_deref() {
+            if remote_bytes.is_none() && remote_was_listed {
+                return Err(Error::Changed(path.into()));
+            }
             self.write_local(&file, remote_bytes)?;
             return self.checkpoint(path, remote_bytes);
         }
@@ -713,6 +721,9 @@ impl Engine<'_> {
             (Some(edited), None) | (None, Some(edited))
                 if first_component(path).eq_ignore_ascii_case(".trash") || moved_destination =>
             {
+                if remote_bytes.is_none() && remote_was_listed {
+                    return Err(Error::Changed(path.into()));
+                }
                 let destination = movement.map_or(path, |movement| movement.to);
                 (
                     Resolution::Delete,

@@ -35,8 +35,7 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var vaultRevision = 0
     @Published private(set) var isOpeningVault = false
-    @Published private(set) var todos: [TodoEntry] = []
-    @Published private(set) var isWritingTodo = false
+    @Published private(set) var isWritingDailyNote = false
     @Published private(set) var isActivating = false
     @Published var errorMessage: String?
 
@@ -47,7 +46,7 @@ final class AppModel: ObservableObject {
     private var lastSyncStatus: SyncController.Status = .idle
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var listRefresh: Task<Void, Never>?
-    private var todoWrite: Task<Void, Never>?
+    private var dailyNoteWrite: Task<Void, Never>?
     private var activationTask: Task<Void, Never>?
     private var scenePhase: ScenePhase = .inactive
     private var pendingNewNoteFocusID: String?
@@ -127,12 +126,12 @@ final class AppModel: ObservableObject {
             }
             // 保留同步狀態（例如已按「稍後」的大量刪除），並向系統要時間讓進行中的同步安全結束
             let drain = sync.pause()
-            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Sync and Todos") { [weak self] in
+            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Sync and Daily Note") { [weak self] in
                 MainActor.assumeIsolated { self?.endBackgroundTask() }
             }
             let backgroundTask = self.backgroundTask
             let activation = activationTask
-            let write = todoWrite
+            let write = dailyNoteWrite
             Task { [weak self] in
                 await drain?.value
                 await activation?.value
@@ -155,18 +154,16 @@ final class AppModel: ObservableObject {
     }
 
     private func activateVault() {
-        guard let core else { return }
+        guard core != nil else { return }
         isActivating = true
         let previous = activationTask
         previous?.cancel()
         let drain = sync.pause()
-        let write = todoWrite
+        let write = dailyNoteWrite
         activationTask = Task {
             await previous?.value
             await drain?.value
             await write?.value
-            guard !Task.isCancelled else { return }
-            await applyPendingTodoChanges(core: core)
             guard !Task.isCancelled else { return }
             await refreshList(incrementRevision: true)?.value
             guard !Task.isCancelled else { return }
@@ -178,7 +175,7 @@ final class AppModel: ObservableObject {
 
     func restartSync() {
         guard scenePhase == .active, !isActivating, let core else { return }
-        sync.start(core: core, settings: SyncSettings.load())
+        sync.start(core: core, vaultPath: vaultPath, settings: SyncSettings.load())
     }
 
     private func endBackgroundTask() {
@@ -188,18 +185,19 @@ final class AppModel: ObservableObject {
     }
 
     func refreshNotes() async {
-        while let activation = activationTask { await activation.value }
-        guard scenePhase == .active else { return }
+        while let activation = activationTask, !Task.isCancelled { await activation.value }
+        guard scenePhase == .active, !Task.isCancelled else { return }
         if sync.isEnabled {
             sync.syncNow()
             // 等這次同步跑完（最多約 60 秒），下拉的轉圈才收起；同步結束時會自動重新整理列表
             for _ in 0..<5 where sync.status != .syncing {
-                try? await Task.sleep(nanoseconds: 200_000_000)
+                do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
             }
             for _ in 0..<300 where sync.status == .syncing {
-                try? await Task.sleep(nanoseconds: 200_000_000)
+                do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
             }
         }
+        guard !Task.isCancelled else { return }
         await refreshList(incrementRevision: true)?.value
     }
 
@@ -267,12 +265,12 @@ final class AppModel: ObservableObject {
     }
 
     func createDailyNote(on date: String) async -> String? {
-        guard !isWritingTodo, !isActivating, sync.status != .syncing, core != nil else { return nil }
-        isWritingTodo = true
+        guard !isWritingDailyNote, !isActivating, sync.status != .syncing, core != nil else { return nil }
+        isWritingDailyNote = true
         let write = Task { () -> String? in
             defer {
-                isWritingTodo = false
-                todoWrite = nil
+                isWritingDailyNote = false
+                dailyNoteWrite = nil
             }
             guard !isActivating, sync.status != .syncing else { return nil }
             var createdID: String?
@@ -284,7 +282,7 @@ final class AppModel: ObservableObject {
             await listRefresh?.value
             return createdID
         }
-        todoWrite = Task { _ = await write.value }
+        dailyNoteWrite = Task { _ = await write.value }
         return await write.value
     }
 
@@ -385,29 +383,6 @@ final class AppModel: ObservableObject {
         return await editor.flushSaveAsync()
     }
 
-    func performTodoWrite<Value: Sendable>(
-        noteID: String? = nil,
-        onSuccess: @escaping (Value) -> Void = { _ in },
-        onFailure: @escaping (Error) -> Void = { _ in },
-        _ change: @escaping @Sendable (NotepadCore) throws -> Value
-    ) {
-        guard !isWritingTodo, !isActivating, sync.status != .syncing else { return }
-        isWritingTodo = true
-        todoWrite = Task {
-            defer {
-                isWritingTodo = false
-                todoWrite = nil
-            }
-            if let noteID, !(await flushOpenNoteIfNeeded(matching: [noteID])) { return }
-            guard !isActivating, sync.status != .syncing else { return }
-            await runVaultChange(
-                incrementRevision: true, refreshOnError: true, change,
-                onSuccess: onSuccess, onFailure: onFailure
-            )
-            await listRefresh?.value
-        }
-    }
-
     private func mutateNote(
         _ id: String,
         editor suppliedEditor: NoteEditorController? = nil,
@@ -458,8 +433,7 @@ final class AppModel: ObservableObject {
         incrementRevision: Bool = false,
         refreshOnError: Bool = false,
         _ change: @escaping @Sendable (NotepadCore) throws -> Value,
-        onSuccess: @escaping (Value) -> Void = { _ in },
-        onFailure: (Error) -> Void = { _ in }
+        onSuccess: @escaping (Value) -> Void = { _ in }
     ) async {
         guard let core else { return }
         do {
@@ -470,7 +444,6 @@ final class AppModel: ObservableObject {
             refreshList(incrementRevision: incrementRevision)
             sync.noteEdited()
         } catch {
-            onFailure(error)
             if refreshOnError {
                 refreshList(incrementRevision: incrementRevision)
             }
@@ -485,22 +458,14 @@ final class AppModel: ObservableObject {
         let refresh = Task { [weak self] in
             await previous?.value
             do {
-                let (listing, todoResult) = try await Task.detached(priority: .userInitiated) {
-                    let listing = try core.listVault(order: .title)
-                    let todos = Result { try TodoEntry.load(core: core, notes: listing.notes.filter(\.isTodo)) }
-                    if case .success(let entries) = todos {
-                        Self.publishTodoWidgetSnapshot(entries)
-                    }
-                    return (listing, todos)
+                let listing = try await Task.detached(priority: .userInitiated) {
+                    try core.listVault(order: .title)
                 }.value
                 guard let self else { return }
                 self.notebooks = listing.notebooks
                 self.notes = listing.notes
                 self.skippedFiles = listing.skipped
-                switch todoResult {
-                case .success(let todos): self.todos = todos
-                case .failure(let error): self.report(error)
-                }
+                self.sync.refreshConflicts(core: core)
                 // 開著的筆記被同步刪除時關閉；畫面消失時會保留未存的草稿
                 if let selected = self.selectedNoteID, self.summary(id: selected) == nil {
                     self.selectedNoteID = nil

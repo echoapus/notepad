@@ -139,6 +139,7 @@ struct SidebarView: View {
     @State private var searchedQuery = ""
     @State private var activePrompt: SidebarPrompt?
     @State private var notebookConfirmation: NotebookConfirmation?
+    @State private var showWindowsIncompatibleFiles = false
     @FocusState private var isListFocused: Bool
     @Environment(\.controlActiveState) private var controlActiveState
     @FocusState private var isSearchFocused: Bool
@@ -187,6 +188,44 @@ struct SidebarView: View {
         }
     }
 
+    private var windowsIncompatibleNotice: some View {
+        Button {
+            showWindowsIncompatibleFiles = true
+        } label: {
+            Label(
+                appState.windowsIncompatiblePaths.count == 1
+                    ? "1 item can’t sync to Windows"
+                    : "\(appState.windowsIncompatiblePaths.count) items can’t sync to Windows",
+                systemImage: "exclamationmark.triangle"
+            )
+                .font(.caption)
+                .foregroundStyle(Color("SidebarMuted"))
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showWindowsIncompatibleFiles) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Rename these files or folders to sync with Windows. Names can’t end with a period or space, contain < > : \" / \\ | ? *, or be reserved names like CON or NUL.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(appState.windowsIncompatiblePaths, id: \.self) { path in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(path)
+                                .font(.callout)
+                                .textSelection(.enabled)
+                            Button("Show in Finder") {
+                                appState.revealFileInFinder(path)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            .frame(width: 340, height: min(320, 80 + CGFloat(appState.windowsIncompatiblePaths.count) * 64))
+        }
+    }
+
     private var trimmedFilter: String {
         filterText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -214,6 +253,9 @@ struct SidebarView: View {
             }
             if !appState.skippedFiles.isEmpty {
                 skippedFilesNotice
+            }
+            if !appState.windowsIncompatiblePaths.isEmpty {
+                windowsIncompatibleNotice
             }
             HStack(spacing: 4) {
                 trashButton

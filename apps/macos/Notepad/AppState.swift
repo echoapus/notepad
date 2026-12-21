@@ -143,6 +143,7 @@ final class AppState: ObservableObject {
     @Published var selectedNotebookID: String?
     @Published private(set) var notes: [NoteSummary] = []
     @Published private(set) var skippedFiles: [SkippedFile] = []
+    @Published private(set) var windowsIncompatiblePaths: [String] = []
     @Published private(set) var vaultRevision = 0
     @Published var treeOrder: TreeOrder = .title
     @Published var tabs: [NoteTab] = []
@@ -560,8 +561,8 @@ final class AppState: ObservableObject {
             }
             self.lastSyncStatus = status
         }
-        if let core {
-            syncController.start(core: core, settings: SyncSettings.load())
+        if let core, let vaultPath {
+            syncController.start(core: core, vaultPath: vaultPath, settings: SyncSettings.load())
         }
     }
 
@@ -750,14 +751,16 @@ final class AppState: ObservableObject {
 
         return Task {
             do {
-                let (openedCore, canonicalPath, listing, remainingDrafts) = try await Task.detached(
+                let (openedCore, canonicalPath, listing, incompatiblePaths, remainingDrafts) = try await Task.detached(
                     priority: .userInitiated
                 ) {
                     let core = try NotepadCore.open(vaultPath: targetPath)
                     _ = try? core.purgeTrash()
                     let canonical = core.vaultPath()
                     let remaining = drafts.filter { !$0.write(to: core) }
-                    return (core, canonical, try core.listVault(order: order), remaining)
+                    let listing = try core.listVault(order: order)
+                    let incompatible = (try? core.windowsIncompatiblePaths()) ?? []
+                    return (core, canonical, listing, incompatible, remaining)
                 }.value
 
                 guard openGeneration == self.vaultOpenGeneration else {
@@ -775,6 +778,7 @@ final class AppState: ObservableObject {
                 self.notebooks = listing.notebooks
                 self.notes = listing.notes
                 self.skippedFiles = listing.skipped
+                self.windowsIncompatiblePaths = incompatiblePaths
                 self.vaultRevision &+= 1
                 self.kanbanOverrides.removeAll()
                 self.isLoadingTree = false
@@ -782,7 +786,7 @@ final class AppState: ObservableObject {
                 // 確保路徑備援與最新位置同步
                 UserDefaults.standard.set(canonicalPath, forKey: DefaultsKey.vaultPath)
 
-                self.syncController?.start(core: openedCore, settings: SyncSettings.load())
+                self.syncController?.start(core: openedCore, vaultPath: canonicalPath, settings: SyncSettings.load())
                 if self.syncController?.isVaultInTrash == true {
                     self.presentError(message: "Your notes folder is in the Trash: \(canonicalPath)\n\nEmptying the Trash will delete your notes. Sync is paused. In Finder, move the folder somewhere else, then choose it in Settings → Notes Folder.")
                 }
@@ -810,6 +814,7 @@ final class AppState: ObservableObject {
                 self.notebooks = []
                 self.notes = []
                 self.skippedFiles = []
+                self.windowsIncompatiblePaths = []
                 self.kanbanOverrides.removeAll()
                 self.tabs = []
                 self.selectedTabID = nil
@@ -831,14 +836,17 @@ final class AppState: ObservableObject {
 
         return Task {
             do {
-                let listing = try await Task.detached(priority: .userInitiated) {
-                    try core.listVault(order: order)
+                let (listing, incompatiblePaths) = try await Task.detached(priority: .userInitiated) {
+                    let listing = try core.listVault(order: order)
+                    let incompatible = (try? core.windowsIncompatiblePaths()) ?? []
+                    return (listing, incompatible)
                 }.value
 
                 guard generation == self.treeReloadGeneration, self.core === core else { return }
                 self.notebooks = listing.notebooks
                 self.notes = listing.notes
                 self.skippedFiles = listing.skipped
+                self.windowsIncompatiblePaths = incompatiblePaths
                 self.vaultRevision &+= 1
                 self.kanbanOverrides.removeAll()
                 self.isLoadingTree = false

@@ -151,10 +151,8 @@ fn limit(value: api::DeletionLimit) -> ffi::DeletionLimit {
 
 fn vault(state: &AppState) -> Result<Arc<Vault>> {
     state
-        .vault
-        .as_ref()
-        .cloned()
-        .map_err(|error| api::SyncFailure::Message(error.message.clone()))
+        .vault()
+        .map_err(|error| api::SyncFailure::Message(error.message))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -217,6 +215,15 @@ pub(crate) async fn sync_now(
             .map_err(failure)
     })
     .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) fn sync_progress(state: State<'_, AppState>) -> Result<api::SyncProgress> {
+    Ok(match vault(&state)?.core.sync_progress() {
+        ffi::SyncProgress::Connecting => api::SyncProgress::Connecting,
+        ffi::SyncProgress::Listing { found } => api::SyncProgress::Listing { found },
+        ffi::SyncProgress::Syncing { done, total } => api::SyncProgress::Syncing { done, total },
+    })
 }
 
 struct Listener {

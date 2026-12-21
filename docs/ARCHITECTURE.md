@@ -49,13 +49,13 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 | 編輯模式 | 原始 Markdown＋語法上色＋格式指令與快捷鍵 | 好讀、好操作，不用記 Markdown 語法 |
 | 介面語言 | macOS、iOS、Windows、共用預覽、Rust 錯誤訊息與 CLI 輸出使用英文。App 顯示名稱為 `HamsterNut` | 各平台的 App 標籤、選單、預設名稱與日期顯示一致 |
 | 看板 | 一般 Markdown 筆記以 front matter 的 `kanban: true` 標記。欄是 `##` 標題，卡片是欄內的頂層待辦項目。新看板的初始欄名可自訂，預設為 `To Do`、`In Progress`、`Done` | 沿用筆記的編輯、儲存與同步流程 |
-| 待辦與行事曆 | 待辦筆記以 front matter 的 `todo: true` 標記，每日筆記以 `daily: YYYY-MM-DD` 標記。macOS 沒有 Todo 介面，待辦筆記當一般筆記編輯。行事曆顯示筆記活動及每日筆記，iOS 與 Windows 另顯示到期待辦 | 沿用筆記的編輯、儲存、同步與三方合併。各平台介面見 3.8、10.2、10.4 與第 13 章 |
+| 行事曆與每日筆記 | 每日筆記以 front matter 的 `daily: YYYY-MM-DD` 標記。行事曆顯示筆記活動及每日筆記 | 沿用筆記的編輯、儲存、同步與三方合併。各平台介面見 3.8、10.2 與第 13 章 |
 | 預覽模式 | 按按鈕切換；Rust 把 Markdown 轉成 HTML，放進 webview 顯示 | App 與 CLI 共用 HTML／CSS |
 | 流程圖／Mermaid | 用 Mermaid，在預覽用的 webview 裡直接渲染 | 不需要額外的渲染流程 |
 | Code box | 程式碼區塊以方框顯示、依程式語言上色、語言標籤、複製按鈕 | 寫技術筆記時容易閱讀 |
 | 主視窗 | 兩欄（筆記清單＋編輯區）＋分頁；macOS／Windows 採筆記本樹狀列表，iOS 採平面列表；限制行寬置中；狀態提示僅在需要注意時出現 | 見 3.4 |
 | 外觀 | 淺色／深色／跟隨系統＋可選配色主題 | 見 3.5 |
-| 設定頁 | macOS 分頁為 `Sync`、`Appearance`、`Editor`、`Notes Folder`；iOS 為單頁分區；Windows 分頁為 `Appearance`、`Editor`、`Sync` | 見 3.6、10、13 |
+| 設定頁 | macOS 分頁為 `Sync`、`Appearance`、`Editor`、`Notes Folder`；iOS 為單頁分區；Windows 分頁為 `Appearance`、`Editor`、`Notes Folder`、`Sync` | 見 3.6、10、13 |
 | HTML／PDF 匯出 | 三個平台均可匯出 HTML。macOS 與 Windows 使用列印對話框存成 PDF，iOS 使用分享面板 | 見 6.3、6.3.2 |
 | 快速切換筆記 | macOS／Windows 提供 `Quick Open…`（⌘O／Ctrl+O）；依標題比對排序並開在分頁 | 鍵盤可快速找到筆記 |
 
@@ -64,7 +64,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 | 項目 | 決定 | 理由 |
 |---|---|---|
 | 儲存格式 | 純 `.md`＋本機 SQLite 索引 | 檔案可攜；索引可重建 |
-| Vault | 一個筆記資料夾。macOS 由使用者選擇，可在設定中更換；iOS 固定為 `Documents/Notes`，Windows 固定為 `%USERPROFILE%\Documents\Notepad` | 簡單；對應一組同步設定 |
+| Vault | 一個筆記資料夾。macOS 由使用者選擇，可在設定中更換；iOS 固定為 `Documents/Notes`，Windows 預設為 `%USERPROFILE%\Documents\Notepad`，可在設定中更換 | 簡單；對應一組同步設定 |
 | 筆記檔名 | ULID，例如 `01JE8Z3KXQ7M2T5V9B4N6R8WCD.md`；建立後永不改變 | 不重複、含建立時間可排序；改標題不影響同步 |
 | 標題與建立時間 | 存在檔案開頭的 front matter（`title`、`created`） | 檔案系統的建立時間在同步後不可靠 |
 | 筆記本 | App 內的分類，不對應實體資料夾：新筆記建在 Vault 根目錄，舊筆記可留在原資料夾，位置不影響分組；front matter 的 `notebook` 記筆記本 ULID；每個筆記本是 `.notebooks/<ULID>.md` 一個小檔（見 5.3） | 改名只改一個檔案；搬移只改一篇筆記的一行；同步衝突最少（參考 Joplin） |
@@ -82,7 +82,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 | 衝突處理 | 自動三方合併，同一段衝突時另存衝突副本。缺少共同基準時，內容相同則記為已同步，內容不同則另存衝突副本 | 保留兩端的不同內容，避免切換遠端後為相同檔案建立副本 |
 | 衝突提示 | 需要注意時顯示狀態提示＋手動合併，不做左右比對畫面 | 最簡單；個人使用很少衝突 |
 | 同步頻率 | 停止輸入 5 秒後；定期檢查遠端（預設 5 分鐘，可在設定改為 1–60 分鐘）；另可手動 | 及時又不浪費流量 |
-| 同步中的文字編輯 | 三平台文字編輯器可繼續輸入、格式化與復原；同步期間延後自動儲存，結束後以編輯器已儲存版本、草稿、磁碟版本三方合併，乾淨合併再條件式寫入，衝突保留草稿。輸入法組字結束後才套用磁碟內容；iOS 背景或離開畫面時在 Application Support 暫存延後儲存的草稿，啟動時復原。macOS 看板沿用同一流程，同步期間可繼續編輯，合併遠端變更後清除看板的復原紀錄。其他平台的看板，以及待辦等 Vault 修改仍受同步鎖保護 | 避免輸入中斷與覆蓋已同步內容 |
+| 同步中的文字編輯 | 三平台文字編輯器可繼續輸入、格式化與復原；同步期間延後自動儲存，結束後以編輯器已儲存版本、草稿、磁碟版本三方合併，乾淨合併再條件式寫入，衝突保留草稿。輸入法組字結束後才套用磁碟內容；iOS 背景或離開畫面時在 Application Support 暫存延後儲存的草稿，啟動時復原。macOS 看板沿用同一流程，同步期間可繼續編輯，合併遠端變更後清除看板的復原紀錄。其他平台的看板，以及每日筆記建立等 Vault 修改仍受同步鎖保護 | 避免輸入中斷與覆蓋已同步內容 |
 | 大量刪除告警 | 刪除的檔案數與其占已同步檔案的比例都達到門檻時先暫停，分別顯示本機與遠端缺少的檔案數，讓使用者選擇還原、繼續刪除或暫停本次同步。兩項門檻皆可設定，預設為 1 個檔案與 30%。已同步檔案數排除 `.trash/`，移動不計入刪除。確認綁定缺少檔案的路徑與所在端，範圍變動且仍達兩項門檻時重新詢問；選擇還原時只要範圍變動就重新詢問 | 防止遠端或本機被清空時把刪除擴散到另一端，也避免舊確認套用到新的刪除範圍 |
 | 帳密存放 | macOS 與 iOS 使用系統鑰匙圈（`service = "notepad"`、`account = "webdav:<username>@<url>"`）；Windows 使用 Windows Credential Manager（同一邏輯 account 經小寫 `%xx` 編碼以保留大小寫區別，編碼後超過 513 位元組上限時回傳明確錯誤） | 安全儲存帳密 |
 
@@ -91,7 +91,7 @@ HamsterNut 是一款跨 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App
 | 項目 | 決定 | 理由 |
 |---|---|---|
 | 程式碼結構 | 單一 git repo（見第 11 章） | 核心與介面維持一致 |
-| 安裝方式 | macOS 下載 ad-hoc 簽章的 CI 建置，iOS／iPadOS 由 Xcode 簽署 App 與 Widget 並共用 App Group，Windows 以 NSIS 安裝程式交付，由 CI 手動觸發建置（見 11.4） | 個人自用 |
+| 安裝方式 | macOS 下載 ad-hoc 簽章的 CI 建置，iOS／iPadOS 由 Xcode 簽署 App，Windows 以 NSIS 安裝程式交付，由 CI 手動觸發建置（見 11.4） | 個人自用 |
 | 暫不做 | 端對端加密、iOS 快速切換筆記、Android | 第一版不需要 |
 
 ---
@@ -241,7 +241,7 @@ fn main() {
 | `Sync` | 選擇 Off／WebDAV／Local Folder、連線設定、測試連線、登出、同步狀態；啟用同步後另有上次同步時間、同步週期、大量刪除門檻與立即同步 |
 | `Appearance` | 配色主題、淺色／深色／跟隨系統、編輯器字型、字級、行距、行寬限制開關、預覽字型、字級及行寬 |
 | `Editor` | 筆記預設開啟模式、Tab 寬度、自動儲存間隔、預設程式語言、輸入與貼上輔助、智慧引號、智慧破折號、拼字檢查、圖片縮小與檔名、看板設定 |
-| `Notes Folder` | 目前位置、更換位置、`Back Up…`（見 5.8）、清理未使用的圖片、清空垃圾桶、`Reset HamsterNut…` |
+| `Notes Folder` | 目前位置、更換位置、`Back Up…`（見 5.7）、清理未使用的圖片、清空垃圾桶、`Reset HamsterNut…` |
 
 三平台在 `Settings → Appearance`（iOS 為 Appearance 區段）提供獨立於編輯器的 `Preview Font`（System 預設／Serif／Monospace）、`Preview Font Size`（預設 17 px）及 `Preview Width`（Narrow 36em／Medium 預設 80ch／Wide 60em／Full）。iOS 的 Medium 保留既有閱讀欄寬 728 px（含左右邊距）。macOS 的 Medium 在預設字級下與編輯器預設欄寬相同（內文約 635 px），切換模式時左邊界不動。核心產生共用 CSS，套用至預覽與 HTML／PDF 匯出。
 
@@ -249,7 +249,7 @@ fn main() {
 
 `Paste URLs as Links` 預設開啟，貼上單一 HTTP／HTTPS 網址時，將單行且非網址的選取文字包成 Markdown 連結。`Paste Web Content as` 預設 Markdown，使用 Rust 核心的 htmd 轉換剪貼簿 HTML；Plain Text 或轉換失敗、結果為空時使用剪貼簿純文字。HTML 內圖片保留原始網址。若無可貼上的文字，且剪貼簿另有圖片資料，沿用圖片匯入流程。貼上沿用各平台的文字編輯、復原及隱藏 front matter 保護流程；Windows 在非同步轉換回傳後確認原編輯目標仍有效。
 
-三平台的 `Images` 區段提供 `Resize Large Images`（Off／1600 px／2400 px，預設 2400 px），以最長邊為上限，只縮小圖片。Apple 使用 ImageIO，Windows 在 WASM 介面使用 WebView 的 ImageBitmap 與 Canvas；PNG 保留透明度，縮小的照片以 JPEG（品質 0.85）儲存，套用原始方向並移除位置資訊。GIF、SVG、WebP 及動畫保留原檔，縮小失敗亦使用原檔。`Image File Names` 提供 Random（ULID，預設）、Date and Time（本地時間 `yyyy-MM-dd HH-mm-ss`）、Note Title；核心在 Vault 鎖內清理建議檔名、限制長度並以數字尾碼去重。圖片路徑以百分比編碼插入 Markdown。 `Clean Up Unused Images…` 與單張圖片移入垃圾桶僅處理檔名為 ULID 的圖片。Date and Time／Note Title 命名的圖片仍會隨筆記移入垃圾桶並正常同步。
+三平台的 `Images` 區段提供 `Resize Large Images`（Off／1600 px／2400 px，預設 2400 px），以最長邊為上限，只縮小圖片。Apple（macOS／iOS）另提供 `Convert HEIC, TIFF and BMP to JPEG or PNG`（預設開啟，`@AppStorage("convertImagesForWindows")`）；開啟時，靜態 HEIC／HEIF／TIFF／BMP 即使未超過尺寸上限或 `Resize Large Images` 設為 `Off`，也會轉存為已轉正的 JPEG（品質 0.85，含透明通道時轉存 PNG）並移除中繼資料；關閉時僅於超過尺寸上限時縮小，否則保留原檔。Apple 使用 ImageIO，Windows 在 WASM 介面使用 WebView 的 ImageBitmap 與 Canvas；PNG 保留透明度，縮小的照片以 JPEG（品質 0.85）儲存，套用原始方向並移除中繼資料。GIF、SVG、WebP、動畫及多頁 TIFF 保留原檔，縮小或轉換失敗亦使用原檔。`Image File Names` 提供 Random（ULID，預設）、Date and Time（本地時間 `yyyy-MM-dd HH-mm-ss`）、Note Title；核心在 Vault 鎖內清理建議檔名、限制長度並以數字尾碼去重。圖片路徑以百分比編碼插入 Markdown。 `Clean Up Unused Images…` 與單張圖片移入垃圾桶僅處理檔名為 ULID 的圖片。Date and Time／Note Title 命名的圖片仍會隨筆記移入垃圾桶並正常同步。
 
 - WebDAV：輸入伺服器網址、帳號、密碼；按 `Test Connection` 確認
 - 登出時一併刪除系統帳密儲存區裡的密碼
@@ -274,7 +274,7 @@ fn main() {
 
 ### 3.8 左欄捷徑與 Trash（macOS）
 
-搜尋框下方依序顯示 `Calendar`、`Kanban` 圖示按鈕。空間足夠時顯示文字，空間不足時只顯示圖示；各按鈕有工具提示、鍵盤操作及輔助使用名稱，選取時使用強調色與左欄選取底色。底部固定顯示 `Trash` 與同步狀態圖示。iOS 的 Todo 入口見 10.4。
+搜尋框下方依序顯示 `Calendar`、`Kanban` 圖示按鈕。空間足夠時顯示文字，空間不足時只顯示圖示；各按鈕有工具提示、鍵盤操作及輔助使用名稱，選取時使用強調色與左欄選取底色。底部固定顯示 `Trash` 與同步狀態圖示。
 
 | 捷徑 | 行為 |
 |---|---|
@@ -299,7 +299,7 @@ fn main() {
 ┌─────────────────────────────────────────────────────────────────┐
 │ ① 介面層                                                        │
 │   macOS：SwiftUI、NSTextView、WKWebView                           │
-│   iOS：SwiftUI、UITextView、WKWebView，另有 WidgetKit extension    │
+│   iOS：SwiftUI、UITextView、WKWebView                             │
 │   Windows：Tauri 2、Leptos、WebView2                             │
 ├─────────────────────────────────────────────────────────────────┤
 │ ② 綁定層                                                        │
@@ -307,7 +307,7 @@ fn main() {
 ├─────────────────────────────────────────────────────────────────┤
 │ ③ Rust 核心                                                      │
 │   vault ─ markdown ─ highlight ─ codehl ─ format ─ theme ─ stats │
-│   index ─ merge ─ sync ─ kanban ─ todo                          │
+│   index ─ merge ─ sync ─ kanban ─ todo（每日筆記）               │
 │   ＋ 預覽資源：preview.html / style.css / mermaid.min.js          │
 ├─────────────────────────────────────────────────────────────────┤
 │ ④ 外部服務                                                       │
@@ -321,8 +321,8 @@ fn main() {
 |---|---|---|
 | `frontmatter` | 找出 front matter 的範圍、解析單行 YAML 值；其他模組共用 | — |
 | `vault` | 讀寫筆記與 `assets/`；ULID 檔名；front matter 的 `title`、`created`、`notebook`、`pinned`；UTF-8＋LF 正規化與原子寫入；筆記本（`.notebooks/`）；垃圾桶（移入、救回、逐筆永久刪除、30 天清理）；找出未使用的圖片；監看檔案變更；ZIP 備份 | `ulid`（`std`）、`time`、`notify`、`percent-encoding`、`pulldown-cmark`、`zip`（`deflate-flate2`）、`flate2` |
-| `index` | SQLite：筆記清單、標題、單行正文摘要、建立時間、修改時間、雜湊值、同步狀態、看板／待辦／每日筆記標記、所屬筆記本；可刪除重建 | `rusqlite` 0.44（`bundled`）、`time` |
-| `todo` | 辨識待辦清單筆記（`todo: true`）與每日筆記（`daily: YYYY-MM-DD`）；解析與編輯待辦項目、到期日；保留原始 Markdown | `pulldown-cmark` |
+| `index` | SQLite：筆記清單、標題、單行正文摘要、建立時間、修改時間、雜湊值、同步狀態、看板／每日筆記標記、所屬筆記本；可刪除重建 | `rusqlite` 0.44（`bundled`）、`time` |
+| `todo` | 辨識每日筆記（`daily: YYYY-MM-DD`）及驗證日期 | — |
 | `kanban` | 辨識看板筆記、解析與編輯欄及卡片、擷取卡片連結；保留原始 Markdown | `pulldown-cmark` |
 | `merge` | 三方合併文字；產生衝突副本標題 `<title> (conflict YYYY-MM-DD)`，由 FFI 辨識 | `diffy` |
 | `sync` | `RemoteStorage` trait；`LocalDirRemote`、`WebDavRemote`；同步引擎（`.notepad/base/`、journal 讓中斷後可接續）；單檔純大小寫更名；排程（5 秒延遲、可設定的週期）；`Credentials` 帳密存取 | `reqwest`、`rustls` 0.23.49（`ring`）、`quick-xml`、`httpdate`、`serde_json`、`keyring`（macOS、Windows）、`keyring-core` ＋ `apple-native-keyring-store`（iOS） |
@@ -352,7 +352,7 @@ CLI 的說明、輸出標籤及錯誤訊息使用英文。
 sync ──► merge ──► vault
   │                  ▲
   └────► index ──────┘
-index ──► kanban、todo
+index ──► kanban、todo（每日筆記）
 markdown ──► codehl、theme
 highlight ──► codehl、theme
 format ──► highlight（UTF-16 位置換算）
@@ -416,7 +416,7 @@ notebook: 01JF3K2M4N6P8Q0R2S4T6V8W0X
 - `created`：建立時間，含時區
 - `notebook`：所屬筆記本的 ULID；沒有這欄＝`Unfiled`
 - `kanban: true`：看板筆記（見 `docs/FFI.md` 第 8 節）
-- `todo: true`：待辦清單筆記（頂層 front matter 鍵，值可加引號與行尾 `#` 註解，見 5.7）
+- `todo: true` 為一般自訂欄位，原樣保留
 - `daily: YYYY-MM-DD`：該日的每日筆記（頂層 front matter 鍵，值可加引號與行尾 `#` 註解，見 3.8）
 - `pinned: true`：釘選的筆記，列表中排在最前（頂層 front matter 鍵）
 - 不認得的欄位原樣保留（例如其他 App 寫入的 `tags`）
@@ -459,33 +459,13 @@ created: 2026-12-12T10:00:00+08:00
 - macOS 設定中的 `Clean Up Unused Images…` 會掃描每則筆記的 `assets/<筆記ULID>/`，列出沒有被引用且檔名為 ULID 的圖片
 - 使用者確認後移到 `.trash/`（仍可救回）
 
-### 5.7 待辦清單筆記
+### 5.7 備份
 
-```markdown
----
-title: Todo
-created: 2026-12-13T09:00:00+08:00
-todo: true
----
-- [ ] 買牛奶 📅 2026-12-20
-- [x] 繳電話費
-- [ ] 整理照片
-  子項目或說明（縮排的行屬於上一個項目）
-```
-
-- 項目：以 `pulldown-cmark` 依 CommonMark 解析的頂層待辦清單項目（行首沒有縮排的 `- [ ] `、`- [x] `、`- [X] `，不含程式碼區塊、引用或巢狀清單內項目）。屬於該清單項目的後續行刪除時一併刪除，不會吞掉項目外的獨立程式碼區塊
-- 到期日：只認項目第一行結尾最後一個合法的 ` 📅 YYYY-MM-DD`（`📅` 前須為 ASCII 空白）；其餘前面的文字都是項目文字（手動編輯的檔案可能原本就帶有先前的標記）。新增或編輯項目時，若項目文字結尾本身帶有 ` 📅 YYYY-MM-DD` 標記會回傳錯誤（請改用到期日欄位設定）；設定新到期日只替換最後一個標記（原本沒有則加在行尾）；清除到期日只移除最後一個標記，若剩餘的第一行因此以 ` 📅 YYYY-MM-DD` 結尾，會把該 `📅` 前的 ASCII 空白換成不換行空白（U+00A0），保留原文字外觀並避免被再次解析成到期日
-- 新增的項目加在最後一個項目之後；還沒有項目時加在本文最後。若本文結尾的 HTML 區塊可用空行分隔（如 `<div>…</div>`），必要時會補空行。若插入的位置仍在未關閉的程式碼或 HTML 區塊內，回傳錯誤
-- 其他內容（標題、段落）原樣保留；沒有修改時，解析再輸出逐位元組相同
-- 項目索引依出現順序從 0 起算
-
-### 5.8 備份
-
-- macOS 的 `Settings → Notes Folder → Back Up…` 把整個 Vault 存成一個 ZIP，預設檔名 `HamsterNut-Backup-YYYY-MM-DD-HHMM.zip`。包含筆記、使用者資料夾、`assets/`、`.notebooks/`、`.trash/`；不含 `.notepad/`、系統檔案、符號連結與帳密
+- macOS 與 Windows 的 `Settings → Notes Folder → Back Up…` 把整個 Vault 存成一個 ZIP，預設檔名 `HamsterNut-Backup-YYYY-MM-DD-HHMM.zip`。包含筆記、使用者資料夾、`assets/`、`.notebooks/`、`.trash/`；不含 `.notepad/`、系統檔案、符號連結與帳密
 - 文字以 Deflate 最高等級壓縮，PNG、JPEG 等已壓縮的圖片直接存入。檔名為 UTF-8，修改時間以備份當下的時差換算成本地時間
-- 開始前等同步結束並存檔。只在列出檔案與讀取筆記時取得 Vault 鎖，確保筆記用到的圖片都在清單內；讀取時也等進行中的同步結束；壓縮期間可以繼續編輯與同步。之後有圖片等檔案被移走或刪除時，備份失敗並請使用者重試
+- 開始前等同步結束並存檔。只在列出檔案與讀取筆記時取得 Vault 鎖，確保筆記用到的圖片都在清單內；讀取時也等進行中的同步結束；macOS 壓縮期間可以繼續編輯與同步；Windows 備份完成後恢復編輯與自動同步。之後有圖片等檔案被移走或刪除時，備份失敗並請使用者重試
 - 先寫到目的地旁的暫存檔，逐一讀回檢查 CRC 後才取代目的檔。不接受 Vault 內的目的地，避免備份被同步或包進下一次備份
-- 還原：解壓縮後以 `Change Location…` 選擇該資料夾。重新連接原本的同步時沒有共同基準，不會推斷刪除：備份後刪除的筆記會重新出現，內容不同的筆記另存衝突副本
+- 還原：解壓縮後在 macOS 以 `Change Location…` 或 Windows 以 `Change Notes Folder…` 選擇該資料夾。重新連接原本的同步時沒有共同基準，不會推斷刪除：備份後刪除的筆記會重新出現，內容不同的筆記另存衝突副本
 
 ---
 
@@ -620,13 +600,13 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 ### 10.2 介面
 
 - iPhone 和 iPad 共用兩欄 `NavigationSplitView`，iPhone 窄版面在列表與筆記間切換。App 記住上次開啟的筆記。
-- 左欄使用共用暖色配色與單一平面列表。標題選單切換 `All Notes`、各筆記本與 `Unfiled`，並提供筆記本新增、改名及刪除。所選筆記本消失時回到 `All Notes`。右上角 `More` 收納 `Todo`、`Calendar`、`Kanban` 篩選及 `Settings`。右下角 `New Note` 在所選筆記本或 `Unfiled` 建立 `Untitled Note`，開啟後聚焦並選取標題。可下拉同步，列表底部只在同步離線、失敗、暫停或有衝突時顯示通往設定的提示。一般同步狀態與同步進度在設定中顯示。
+- 左欄使用共用暖色配色與單一平面列表。標題選單切換 `All Notes`、各筆記本與 `Unfiled`，並提供筆記本新增、改名及刪除。所選筆記本消失時回到 `All Notes`。右上角 `More` 收納 `Calendar`、`Kanban` 篩選及 `Settings`。右下角 `New Note` 在所選筆記本或 `Unfiled` 建立 `Untitled Note`，開啟後聚焦並選取標題。可下拉同步，列表底部只在同步離線、失敗、暫停或有衝突時顯示通往設定的提示。一般同步狀態與同步進度在設定中顯示。
 - 筆記釘選優先，其餘依修改時間新到舊。筆記列顯示標題、修改日期（`Today`、`Yesterday` 或當地短日期）與單行摘要，VoiceOver 亦讀出筆記本。標題列下方的 `Search` 欄跨筆記本搜尋標題與排除 front matter 的正文，空白分詞採 AND、不區分大小寫，支援單字中文。搜尋依核心相關性排序，並在新結果完成前保留上一批命中與摘要。送出查詢會收起鍵盤，清除後回到原篩選。窄版列表隱藏導覽列，寬版保留系統側欄切換按鈕。筆記列可向右滑釘選或取消釘選，向左滑刪除、改名或搬移。操作提示與搬移面板由列表持有。
 - 筆記導覽列沿用筆記底色，省略可見標題及分隔線，保留輔助使用與返回記錄的標題。眼睛與鉛筆按鈕切換預覽和編輯，`More Actions` 以省略號收納釘選、改名、HTML／PDF 匯出及其他筆記操作，匯出時原位顯示進度。看板筆記保留看板與文字切換，欄與卡片採暖色配色。
 - 編輯器在正文上方固定顯示 27 pt 粗體標題欄，支援動態字級。Return 提交，等改名流程結束後再聚焦正文開頭；離開標題欄也會提交。改名先協調既有存檔流程，同步或編輯鎖定時停用。標題草稿由編輯器控制器持有，改名成功、重新載入或解決衝突時清除，延後提交時會核對磁碟上的原標題。正文第一個標題相同時，編輯與預覽省略額外標題。
 - `More Actions → Show Note Properties`／`Hide Note Properties` 切換原文屬性。UITextView 保留含前置資料的完整文字，依 UTF-16 正文起點限制選取與編輯。載入、存檔、合併與復原草稿皆使用完整原文。
 - 編輯和預覽的內文左右各留 24 pt，上方留 16 pt。寬版 iPad 將內文置中，編輯器及 Medium 預覽的內文寬度上限為 680 pt，預覽可另行調整行寬。鍵盤格式列採無分隔線的主題配色，所有按鈕至少 44 × 44 pt，依序顯示粗體、斜體、H1 至 H3、待辦、項目符號、編號、連結及其餘指令，並保留 wiki 連結建議和收起鍵盤按鈕。
-- 筆記列表的 `More → Calendar` 以週一為首日，按本機日期顯示建立或修改的筆記、未完成到期待辦及每日筆記標記，三種標記有不同形狀及輔助使用說明。選定日期可開啟既有每日筆記，或在 `Unfiled` 建立；同日多篇時選建立時間最早的一篇。`Todos Due` 同時列出未完成與已完成項目，可勾選、復原變更或開啟來源筆記。建立與勾選遵守同步及 Vault 操作鎖定，待辦沿用條件儲存與衝突處理。
+- 筆記列表的 `More → Calendar` 以週一為首日，按本機日期顯示建立或修改的筆記及每日筆記標記，兩種標記有不同形狀及輔助使用說明。選定日期可開啟既有每日筆記，或在 `Unfiled` 建立；同日多篇時選建立時間最早的一篇。建立每日筆記遵守同步及 Vault 操作鎖定。
 - 採單篇筆記畫面。圖片可在預覽中顯示；編輯時可貼上、拖入、選檔或從照片圖庫插入圖片。目前 iOS 介面沒有垃圾桶管理或直接列印功能。
 
 ### 10.3 iOS 平台差異
@@ -638,14 +618,6 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 | 綁定 | 與 macOS 共用 UniFFI 產生的 Swift 綁定，Rust 函式庫使用對應的 iOS XCFramework slice |
 | 同步 | 共用 `SyncController` 與 `SyncSettings`；回到前景時啟動，進入背景時停止排程 |
 | 鑰匙圈 | `apple-native-keyring-store` 的受保護儲存區，由 `keyring-core` 存取 WebDAV 密碼 |
-
-### 10.4 Todo 畫面與 Widget
-
-- 筆記列表的 `More → Todo` 與 `notepad://todo` 都開啟同一畫面。它彙整 Vault 中所有 `todo: true` 筆記，支援新增、勾選／取消、編輯文字、設定或清除到期日、隱藏已完成，以及滑動刪除後用 `Undo` 復原。日期使用本機時區、Gregorian 日曆及 `en_US`。
-- 新增項目寫入建立時間最早的待辦清單。Vault 沒有清單時才在 `Unfiled` 建立 `Todo`。自動建立須等同步閒置，已啟用同步時須先完成該同步目標的第一次同步。變更沿用編輯器的條件儲存，刪除復原也會比對刪除後的全文。
-- `NotepadWidget` 是 iOS 17+ WidgetKit extension，提供小、中、大尺寸，透過 `group.com.local.notepad.ios` App Group 讀取未完成項目的 JSON 快照。每項包含來源筆記 ID、索引、文字、到期日及來源標題。Widget 先列過期、再列有到期日的項目，最後列無到期日的項目；到期日顯示如 `Dec 15`、`Today` 或 `Overdue`。點勾選按鈕以 `ToggleTodoIntent` 更新 App Group；點其他位置進入 Todo 畫面。
-- Widget 將勾選操作加入待處理佇列，並在同一筆原子寫入中從快照移除對應項目。App 與 Widget 以 `todo.lock` 保護跨程序的讀取、修改與寫回，讀取端取得原子替換前或後的完整 `todo.json`。Widget 存取限於 App Group，Rust 及 Vault 存取由 App 負責。
-- App 開啟 Vault 及每次 scene 進入 active 時，先等先前同步停止，再處理當時已排入的 Widget 操作，接著刷新快照並開始同步。每筆操作先核對索引和文字；索引對不上時只接受唯一文字匹配。若重排後另一個同名項目位於原索引，現有格式會把它視為匹配。筆記不存在、已非待辦清單或無法匹配時丟棄。條件儲存失敗的項目留到下一次啟用，成功及丟棄的項目則依佇列 ID 原子移除，保留期間新加入的操作。App 內變更、同步完成及轉入背景時也會刷新快照，並在共享資料變更時要求 WidgetKit 重載時間軸。
 
 ---
 
@@ -688,7 +660,7 @@ notepad/
 │   │   ├── stats/
 │   │   ├── index/
 │   │   ├── kanban/
-│   │   ├── todo/
+│   │   ├── todo/           ← 每日筆記
 │   │   ├── merge/
 │   │   └── sync/
 │   ├── ffi/                 ← 對外 API（UniFFI 0.33）；bin uniffi-bindgen（需 bindgen 功能）
@@ -703,15 +675,12 @@ notepad/
 │   │   ├── scripts/build-core.sh  ← 編 Rust、產生 Swift 綁定、打包 XCFramework
 │   │   └── Notepad/         ← AppState、Sidebar、Tabs、Editor/、Preview/、Sync/
 │   │       ├── Kanban/      ← 看板介面
-│   │       └── Shortcuts/   ← Calendar，以及與 iOS 共用的待辦與日期邏輯
-│   │           ├── TodoEntry.swift     ← 待辦項目，與 iOS 共用
+│   │       └── Shortcuts/   ← Calendar，以及與 iOS 共用的行事曆與日期邏輯
 │   │           ├── CalendarDays.swift  ← 行事曆每天的內容，與 iOS 共用
 │   │           └── VaultDates.swift    ← 日期邏輯，與 iOS 共用
-│   ├── ios/                 ← iPhone／iPad App，共用 macOS 的綁定、同步、預覽頁組合、色碼解析及上述三個 Shortcuts 檔案
+│   ├── ios/                 ← iPhone／iPad App，共用 macOS 的綁定、同步、預覽頁組合、色碼解析及上述兩個 Shortcuts 檔案
 │   │   ├── project.yml      ← XcodeGen 專案設定
-│   │   ├── Notepad/         ← AppModel、平面筆記清單、Todo 畫面、Editor/、Preview/、設定
-│   │   ├── NotepadWidget/   ← 待辦事項 Widget 與 App Intent
-│   │   └── Shared/          ← App 與 Widget 共用的待辦快照與操作佇列
+│   │   └── Notepad/         ← AppModel、平面筆記清單、Calendar 畫面、Editor/、Preview/、設定
 │   └── windows/             ← Tauri 後端、Leptos WASM 介面與 serde API
 ├── resources/               ← preview.html、style.css、mermaid.min.js（Mermaid 11.17.2）、README.md、themes/*.toml
 ├── docs/                    ← RFP.md、ARCHITECTURE.md、FFI.md、WORKPLAN.md
@@ -728,7 +697,7 @@ App 圖示是暖杏色底板上抱著橡實的倉鼠，橡實上有白色 Markdo
 | 工作 | 執行環境 | 檢查與產出 |
 |---|---|---|
 | Rust core (test, clippy, fmt) | `ubuntu-latest` | 在 `core/` 執行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` |
-| macOS and iOS apps | `macos-15` | 以 `apps/macos/scripts/build-core.sh` 建置 Rust 核心、UniFFI Swift 綁定及 XCFramework，再用 XcodeGen 產生兩個 App 的 Xcode 專案。建置 macOS Release（`arm64`、ad-hoc 簽章），直接上傳 `HamsterNut-macOS.zip`，保留 14 天。iOS App（內嵌 `NotepadWidget`）與 `NotepadTests` 只為模擬器編譯，CI 不會執行 iOS 測試 |
+| macOS and iOS apps | `macos-15` | 以 `apps/macos/scripts/build-core.sh` 建置 Rust 核心、UniFFI Swift 綁定及 XCFramework，再用 XcodeGen 產生兩個 App 的 Xcode 專案。建置 macOS Release（`arm64`、ad-hoc 簽章），直接上傳 `HamsterNut-macOS.zip`，保留 14 天。iOS App 與 `NotepadTests` 只為模擬器編譯，CI 不會執行 iOS 測試 |
 | Windows app and installer | `windows-latest` | 執行 Windows workspace 格式檢查、原生與 wasm32 Clippy、工作區測試及 `cargo tauri build`，再上傳 NSIS 安裝程式，於 **Actions → Build** 保留 14 天。 |
 
 - 公開儲存庫使用標準 GitHub 託管 runner（含 macOS）不計分鐘數。[GitHub Actions 計費](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
@@ -747,7 +716,7 @@ App 圖示是暖杏色底板上抱著橡實的倉鼠，橡實上有白色 Markdo
 
 **iOS／iPadOS**
 
-CI 只編譯模擬器版本，真機安裝須在 Mac 上用 Xcode 建置。在 `Notepad` 與 `NotepadWidget` 的 **Signing & Capabilities** 為兩個 target 選擇同一個 **Personal Team** 和同一個 App Group（預設為 `group.com.local.notepad.ios`）。若 Personal Team 無法配置 App Group，Widget 真機驗收需使用可配置該群組的團隊。Personal Team 簽署描述檔 7 天後到期，屆時從 Xcode 重新建置並安裝。操作步驟見 [iOS 建置說明](../apps/ios/README.md)。[Apple 帳號與 Personal Team 說明](https://developer.apple.com/help/account/basics/about-your-developer-account)
+CI 只編譯模擬器版本，真機安裝須在 Mac 上用 Xcode 建置。在 `Notepad` 的 **Signing & Capabilities** 選擇 **Personal Team**。Personal Team 簽署描述檔 7 天後到期，屆時從 Xcode 重新建置並安裝。操作步驟見 [iOS 建置說明](../apps/ios/README.md)。[Apple 帳號與 Personal Team 說明](https://developer.apple.com/help/account/basics/about-your-developer-account)
 
 App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99／年）。[Apple Developer Program](https://developer.apple.com/programs/)
 
@@ -793,6 +762,8 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-20 | macOS 在 `Settings → Notes Folder` 新增 `Back Up…`，把整個 Vault 存成 ZIP。 |
 | 2026-12-20 | 修正問題 Markdown 檔案及 SQLite 索引損毀導致 Vault 無法開啟或刷新；略過檔案提示、重複 ID 選擇規則及同步讀取錯誤處理。 |
 | 2026-12-20 | 恢復 Windows 版開發（版本 0.1.1），並重新啟用 CI 的 `windows` 建置工作。 |
+| 2026-12-21 | iOS 與 Windows 移除 Todo 畫面及行事曆的到期待辦，iOS 移除 Widget。各平台保留 Markdown 待辦清單格式、筆記活動及每日筆記；`todo: true` 為一般自訂欄位。 |
+| 2026-12-21 | Windows 補齊看板最後一欄自動完成設定、預覽外部連結、ZIP 備份、同步進度及停滯提示、筆記資料夾選擇與記憶，以及圖片 Markdown 空替代文字。新增未存草稿復原、編輯器尋找與取代、未使用圖片清理、code box 背景與語言選擇，以及編輯器設定與重置。 |
 
 ---
 
@@ -800,18 +771,23 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 
 Windows 版是 `apps/windows/` 的獨立 Cargo workspace，使用 WebView2。於 2026-12-20 恢復開發，CI 會在每次手動執行時建置 Windows 版，並於 **Actions → Build** 保留 NSIS 安裝程式 14 天；Windows 版尚未完成實機驗收。
 
-- `src-tauri/` 以 Rust library 方式直接呼叫 `notepad-ffi`，沿用 [FFI 契約](FFI.md)。Windows 的 Vault 固定開在 `%USERPROFILE%\Documents\Notepad`。左欄 `More → Show Notes Folder` 開啟筆記資料夾（使用 Explorer）。檔案作業透過 Tauri 背景執行緒執行。
-- `ui/` 以 Trunk 建置 Leptos CSR（`wasm32-unknown-unknown`）。介面透過 Tauri invoke 與後端交換 `api/` 的 serde 資料，編輯範圍以 UTF-16 表示。分頁順序及模式儲存在 WebView 的 localStorage。後端條件儲存比較最近讀取的磁碟內容，Vault 監看事件會重新整理清單並提示處理仍有本機編輯的衝突。
+- `src-tauri/` 以 Rust library 方式直接呼叫 `notepad-ffi`，沿用 [FFI 契約](FFI.md)。Windows 的 Vault 預設開在 `%USERPROFILE%\Documents\Notepad`，可透過 `Settings → Notes Folder → Change Notes Folder…` 選擇資料夾。後端將路徑存於 App 設定目錄，換庫前停止同步排程並等待同步完成、提交標題與正文、停止舊 Vault 的監看，開啟新 Vault 後恢復分頁與同步。已記住的資料夾在啟動時找不到，顯示訊息並等待使用者選擇位置。左欄 `More → Show Notes Folder` 使用 Explorer 開啟目前筆記資料夾。檔案作業透過 Tauri 背景執行緒執行。
+- `ui/` 以 Trunk 建置 Leptos CSR（`wasm32-unknown-unknown`）。介面透過 Tauri invoke 與後端交換 `api/` 的 serde 資料，編輯範圍以 UTF-16 表示。各 Vault 的分頁順序及模式儲存在 WebView 的 localStorage。後端條件儲存比較最近讀取的磁碟內容，Vault 監看事件會重新整理清單並提示處理仍有本機編輯的衝突。
 - 編輯器的輸入區與上色圖層預設只顯示正文。`More actions → Show Note Properties`／`Hide Note Properties` 切換完整原文，分頁、條件儲存及合併一律使用完整 Markdown。正文上方的標題欄沿用改名流程，Enter 提交並聚焦正文，失去焦點（包括切換至預覽或看板）也會提交，Esc 還原。空白標題草稿會還原為目前標題，關閉分頁或 App 繼續依原有流程儲存。選擇 `Use disk version` 會一併捨棄標題草稿。新筆記選取標題，正文的第一個標題相同時，編輯與預覽均省略額外標題。
-- 預覽在 iframe 載入 Tauri 的 `notepad` 自訂 scheme（`http://notepad.localhost`）。共用 HTML、CSS 與 Mermaid，保留內嵌腳本的 CSP 雜湊。本機圖片經過相對路徑檢查及解析符號連結後的 Vault 範圍檢查。
+- 正文有未儲存變更時，以約 250 毫秒的間隔將筆記 ID、最後確認的磁碟內容、目前文字及可能正在寫入的版本序列化成 JSON，透過 Tauri 後端原子寫入 App 資料目錄中的 `drafts/`（依 Vault 路徑及筆記 ID 區分）。存檔或捨棄草稿後移除檔案。啟動或更換 Vault 時，在還原分頁與同步前先執行草稿復原：以核心三方合併與條件式儲存比對最新磁碟文字；衝突或原筆記已刪除時建立 `(Unsaved Edits)` 副本，原筆記本不存在時放入 `Unfiled`。
+- 編輯器透過 Ctrl+F 顯示尋找列、F3／Shift+F3 尋找下一個／上一個、Ctrl+H 顯示取代列、Esc 關閉；提供區分大小寫、取代與全部取代。搜尋範圍為目前顯示的 Markdown 文字，位置使用 UTF-16，取代沿用原編輯、復原與 autosave 流程。上色層依核心的 `code_boxes` 範圍繪製背景與邊框，插入 code block 時可從核心語言清單選擇 fence token（含無語言），游標位於既有區塊時可直接修改開頭圍欄的語言 token。
+- 預覽在 iframe 載入 Tauri 的 `notepad` 自訂 scheme（`http://notepad.localhost`）。共用 HTML、CSS 與 Mermaid，保留內嵌腳本的 CSP 雜湊。本機圖片經過相對路徑檢查及解析符號連結後的 Vault 範圍檢查。內部筆記連結維持原有開啟分頁流程；外部連結由後端驗證 scheme，只接受 HTTP、HTTPS、mailto，透過 Windows ShellExecuteW 開啟預設瀏覽器或郵件程式。
 - App 提供筆記本、分頁、Markdown 編輯與預覽、主題、垃圾桶、wiki 連結與反向連結、HTML 匯出及預覽列印。
 - 支援 WebDAV 與本機資料夾同步。設定儲存在 WebView localStorage，WebDAV 密碼由核心存入 Windows Credential Manager。設定可調整自動同步、週期與大量刪除門檻。
-- `Settings` 採單一對話框，分頁依序為 `Appearance`（主題、外觀、編輯器字級、預覽字型、字級及行寬）、`Editor`（輸入輔助設定）與 `Sync`（同步設定、測試連線、儲存、登出及同步狀態）。左右鍵切換分頁，Tab 進入所選面板；本次工作階段記住上次選取的分頁。切換分頁保留同步草稿，關閉後重新開啟則載入已儲存的同步設定。
+- `Settings` 採單一對話框，分頁依序為 `Appearance`（主題、外觀、編輯器字型、字級、行距、行寬限制、預覽字型、字級及行寬）、`Editor`（預設開啟模式、Tab 寬度、自動儲存延遲、智慧引號及破折號、拼字檢查、輸入輔助、圖片及看板設定）、`Notes Folder`（目前位置、選擇資料夾、ZIP 備份、未使用圖片清理及重置設定）與 `Sync`（同步設定、測試連線、儲存、登出及同步狀態）。左右鍵切換分頁，Tab 進入所選面板；本次工作階段記住上次選取的分頁。切換分頁保留同步草稿，關閉後重新開啟則載入已儲存的同步設定。
+- 編輯器預設系統字型、16 px、Loose（1.6）行距、限制 80 字元寬度、Tab 四個空白、自動儲存延遲一秒、Edit 模式，智慧引號、智慧破折號與拼字檢查預設關閉。行距可選 1.0／1.3／1.6，最大行寬 60 至 140（每 10 字元）、Tab 1 至 8、自動儲存延遲 0.5 至 10 秒（每 0.5 秒）。`Reset All Settings…` 確認後提交草稿、停止同步並登出、清空 WebView 設定、忘記選擇的筆記資料夾並結束 App。
+- `Clean Up Unused Images…` 先儲存分頁再呼叫核心掃描未使用圖片，列出路徑供勾選；確認後在存檔及同步鎖保護下呼叫核心 `trash_unused_images` 再次驗證並移入垃圾桶。
+- `Back Up…` 使用 Tauri 原生儲存對話框選擇 ZIP 位置，等待同步與存檔完成後在背景呼叫核心 `backup`，顯示備份檔案數或錯誤。插入本機圖片預設產生空替代文字的 Markdown（`![](assets/…)`）。
 - 啟動時先載入本機筆記，再嘗試同步。左欄 `More → Sync Now` 或 Ctrl+Shift+S 可立即同步，自動同步由核心排程。手動同步和關閉前先存檔。關閉視窗時，分頁存檔成功後最多等待 10 秒讓同步完成，再次要求關閉可略過剩餘等待。自動同步期間暫停 autosave，完成後以 Vault 監看和條件式存檔流程重新比對開啟的分頁。
-- 同步狀態列只在失敗、離線、發現衝突或有待確認的刪除時顯示。上次同步時間可在 `Settings → Sync` 查看。大量刪除時暫停排程，顯示兩端缺少的檔案數，並將確認指紋原值傳回核心。衝突副本與原始筆記可由清單開啟。
-- 左欄標題為 `Notes`，頂端選單提供新增筆記本、排序、新增看板及開啟筆記資料夾。與 macOS 相同，樹狀列表依筆記本標題排列，`Pinned` 位於頂端（有釘選時），`Unfiled` 固定於底部。筆記列顯示圖示、標題及本機短修改日期，各組依標題、建立日期或修改日期排序。收合 ID 儲存於 localStorage。全文搜尋以相關性排序的平面命中摘要取代樹狀列表，清除搜尋回到樹狀列表。搜尋框下方依序固定顯示 `Todo`、`Calendar`、`Kanban` 圖示捷徑，Kanban 點擊後清除搜尋並切換看板篩選。新增筆記與看板使用所選筆記本，未選筆記本時歸入 `Unfiled`。筆記本管理透過右鍵選單，筆記可拖曳至筆記本或 `Unfiled`，沿用既有移動命令。樹狀列表使用 ARIA tree 語意與 roving tabindex，支援方向鍵、Enter 及 Shift+F10。底部 `More` 收納 `Trash`、`Settings`、`Show Notes Folder` 與 `Sync Now`，展開狀態儲存於 localStorage。
-- 開啟至少兩個分頁才顯示分頁列，Todo 與 Calendar 也計入。側邊欄開關隨時可用。編輯區右上角提供 `Outline`、模式切換與 `More actions`，選單收納插入、格式、HTML 匯出、列印、釘選、字數與儲存狀態。仍有未存草稿時可用 `Save Now`，磁碟變更提示保留草稿處理選項。
+- 同步狀態列於同步中、失敗、離線、發現衝突或有待確認的刪除時顯示。同步中每 500 毫秒透過後端讀取核心 `sync_progress()`，顯示連線、遠端檔案清點與完成百分比；設定頁顯示詳細項目數，15 秒無進展時顯示 `Waiting…` 與持續時間。上次同步時間可在 `Settings → Sync` 查看。大量刪除時暫停排程，顯示兩端缺少的檔案數，並將確認指紋原值傳回核心。衝突副本與原始筆記可由清單開啟。
+- 左欄標題為 `Notes`，頂端選單提供新增筆記本、排序、新增看板及開啟筆記資料夾。與 macOS 相同，樹狀列表依筆記本標題排列，`Pinned` 位於頂端（有釘選時），`Unfiled` 固定於底部。筆記列顯示圖示、標題及本機短修改日期，各組依標題、建立日期或修改日期排序。收合 ID 儲存於 localStorage。全文搜尋以相關性排序的平面命中摘要取代樹狀列表，清除搜尋回到樹狀列表。搜尋框下方依序固定顯示 `Calendar`、`Kanban` 圖示捷徑，Kanban 點擊後清除搜尋並切換看板篩選。新增筆記與看板使用所選筆記本，未選筆記本時歸入 `Unfiled`。筆記本管理透過右鍵選單，筆記可拖曳至筆記本或 `Unfiled`，沿用既有移動命令。樹狀列表使用 ARIA tree 語意與 roving tabindex，支援方向鍵、Enter 及 Shift+F10。底部 `More` 收納 `Trash`、`Settings`、`Show Notes Folder` 與 `Sync Now`，展開狀態儲存於 localStorage。
+- 開啟至少兩個分頁才顯示分頁列，Calendar 也計入。側邊欄開關隨時可用。編輯區右上角提供 `Outline`、模式切換與 `More actions`，選單收納插入、格式、HTML 匯出、列印、釘選、字數與儲存狀態。仍有未存草稿時可用 `Save Now`，磁碟變更提示保留草稿處理選項。
 - 滑鼠或鍵盤選取文字約 150 毫秒後，在編輯區上方中央顯示浮動格式列。可按 Tab 移入格式列。輸入、捲動、按 Esc、焦點離開編輯區、切換模式或分頁以及開始組字時會關閉格式列。文字欄置中，上色覆層與輸入區共用排版。未開啟筆記時顯示倉鼠插圖及 `New Note`。
-- Todo 與 Calendar 捷徑開啟可隨工作階段還原的分頁。Kanban 筆記預設以看板開啟，可切換到 Markdown 編輯。欄與卡片的變更由 FFI 純函式產生，再依畫面使用的筆記版本做條件儲存。
-- Todo 彙總 Vault 內所有待辦清單筆記，可設定到期日、編輯、勾選與復原刪除。新增項目寫入建立時間最早的待辦清單筆記，Vault 內沒有清單時才在 Unfiled 建立 Todo 筆記。自動建立須等同步閒置且已設定的同步目標完成首次同步。同步閒置時，使用者可直接按 Add 新增項目。Calendar 採本機時區的 Gregorian 行事曆，週一為首日，以英文顯示每日筆記、筆記活動和到期待辦。每日筆記由 FFI 開啟或在 Unfiled 建立。
-- 看板與待辦變更沿用既有的同步暫停及存檔流程，成功寫入後由核心套用五秒延遲同步排程。
+- Calendar 捷徑開啟可隨工作階段還原的分頁。Kanban 筆記預設以看板開啟，可切換到 Markdown 編輯。欄與卡片的變更由 FFI 純函式產生，再依畫面使用的筆記版本做條件儲存。`Mark Cards Complete in the Last Column` 預設開啟，儲存在 Editor 設定中，控制移動卡片及新增至最後一欄的完成狀態。
+- Calendar 採本機時區的 Gregorian 行事曆，週一為首日，以英文顯示每日筆記及筆記活動。每日筆記由 FFI 開啟或在 `Unfiled` 建立。
+- 看板變更與每日筆記建立沿用既有的同步暫停及存檔流程，成功寫入後由核心套用五秒延遲同步排程。

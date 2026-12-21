@@ -1,9 +1,11 @@
 use leptos::prelude::*;
+use serde_json::json;
 use wasm_bindgen::JsCast;
 use web_sys::{Event, HtmlElement, HtmlInputElement, KeyboardEvent};
 
+use crate::bridge::invoke;
 use crate::state::{
-    App, Appearance, ImageFileNames, MAX_FONT_SIZE, MAX_PREVIEW_FONT_SIZE, MIN_FONT_SIZE,
+    App, Appearance, ImageFileNames, Mode, MAX_FONT_SIZE, MAX_PREVIEW_FONT_SIZE, MIN_FONT_SIZE,
 };
 use crate::sync_view::{modal, SyncSettingsPanel};
 
@@ -11,6 +13,7 @@ use crate::sync_view::{modal, SyncSettingsPanel};
 const TABS: &[(&str, &str)] = &[
     ("appearance", "Appearance"),
     ("editor", "Editor"),
+    ("vault", "Notes Folder"),
     ("sync", "Sync"),
 ];
 
@@ -29,6 +32,12 @@ pub(crate) fn SettingsButton(app: App) -> impl IntoView {
     let show: RwSignal<bool> = RwSignal::new(false);
     let selected: RwSignal<&'static str> = RwSignal::new(TABS[0].0);
     let dialog = modal(show);
+    Effect::new(move |_| {
+        if app.ready.get() && app.vault_location.with(Option::is_none) {
+            selected.set("vault");
+            show.set(true);
+        }
+    });
     view! {
         <button type="button" on:click=move |_| show.set(true)>"Settings"</button>
         <dialog node_ref=dialog class="sync-dialog" aria-labelledby="settings-title"
@@ -64,6 +73,10 @@ pub(crate) fn SettingsButton(app: App) -> impl IntoView {
             <div id="settings-panel-editor" role="tabpanel" aria-labelledby="settings-tab-editor"
                 tabindex="0" hidden=move || selected.get() != "editor">
                 <EditorSettings app=app/>
+            </div>
+            <div id="settings-panel-vault" role="tabpanel" aria-labelledby="settings-tab-vault"
+                tabindex="0" hidden=move || selected.get() != "vault">
+                <VaultSettings app=app/>
             </div>
             <div id="settings-panel-sync" role="tabpanel" aria-labelledby="settings-tab-sync"
                 tabindex="0" hidden=move || selected.get() != "sync">
@@ -110,6 +123,32 @@ fn AppearanceSettings(app: App) -> impl IntoView {
                 <option value="system">"System"</option>
                 <option value="light">"Light"</option>
                 <option value="dark">"Dark"</option>
+            </select>
+            <label for="settings-editor-font">"Editor Font"</label>
+            <input id="settings-editor-font" list="editor-fonts" placeholder="System Font"
+                prop:value=move || app.editor_prefs.with(|prefs| prefs.font_family.clone())
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.font_family = event_target_value(&event).trim().to_owned())/>
+            <datalist id="editor-fonts">
+                {["Arial", "Cascadia Mono", "Consolas", "Courier New", "Georgia", "Segoe UI", "Times New Roman"]
+                    .into_iter().map(|font| view! { <option value=font/> }).collect_view()}
+            </datalist>
+            <label for="settings-line-spacing">"Line Spacing"</label>
+            <select id="settings-line-spacing"
+                prop:value=move || app.editor_prefs.with(|prefs| prefs.line_spacing.to_string())
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.line_spacing = event_target_value(&event).parse().unwrap_or(1.6))>
+                <option value="1">"Standard"</option>
+                <option value="1.3">"Comfortable"</option>
+                <option value="1.6">"Loose"</option>
+            </select>
+            <label for="settings-limit-width">"Limit Line Width"</label>
+            <input id="settings-limit-width" type="checkbox"
+                prop:checked=move || app.editor_prefs.with(|prefs| prefs.limit_line_width)
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.limit_line_width = event_target_checked(&event))/>
+            <label for="settings-max-width">"Maximum Line Width (characters)"</label>
+            <select id="settings-max-width" disabled=move || !app.editor_prefs.with(|prefs| prefs.limit_line_width)
+                prop:value=move || app.editor_prefs.with(|prefs| prefs.max_line_width.to_string())
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.max_line_width = event_target_value(&event).parse().unwrap_or(80))>
+                {(60..=140).step_by(10).map(|width| view! { <option value=width.to_string()>{width}</option> }).collect_view()}
             </select>
             <label for="settings-font-size">"Editor Font Size"</label>
             <input id="settings-font-size" type="number" step="1"
@@ -161,6 +200,40 @@ fn AppearanceSettings(app: App) -> impl IntoView {
 fn EditorSettings(app: App) -> impl IntoView {
     view! {
         <div class="sync-fields">
+            <label for="settings-open-mode">"Open Notes in"</label>
+            <select id="settings-open-mode"
+                prop:value=move || app.editor_prefs.with(|prefs| if prefs.open_mode == Mode::Preview { "preview" } else { "edit" })
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.open_mode = if event_target_value(&event) == "preview" { Mode::Preview } else { Mode::Edit })>
+                <option value="edit">"Edit"</option>
+                <option value="preview">"Preview"</option>
+            </select>
+            <label for="settings-tab-width">"Tab Width (spaces)"</label>
+            <select id="settings-tab-width"
+                prop:value=move || app.editor_prefs.with(|prefs| prefs.tab_width.to_string())
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.tab_width = event_target_value(&event).parse().unwrap_or(4))>
+                {(1..=8).map(|width| view! { <option value=width.to_string()>{width}</option> }).collect_view()}
+            </select>
+            <label for="settings-autosave">"Autosave Delay (s)"</label>
+            <select id="settings-autosave"
+                prop:value=move || app.editor_prefs.with(|prefs| prefs.autosave_delay.to_string())
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.autosave_delay = event_target_value(&event).parse().unwrap_or(1.0))>
+                {(1..=20).map(|step| {
+                    let value = (step as f64 / 2.0).to_string();
+                    view! { <option value=value.clone()>{value}</option> }
+                }).collect_view()}
+            </select>
+            <label for="settings-smart-quotes">"Smart Quotes"</label>
+            <input id="settings-smart-quotes" type="checkbox"
+                prop:checked=move || app.editor_prefs.with(|prefs| prefs.smart_quotes)
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.smart_quotes = event_target_checked(&event))/>
+            <label for="settings-smart-dashes">"Smart Dashes"</label>
+            <input id="settings-smart-dashes" type="checkbox"
+                prop:checked=move || app.editor_prefs.with(|prefs| prefs.smart_dashes)
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.smart_dashes = event_target_checked(&event))/>
+            <label for="settings-spell-check">"Check Spelling"</label>
+            <input id="settings-spell-check" type="checkbox"
+                prop:checked=move || app.editor_prefs.with(|prefs| prefs.spell_check)
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.spell_check = event_target_checked(&event))/>
             <label for="settings-auto-pair">"Auto-Pair Brackets and Quotes"</label>
             <input id="settings-auto-pair" type="checkbox"
                 prop:checked=move || app.editor_prefs.with(|prefs| prefs.auto_pair)
@@ -216,6 +289,99 @@ fn EditorSettings(app: App) -> impl IntoView {
                 <option value="title">"Note Title"</option>
             </select>
         </div>
+        <h3>"Kanban"</h3>
+        <div class="sync-fields">
+            <label for="settings-kanban-auto-done">"Mark Cards Complete in the Last Column"</label>
+            <input id="settings-kanban-auto-done" type="checkbox"
+                prop:checked=move || app.editor_prefs.with(|prefs| prefs.kanban_auto_done)
+                on:change=move |event| app.set_editor_prefs(|prefs| prefs.kanban_auto_done = event_target_checked(&event))/>
+        </div>
+    }
+}
+
+#[component]
+fn VaultSettings(app: App) -> impl IntoView {
+    let message = RwSignal::new(None::<String>);
+    let paths = RwSignal::new(Vec::<String>::new());
+    let selected = RwSignal::new(std::collections::BTreeSet::<String>::new());
+    let scanned_location = RwSignal::new(None::<String>);
+    let disabled = move || !app.ready.get() || app.working.get() || app.vault_working.get();
+    view! {
+        <p>"Current Location"</p>
+        <p style="overflow-wrap: anywhere">{move || app.vault_location.get().unwrap_or_else(|| "No folder selected".into())}</p>
+        <p role="status">{move || app.warning.get()}</p>
+        <button type="button" disabled=disabled
+            on:click=move |_| app.vault_action(false, message)>"Change Notes Folder…"</button>
+        <h3>"Backup"</h3>
+        <button type="button" disabled=move || disabled() || app.vault_location.with(Option::is_none)
+            on:click=move |_| app.vault_action(true, message)>"Back Up…"</button>
+        <p>"Saves all notes, images, and Trash as a ZIP file. Sync settings aren’t included."</p>
+        <h3>"Images"</h3>
+        <button type="button" disabled=move || app.busy.get() || app.vault_location.with(Option::is_none)
+            on:click=move |_| {
+                paths.set(Vec::new());
+                selected.update(|items| items.clear());
+                app.run(move || async move {
+                    if !app.flush_tabs().await { return Ok(()); }
+                    let location = app.vault_location.get_untracked();
+                    let found: Vec<String> = invoke("unused_images", json!({})).await?;
+                    if app.vault_location.get_untracked() != location { return Ok(()); }
+                    scanned_location.set(location);
+                    message.set(found.is_empty().then(|| "No unused images found.".into()));
+                    paths.set(found);
+                    Ok(())
+                });
+            }>"Clean Up Unused Images…"</button>
+        <div hidden=move || paths.with(Vec::is_empty) || scanned_location.get() != app.vault_location.get()>
+            <p>"Select images to move to Trash"</p>
+            <button type="button" on:click=move |_| {
+                if selected.with_untracked(|items| items.len()) == paths.with_untracked(Vec::len) {
+                    selected.update(|items| items.clear());
+                } else {
+                    selected.set(paths.get_untracked().into_iter().collect());
+                }
+            }>{move || if selected.with(|items| items.len()) == paths.with(Vec::len) { "Deselect All" } else { "Select All" }}</button>
+            <div class="unused-images">
+                {move || paths.get().into_iter().map(|path| {
+                    let checked = path.clone();
+                    let change = path.clone();
+                    view! {
+                        <label><input type="checkbox" prop:checked=move || selected.with(|items| items.contains(&checked))
+                            on:change=move |event| selected.update(|items| {
+                                if event_target_checked(&event) { items.insert(change.clone()); }
+                                else { items.remove(&change); }
+                            })/>{path}</label>
+                    }
+                }).collect_view()}
+            </div>
+            <button type="button" on:click=move |_| {
+                paths.set(Vec::new());
+                selected.update(|items| items.clear());
+            }>"Cancel"</button>
+            <button type="button" disabled=move || app.busy.get() || selected.with(|items| items.is_empty())
+                on:click=move |_| {
+                    let chosen: Vec<_> = selected.get_untracked().into_iter().collect();
+                    app.run(move || async move {
+                        if scanned_location.get_untracked() != app.vault_location.get_untracked() {
+                            return Err(crate::bridge::io_error("The notes folder changed. Scan again."));
+                        }
+                        if !app.flush_tabs().await { return Ok(()); }
+                        invoke::<()>("trash_unused_images", json!({ "paths": chosen })).await?;
+                        message.set(Some(format!("Moved {} {} to Trash.", chosen.len(), if chosen.len() == 1 { "image" } else { "images" })));
+                        paths.set(Vec::new());
+                        selected.update(|items| items.clear());
+                        Ok(())
+                    });
+                }>{move || format!("Move to Trash ({})", selected.with(|items| items.len()))}</button>
+        </div>
+        <h3>"Reset"</h3>
+        <button type="button" disabled=move || app.busy.get()
+            on:click=move |_| {
+                if window().confirm_with_message("Reset all settings? This clears all settings, signs out of sync, and forgets your notes folder. Your notes stay in their folder and on the sync server. HamsterNut will quit; open it again to start over.").unwrap_or(false) {
+                    app.reset_settings();
+                }
+            }>"Reset All Settings…"</button>
+        <p role="status">{move || message.get()}</p>
     }
 }
 
@@ -227,13 +393,14 @@ mod tests {
     fn settings_navigation_wraps_between_available_tabs() {
         assert_eq!(TABS[0].0, "appearance");
         assert_eq!(TABS[1].0, "editor");
-        assert_eq!(TABS[2].0, "sync");
-        assert_eq!(next_tab(0, "ArrowLeft"), Some(2));
-        assert_eq!(next_tab(2, "ArrowRight"), Some(0));
+        assert_eq!(TABS[2].0, "vault");
+        assert_eq!(TABS[3].0, "sync");
+        assert_eq!(next_tab(0, "ArrowLeft"), Some(3));
+        assert_eq!(next_tab(3, "ArrowRight"), Some(0));
         assert_eq!(next_tab(0, "ArrowRight"), Some(1));
         assert_eq!(next_tab(1, "ArrowLeft"), Some(0));
         assert_eq!(next_tab(1, "Home"), Some(0));
-        assert_eq!(next_tab(0, "End"), Some(2));
+        assert_eq!(next_tab(0, "End"), Some(3));
         assert_eq!(next_tab(0, "Tab"), None);
     }
 }

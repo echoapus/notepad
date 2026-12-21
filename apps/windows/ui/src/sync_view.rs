@@ -18,10 +18,12 @@ pub(crate) fn SyncBar(app: App) -> impl IntoView {
 
     view! {
         <footer class="status sync-status" aria-label="Sync status" hidden=move || {
-            !sync.pending.with(Option::is_some) && sync.pending_error().is_none() && count.get() == 0
+            !sync.running() && !sync.pending.with(Option::is_some) && sync.pending_error().is_none() && count.get() == 0
         }>
-            <span role="status">{move || {
-                if sync.pending.with(Option::is_some) {
+            <span role="status" title=move || sync.status()>{move || {
+                if sync.running() {
+                    Some(sync.short_status())
+                } else if sync.pending.with(Option::is_some) {
                     Some("Sync paused. Review pending deletions.".to_owned())
                 } else {
                     sync.pending_error()
@@ -240,7 +242,7 @@ pub(crate) fn SyncSettingsPanel(app: App, show: RwSignal<bool>) -> impl IntoView
     };
 
     view! {
-        <fieldset disabled=move || !app.ready.get() || app.busy.get()>
+        <fieldset disabled=move || !app.ready.get() || app.vault_location.with(Option::is_none) || app.busy.get()>
             <div class="sync-fields">
                 <label for="sync-method">"Sync Method"</label>
                 <select id="sync-method" prop:value=move || method.get()
@@ -326,7 +328,7 @@ pub(crate) fn SyncSettingsPanel(app: App, show: RwSignal<bool>) -> impl IntoView
             {move || sync.last_sync_text().map(|text| format!(" · {text}"))}
         </p>
         <div class="dialog-actions">
-            <button type="button" disabled=move || !app.ready.get() || app.busy.get() || !sync.enabled()
+            <button type="button" disabled=move || !app.ready.get() || app.vault_location.with(Option::is_none) || app.busy.get() || !sync.enabled()
                 on:click=move |_| sync.request(app)>"Sync Now"</button>
         </div>
     }

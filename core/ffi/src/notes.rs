@@ -37,7 +37,6 @@ pub struct NoteSummary {
     pub created: String,
     pub modified_unix: i64,
     pub is_kanban: bool,
-    pub is_todo: bool,
     pub daily: String,
     pub is_pinned: bool,
     pub excerpt: String,
@@ -190,6 +189,11 @@ impl NotepadCore {
             notes,
             skipped: skipped.into_iter().map(SkippedFile::from).collect(),
         })
+    }
+
+    pub fn windows_incompatible_paths(&self) -> Result<Vec<String>, CoreError> {
+        let root = self.lock()?.vault.root().to_path_buf();
+        Ok(notepad_sync::windows_incompatible_paths(&root)?)
     }
 
     pub fn create_notebook(&self, title: String) -> Result<NotebookInfo, CoreError> {
@@ -827,7 +831,6 @@ fn note_summary(vault: &Vault, note: &Note) -> NoteSummary {
         created: note.created.clone(),
         modified_unix: unix_seconds(note.modified),
         is_kanban,
-        is_todo: notepad_todo::is_todo_list(&note.text),
         daily: notepad_todo::daily_date(&note.text).unwrap_or_default(),
         is_pinned: note.is_pinned,
         excerpt: if is_kanban {
@@ -856,7 +859,6 @@ fn summary_from_entry(entry: &Entry, notebook: String) -> NoteSummary {
         created: entry.created.clone(),
         modified_unix: entry.modified.div_euclid(1_000),
         is_kanban: entry.is_kanban,
-        is_todo: entry.is_todo,
         daily: entry.daily.clone(),
         is_pinned: entry.is_pinned,
         excerpt: entry.excerpt.clone(),

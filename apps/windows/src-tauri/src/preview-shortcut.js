@@ -39,6 +39,9 @@ function handleLink(event) {
         if (id.length === 26 && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)) {
             window.parent.postMessage({ openNote: id }, '*');
         }
+    } else if ((event.type === 'click' || event.button === 1) &&
+        ['http:', 'https:', 'mailto:'].includes(link.protocol) && link.origin !== page.origin) {
+        window.parent.postMessage({ openExternal: link.href }, '*');
     }
 }
 

@@ -818,6 +818,34 @@ fn remote_operations_leave_the_vault_unlocked() {
 }
 
 #[test]
+fn remote_deletion_after_listing_requires_a_new_deletion_check() {
+    let pair = Fixture::new();
+    let id = pair.seed("original\n");
+    let path = format!("{id}.md");
+    let mut remote = CheckedRemote::new(&pair.remote, &pair.a);
+    remote.on_request = Box::new(|operation, requested| {
+        if operation == "get" && requested == path {
+            pair.remote.delete(&path, None).unwrap();
+        }
+    });
+
+    let limit = DeletionLimit::default();
+    assert!(matches!(
+        sync_with(&pair.a, &remote, Deletions::Ask, limit),
+        Err(Error::Changed(changed)) if changed == path
+    ));
+    assert!(pair.a.root().join(&path).exists());
+    assert!(matches!(
+        sync_with(&pair.a, &pair.remote, Deletions::Ask, limit),
+        Err(Error::MassDeletion {
+            remote_missing: 1,
+            ..
+        })
+    ));
+    assert!(pair.a.root().join(&path).exists());
+}
+
+#[test]
 fn an_edit_during_download_is_read_before_merging() {
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     let pair = Fixture::new();
@@ -1959,4 +1987,28 @@ fn case_rename_planner_rejects_a_case_temp_as_the_destination() {
         plan_case_renames(&base, &remote, &base),
         Err(Error::Invalid(message)) if message.starts_with("paths differ only by case: ")
     ));
+}
+
+#[test]
+#[cfg(not(windows))]
+fn windows_incompatible_paths_lists_invalid_names_sorted() {
+    let temp = tempdir().unwrap();
+    fs::write(temp.path().join("ok.md"), b"ok").unwrap();
+    fs::write(temp.path().join("con.md"), b"bad").unwrap();
+    fs::write(temp.path().join("a."), b"bad").unwrap();
+    fs::write(temp.path().join("a:b.md"), b"bad").unwrap();
+    fs::create_dir_all(temp.path().join("bad:dir")).unwrap();
+    fs::write(temp.path().join("bad:dir").join("inside.md"), b"bad").unwrap();
+    fs::create_dir_all(temp.path().join(".notepad")).unwrap();
+    fs::write(temp.path().join(".notepad").join("nul"), b"ignored").unwrap();
+
+    assert_eq!(
+        crate::windows_incompatible_paths(temp.path()).unwrap(),
+        vec![
+            "a.".to_string(),
+            "a:b.md".to_string(),
+            "bad:dir".to_string(),
+            "con.md".to_string(),
+        ]
+    );
 }

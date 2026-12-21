@@ -89,7 +89,7 @@ final class NoteListDataTests: XCTestCase {
     ) -> NoteSummary {
         NoteSummary(
             id: id, title: title, notebook: notebook, path: "\(id).md", created: "",
-            modifiedUnix: modified, isKanban: kanban, isTodo: false, daily: "", isPinned: pinned, excerpt: ""
+            modifiedUnix: modified, isKanban: kanban, daily: "", isPinned: pinned, excerpt: ""
         )
     }
 }

@@ -1,5 +1,6 @@
 uniffi::setup_scaffolding!();
 
+mod daily;
 mod editor;
 mod kanban;
 mod notes;
@@ -7,7 +8,6 @@ mod preview;
 mod sync;
 #[cfg(test)]
 mod tests;
-mod todo;
 mod watch;
 
 pub use editor::*;
@@ -15,7 +15,6 @@ pub use kanban::*;
 pub use notes::*;
 pub use preview::*;
 pub use sync::*;
-pub use todo::*;
 pub use watch::VaultListener;
 
 #[derive(uniffi::Error, thiserror::Error, Debug)]

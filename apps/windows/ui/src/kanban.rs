@@ -6,13 +6,17 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::DragEvent;
 
-use crate::bridge::{invoke, io_error};
+use crate::bridge::{add_note_card, create_linked_note_card, invoke, io_error};
 use crate::state::App;
 
 const DEFAULT_COLUMNS: &str = "To Do\nIn Progress\nDone";
+const NOTE_DRAG_TYPE: &str = "application/x-notepad-note";
 
 pub(crate) fn new_board(app: App, notebook: String) {
-    if app.ready.get_untracked() && !app.busy.get_untracked() {
+    if app.ready.get_untracked()
+        && app.vault_location.with_untracked(Option::is_some)
+        && !app.busy.get_untracked()
+    {
         app.new_board_notebook.set(Some(notebook));
     }
 }
@@ -140,6 +144,8 @@ struct BoardActions {
     expected: StoredValue<String>,
     disabled: Signal<bool>,
     drag: RwSignal<Option<Drag>>,
+    note_drag: RwSignal<bool>,
+    note_drag_depth: RwSignal<u32>,
     hovered_slot: RwSignal<Option<(u32, u32)>>,
 }
 
@@ -165,9 +171,71 @@ impl BoardActions {
             }
             invoke(
                 "change_board",
-                json!({ "id": id, "expected": expected, "edit": edit }),
+                json!({
+                    "id": id,
+                    "expected": expected,
+                    "edit": edit,
+                    "auto_done": app.editor_prefs.with_untracked(|prefs| prefs.kanban_auto_done),
+                }),
             )
             .await
+        });
+    }
+
+    fn add_note_card(self, note_id: String, column: u32, slot: Option<u32>) {
+        let app = self.app;
+        let (Some(id), Some(expected), Some(disabled)) = (
+            self.id.try_get_value(),
+            self.expected.try_get_value(),
+            self.disabled.try_get_untracked(),
+        ) else {
+            app.error
+                .set(Some("This board has changed. Try again.".into()));
+            return;
+        };
+        if disabled || note_id.is_empty() || id == note_id {
+            return;
+        }
+        app.run(move || async move {
+            if !app.flush(vec![id.clone()]).await {
+                return Ok(());
+            }
+            add_note_card(
+                id,
+                expected,
+                note_id,
+                column,
+                slot,
+                app.editor_prefs
+                    .with_untracked(|prefs| prefs.kanban_auto_done),
+            )
+            .await
+        });
+    }
+
+    fn create_linked_note(self, column: u32, index: u32, title: String) {
+        let title = title.trim().to_owned();
+        if title.is_empty() {
+            return;
+        }
+        let app = self.app;
+        let (Some(id), Some(expected), Some(disabled)) = (
+            self.id.try_get_value(),
+            self.expected.try_get_value(),
+            self.disabled.try_get_untracked(),
+        ) else {
+            app.error
+                .set(Some("This board has changed. Try again.".into()));
+            return;
+        };
+        if disabled {
+            return;
+        }
+        app.run(move || async move {
+            if !app.flush(vec![id.clone()]).await {
+                return Ok(());
+            }
+            create_linked_note_card(id, expected, column, index, title).await
         });
     }
 
@@ -183,7 +251,38 @@ impl BoardActions {
 
     fn end_drag(self) {
         self.drag.set(None);
+        self.note_drag_depth.set(0);
+        if self.note_drag.get_untracked() {
+            self.note_drag.set(false);
+        }
         self.hovered_slot.set(None);
+    }
+
+    fn enter_note_drag(self, event: DragEvent) {
+        if self.disabled.get_untracked()
+            || self.drag.get_untracked().is_some()
+            || !has_note_drag(&event)
+        {
+            return;
+        }
+        let depth = self.note_drag_depth.get_untracked().saturating_add(1);
+        self.note_drag_depth.set(depth);
+        if !self.note_drag.get_untracked() {
+            self.note_drag.set(true);
+        }
+    }
+
+    fn leave_note_drag(self) {
+        let depth = self.note_drag_depth.get_untracked();
+        if depth == 0 {
+            return;
+        }
+        let next = depth - 1;
+        self.note_drag_depth.set(next);
+        if next == 0 {
+            self.note_drag.set(false);
+            self.hovered_slot.set(None);
+        }
     }
 
     fn allow_drop(self, event: DragEvent, card_slot: Option<(u32, u32)>) {
@@ -196,14 +295,24 @@ impl BoardActions {
                 Some((column, slot)),
             ) => card_insert_index(from_column, from_index, column, slot).is_some(),
             (Some(Drag::Column(_)), None) => true,
+            (None, _) => has_note_drag(&event),
             _ => false,
         };
         if self.disabled.get_untracked() || !accepts {
             return;
         }
         event.prevent_default();
+        event.stop_propagation();
         if let Some(data) = event.data_transfer() {
             data.set_drop_effect("move");
+        }
+        if self.drag.get_untracked().is_none() {
+            if self.note_drag_depth.get_untracked() == 0 {
+                self.note_drag_depth.set(1);
+            }
+            if !self.note_drag.get_untracked() {
+                self.note_drag.set(true);
+            }
         }
         if self.hovered_slot.get_untracked() != card_slot {
             self.hovered_slot.set(card_slot);
@@ -211,9 +320,14 @@ impl BoardActions {
     }
 
     fn drop_at(self, event: DragEvent, column: u32, slot: Option<u32>) {
-        let edit = match (self.drag.get_untracked(), slot) {
+        match (self.drag.get_untracked(), slot) {
             (Some(Drag::Column(from)), None) => {
-                (from != column).then_some(BoardEdit::MoveColumn { from, to: column })
+                event.prevent_default();
+                event.stop_propagation();
+                self.end_drag();
+                if from != column {
+                    self.apply(BoardEdit::MoveColumn { from, to: column });
+                }
             }
             (
                 Some(Drag::Card {
@@ -221,23 +335,46 @@ impl BoardActions {
                     index: from_index,
                 }),
                 Some(slot),
-            ) => card_insert_index(from_column, from_index, column, slot).map(|to_index| {
-                BoardEdit::MoveCard {
-                    from_column,
-                    from_index,
-                    to_column: column,
-                    to_index,
+            ) => {
+                let edit =
+                    card_insert_index(from_column, from_index, column, slot).map(|to_index| {
+                        BoardEdit::MoveCard {
+                            from_column,
+                            from_index,
+                            to_column: column,
+                            to_index,
+                        }
+                    });
+                event.prevent_default();
+                event.stop_propagation();
+                self.end_drag();
+                if let Some(edit) = edit {
+                    self.apply(edit);
                 }
-            }),
-            _ => return,
-        };
-        event.prevent_default();
-        event.stop_propagation();
-        self.end_drag();
-        if let Some(edit) = edit {
-            self.apply(edit);
+            }
+            (None, slot) if has_note_drag(&event) => {
+                event.prevent_default();
+                event.stop_propagation();
+                self.end_drag();
+                let Some(note_id) = event
+                    .data_transfer()
+                    .and_then(|data| data.get_data(NOTE_DRAG_TYPE).ok())
+                else {
+                    return;
+                };
+                self.add_note_card(note_id, column, slot);
+            }
+            _ => {}
         }
     }
+}
+
+fn has_note_drag(event: &DragEvent) -> bool {
+    event.data_transfer().is_some_and(|data| {
+        data.types()
+            .iter()
+            .any(|kind| kind.as_string().as_deref() == Some(NOTE_DRAG_TYPE))
+    })
 }
 
 fn card_insert_index(from_column: u32, from_index: u32, to_column: u32, slot: u32) -> Option<u32> {
@@ -271,6 +408,8 @@ fn BoardContents(
         expected,
         disabled,
         drag: RwSignal::new(None),
+        note_drag: RwSignal::new(false),
+        note_drag_depth: RwSignal::new(0),
         hovered_slot: RwSignal::new(None),
     };
     let destinations = StoredValue::new(
@@ -281,7 +420,10 @@ fn BoardContents(
     );
     let count = columns.len() as u32;
     view! {
-        <div class="kanban">
+        <div class="kanban"
+            on:dragenter=move |event| actions.enter_note_drag(event)
+            on:dragleave=move |_| actions.leave_note_drag()
+            on:drop=move |_| actions.end_drag()>
             {columns.into_iter().enumerate().map(|(index, column)| {
                 let index = index as u32;
                 let card_count = column.cards.len() as u32;
@@ -324,10 +466,12 @@ fn BoardContents(
                             }).collect_view()}
                             {card_drop_zone(actions, index, card_count)}
                         </ol>
-                        <button type="button" disabled=move || disabled.get()
-                            on:click=move |_| app.ask("New card", "", "Add Card", move |text| {
-                                actions.apply(BoardEdit::AddCard { column: index, text });
-                            })>"Add Card"</button>
+                        <div class="feature-actions">
+                            <button type="button" disabled=move || disabled.get()
+                                on:click=move |_| app.ask("New card", "", "Add Card", move |text| {
+                                    actions.apply(BoardEdit::AddCard { column: index, text });
+                                })>"Add Card"</button>
+                        </div>
                     </section>
                 }
             }).collect_view()}
@@ -343,11 +487,11 @@ fn card_drop_zone(actions: BoardActions, column: u32, slot: u32) -> impl IntoVie
     let target = Some((column, slot));
     view! {
         <li class="board-card-gap" aria-hidden="true"
-            class:dragging=move || !actions.disabled.get() && matches!(
+            class:dragging=move || !actions.disabled.get() && (actions.note_drag.get() || matches!(
                 actions.drag.get(),
                 Some(Drag::Card { column: from_column, index: from_index })
                     if card_insert_index(from_column, from_index, column, slot).is_some()
-            )
+            ))
             class:drop-target=move || actions.hovered_slot.get() == target
             on:dragover=move |event| actions.allow_drop(event, target)
             on:dragleave=move |_| {
@@ -419,6 +563,10 @@ fn board_card(
                     on:click=move |_| app.ask("Edit card", &text.get_value(), "Save", move |text| {
                         actions.apply(BoardEdit::EditCard { column, index, text });
                     })>"Edit"</button>
+                <button type="button" disabled=move || disabled.get()
+                    on:click=move |_| app.ask("New linked note", "", "Add Note", move |title| {
+                        actions.create_linked_note(column, index, title);
+                    })>"Add Linked Note…"</button>
                 <button type="button" disabled=move || disabled.get()
                     on:click=move |_| app.confirm(
                         "Delete card?",

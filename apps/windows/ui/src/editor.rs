@@ -17,7 +17,8 @@ use crate::bridge::{
     show_preview_heading,
 };
 use crate::editor_keys::{
-    byte_offset, key_edit, link_edit, link_paste, link_query, link_titles, pair_edit,
+    byte_offset, in_inline_code, key_edit, link_edit, link_paste, link_query, link_titles,
+    open_fence, pair_edit,
 };
 use crate::editor_text::{utf16_len, EditorText};
 use crate::sidebar::focus_left;
@@ -55,7 +56,18 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
     let displayed_text = StoredValue::new(String::new());
     let pending_selection = StoredValue::new(None::<(bool, u32, u32)>);
     let overlay = NodeRef::<html::Pre>::new();
-    let spans = RwSignal::new(None::<(String, String, Vec<StyledSpan>)>);
+    let spans = RwSignal::new(None::<(String, String, HighlightResult)>);
+    let find_open = RwSignal::new(false);
+    let replace_open = RwSignal::new(false);
+    let find_query = RwSignal::new(String::new());
+    let replacement = RwSignal::new(String::new());
+    let match_case = RwSignal::new(false);
+    let find_input = NodeRef::<html::Input>::new();
+    let languages = RwSignal::new(Vec::<(String, String)>::new());
+    let language_picker = RwSignal::new(false);
+    let language_target = StoredValue::new(None::<(String, u32)>);
+    let code_language =
+        RwSignal::new(crate::bridge::load::<String>("notepad.code-language").unwrap_or_default());
     let preview_page: RwSignal<Option<(String, PreviewStyle)>> = RwSignal::new(None);
     let preview_ready = RwSignal::new(false);
     let backlinks = RwSignal::new(Vec::<NoteSummary>::new());
@@ -246,7 +258,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                     && app.theme_id.get_untracked() == theme_id
                 {
                     match result {
-                        Ok(result) => spans.set(Some((value, theme_id, result.spans))),
+                        Ok(result) => spans.set(Some((value, theme_id, result))),
                         Err(error) => app.report(error),
                     }
                 }
@@ -367,6 +379,123 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
         });
     });
 
+    let find_next = move |backward: bool| {
+        let Some(editor) = textarea.get_untracked() else {
+            return;
+        };
+        let matches = find_matches(
+            &editor.value(),
+            &find_query.get_untracked(),
+            match_case.get_untracked(),
+        );
+        let (start, end) = selection(&editor);
+        let found = if backward {
+            matches
+                .iter()
+                .rev()
+                .find(|range| range.1 <= start)
+                .or_else(|| matches.last())
+        } else {
+            matches
+                .iter()
+                .find(|range| range.0 >= end)
+                .or_else(|| matches.first())
+        };
+        if let Some(&(start, end)) = found {
+            if let Some(layer) = overlay.get_untracked() {
+                reveal_offset(&editor, &layer, start);
+            }
+            let _ = editor.set_selection_range(start, end);
+            cursor.set((start, end));
+        }
+    };
+    let replace_matches = move |all: bool| {
+        if app.editor_locked() || composing.get_untracked() {
+            return;
+        }
+        let Some(editor) = textarea.get_untracked() else {
+            return;
+        };
+        let value = editor.value();
+        let matches = find_matches(
+            &value,
+            &find_query.get_untracked(),
+            match_case.get_untracked(),
+        );
+        let replacement = replacement.get_untracked();
+        let (start, end, new_text) = if all {
+            let Some(&(first, _)) = matches.first() else {
+                return;
+            };
+            let last = matches.last().unwrap().1;
+            let result = replace_all_text(&value, &matches, &replacement);
+            (first, last, result)
+        } else {
+            let (start, end) = selection(&editor);
+            if !matches.contains(&(start, end)) {
+                find_next(false);
+                return;
+            }
+            (start, end, replacement)
+        };
+        let caret = start + utf16_len(&new_text);
+        note_id.with_value(|id| {
+            apply_edit(
+                app,
+                id,
+                &editor,
+                TextEdit {
+                    start,
+                    end,
+                    new_text,
+                    sel_start: caret,
+                    sel_end: caret,
+                },
+            )
+        });
+        if !all {
+            find_next(false);
+        }
+    };
+    Effect::new(move |_| {
+        if find_open.get() {
+            if let Some(input) = find_input.get() {
+                let _ = input.focus();
+                input.select();
+            }
+        }
+    });
+    // The overlay uses the same layout as the textarea, including wrapped code lines.
+    Effect::new(move |_| {
+        let result = spans.get();
+        let value = text.get();
+        let theme = app.theme_id.get();
+        let shown = properties.get();
+        app.editor_prefs.track();
+        app.font_size.track();
+        let Some(layer) = overlay.get() else {
+            return;
+        };
+        let mapping = EditorText::new(&value, shown);
+        let boxes = result
+            .filter(|(highlighted, id, _)| highlighted == &value && id == &theme)
+            .map(|(_, _, result)| {
+                result
+                    .code_boxes
+                    .into_iter()
+                    .map(|code| {
+                        json!({
+                            "start": mapping.to_visible(code.start),
+                            "end": mapping.to_visible(code.end),
+                            "background": code.background,
+                            "border": code.border,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        bridge::draw_code_boxes(&layer, &serde_json::to_string(&boxes).unwrap_or_default());
+    });
     let sync_scroll = move || {
         if let (Some(editor), Some(layer)) = (textarea.get_untracked(), overlay.get_untracked()) {
             layer.set_scroll_top(editor.scroll_top());
@@ -746,16 +875,61 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             .map(format_button)
             .collect_view()
     };
+    let current_box = move || {
+        let value = text.get();
+        let mapping = EditorText::new(&value, properties.get());
+        let caret = mapping.to_full(cursor.get().0);
+        spans.with(|result| {
+            result
+                .as_ref()
+                .filter(|(highlighted, theme, _)| {
+                    highlighted == &value && theme == &app.theme_id.get()
+                })
+                .and_then(|(_, _, result)| {
+                    result
+                        .code_boxes
+                        .iter()
+                        .find(|code| code.start <= caret && caret <= code.end)
+                })
+                .map(|code| {
+                    (
+                        mapping.to_visible(code.start),
+                        if code.is_mermaid {
+                            "mermaid".into()
+                        } else {
+                            code.language.clone().unwrap_or_default()
+                        },
+                    )
+                })
+        })
+    };
+    let choose_language = move |existing: bool| {
+        if existing {
+            let Some((start, language)) = untrack(current_box) else {
+                return;
+            };
+            let Some(editor) = textarea.get_untracked() else {
+                return;
+            };
+            language_target.set_value(Some((editor.value(), start)));
+            code_language.set(language);
+        } else {
+            language_target.set_value(None);
+            code_language.set(crate::bridge::load("notepad.code-language").unwrap_or_default());
+        }
+        language_picker.set(true);
+        if languages.with_untracked(Vec::is_empty) {
+            spawn_local(async move {
+                match invoke("list_languages", json!({})).await {
+                    Ok(items) => languages.set(items),
+                    Err(error) => app.report(error),
+                }
+            });
+        }
+    };
     let insert_buttons = move || {
         [
             ("Table", "", FormatCommand::Table { rows: 2, cols: 2 }),
-            (
-                "Code Block",
-                "Ctrl+Shift+C",
-                FormatCommand::CodeBlock {
-                    language: String::new(),
-                },
-            ),
             ("Mermaid", "", FormatCommand::Mermaid),
         ]
         .into_iter()
@@ -772,6 +946,11 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
             )))>
             <header class="editor-tools">
                 <button type="button" on:click=move |_| open_outline()>"Outline"</button>
+                <button type="button" hidden=move || preview.get() || current_box().is_none()
+                    disabled=move || app.editor_locked() || composing.get()
+                    on:click=move |_| choose_language(true)>"Code Block Language…"</button>
+                <button type="button" hidden=move || preview.get() aria-keyshortcuts="Control+F"
+                    on:click=move |_| find_open.set(true)>"Find"</button>
                 <button type="button" aria-keyshortcuts="Control+P"
                     disabled=move || app.busy.get()
                     aria-pressed=move || preview.get().to_string()
@@ -815,6 +994,8 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                 on:change=move |event| insert_image(app, note_id.get_value(), textarea, &event)/>
                         </label>
                         {insert_buttons()}
+                        <button type="button" disabled=move || app.editor_locked() || composing.get()
+                            on:click=move |_| choose_language(false)>"Code Block…"</button>
                     </div>
                     <details class="editor-menu-format" hidden=move || preview.get()>
                         <summary>"Format"</summary>
@@ -877,13 +1058,123 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                         hide_format();
                     }
                 }>
-                <div class="editor-column">
+                <div class="editor-column"
+                    style=move || app.editor_prefs.with(|prefs| format!(
+                        "--editor-family:{};--editor-line-spacing:{};--editor-tab-width:{};--editor-max-width:{}",
+                        editor_font_css(&prefs.font_family), prefs.line_spacing, prefs.tab_width,
+                        if prefs.limit_line_width { format!("calc({}ch + 2 * var(--editor-gutter) + 1rem)", prefs.max_line_width) } else { "none".into() }
+                    ))
+                    on:keydown=move |event: KeyboardEvent| {
+                        if event.is_composing() || event.key_code() == 229 { return; }
+                        let key = event.key().to_ascii_lowercase();
+                        if event.ctrl_key() && !event.alt_key() && !event.meta_key() && matches!(key.as_str(), "f" | "h") {
+                            if preview.get_untracked() { return; }
+                            event.prevent_default();
+                            event.stop_propagation();
+                            replace_open.set(key == "h");
+                            find_open.set(true);
+                            if let Some(input) = find_input.get_untracked() {
+                                let _ = input.focus();
+                                input.select();
+                            }
+                        } else if key == "f3" {
+                            if preview.get_untracked() { return; }
+                            event.prevent_default();
+                            event.stop_propagation();
+                            if find_query.with_untracked(String::is_empty) {
+                                find_open.set(true);
+                            } else {
+                                find_next(event.shift_key());
+                            }
+                        } else if key == "escape" && language_picker.get_untracked() {
+                            event.prevent_default();
+                            event.stop_propagation();
+                            language_picker.set(false);
+                            if let Some(editor) = textarea.get_untracked() { let _ = editor.focus(); }
+                        } else if key == "escape" && find_open.get_untracked() {
+                            event.prevent_default();
+                            event.stop_propagation();
+                            find_open.set(false);
+                            if let Some(editor) = textarea.get_untracked() { let _ = editor.focus(); }
+                        }
+                    }>
+                    <div class="find-bar" hidden=move || preview.get() || !find_open.get()>
+                        <input node_ref=find_input type="search" aria-label="Find" placeholder="Find"
+                            prop:value=move || find_query.get()
+                            on:input=move |event| find_query.set(event_target_value(&event))
+                            on:keydown=move |event: KeyboardEvent| {
+                                if event.key() == "Enter" {
+                                    event.prevent_default();
+                                    find_next(event.shift_key());
+                                }
+                            }/>
+                        <span role="status">{move || {
+                            if !find_open.get() || find_query.with(String::is_empty) { return String::new(); }
+                            let value = text.get();
+                            let mapping = EditorText::new(&value, properties.get());
+                            let count = find_matches(&mapping.visible(), &find_query.get(), match_case.get()).len();
+                            format!("{count} {}", if count == 1 { "match" } else { "matches" })
+                        }}</span>
+                        <button type="button" on:click=move |_| find_next(true)>"Previous"</button>
+                        <button type="button" on:click=move |_| find_next(false)>"Next"</button>
+                        <label><input type="checkbox" prop:checked=move || match_case.get()
+                            on:change=move |event| match_case.set(event_target_checked(&event))/>"Match Case"</label>
+                        <button type="button" on:click=move |_| replace_open.update(|open| *open = !*open)>"Replace"</button>
+                        <button type="button" on:click=move |_| {
+                            find_open.set(false);
+                            if let Some(editor) = textarea.get_untracked() { let _ = editor.focus(); }
+                        }>"Close"</button>
+                        <div class="replace-bar" hidden=move || !replace_open.get()>
+                            <input aria-label="Replace with" placeholder="Replace with"
+                                prop:value=move || replacement.get()
+                                on:input=move |event| replacement.set(event_target_value(&event))/>
+                            <button type="button" disabled=move || app.editor_locked()
+                                on:click=move |_| replace_matches(false)>"Replace"</button>
+                            <button type="button" disabled=move || app.editor_locked()
+                                on:click=move |_| replace_matches(true)>"Replace All"</button>
+                        </div>
+                    </div>
+                    <div class="find-bar" hidden=move || preview.get() || !language_picker.get()>
+                        <label for="code-language">"Choose a Language"</label>
+                        <select id="code-language" prop:value=move || code_language.get()
+                            on:change=move |event| code_language.set(event_target_value(&event))>
+                            <option value="">"Plain Text (No Language)"</option>
+                            {move || {
+                                let token = code_language.get();
+                                if token.is_empty() || languages.with(|items| items.iter().any(|(_, known)| known == &token)) {
+                                    None
+                                } else {
+                                    Some(view! { <option value=token.clone() selected=true>{token}</option> })
+                                }
+                            }}
+                            {move || languages.get().into_iter().map(|(name, token)| view! {
+                                <option value=token.clone() selected=move || code_language.get() == token>{name}</option>
+                            }).collect_view()}
+                        </select>
+                        <button type="button" on:click=move |_| {
+                            language_picker.set(false);
+                            let language = code_language.get_untracked();
+                            if let Err(error) = crate::bridge::store("notepad.code-language", &language) { app.report(error); }
+                            if let Some((snapshot, start)) = language_target.get_value() {
+                                if let Some(editor) = textarea.get_untracked() {
+                                    if editor.value() == snapshot && !app.editor_locked() && !composing.get_untracked() {
+                                        if let Some(edit) = language_token_edit(&snapshot, start, &language, selection(&editor)) {
+                                            note_id.with_value(|id| apply_edit(app, id, &editor, edit));
+                                        }
+                                    }
+                                }
+                            } else {
+                                apply(FormatCommand::CodeBlock { language });
+                            }
+                        }>{move || if language_picker.get() && language_target.with_value(Option::is_some) { "Apply" } else { "Insert" }}</button>
+                        <button type="button" on:click=move |_| language_picker.set(false)>"Cancel"</button>
+                    </div>
                     <input class="editor-title" type="text" node_ref=title_input
                         data-note-id=note_id.get_value()
                         prop:value=untrack(tab).map_or_else(String::new, |tab| {
                             tab.title_draft.map_or(tab.summary.title, |draft| draft.value)
                         })
-                        aria-label="Note title" autocomplete="off" spellcheck="false"
+                        aria-label="Note title" autocomplete="off" spellcheck=move || app.editor_prefs.with(|prefs| prefs.spell_check).to_string()
                         readonly=move || app.busy.get()
                         hidden=move || focused_title.with(Option::is_none)
                             && tab().is_some_and(|tab| tab.title_draft.is_none())
@@ -933,7 +1224,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                 let theme_id = app.theme_id.get();
                                 let pieces = spans.with(|current| match current {
                                     Some((highlighted, theme, spans)) if *highlighted == value && *theme == theme_id => {
-                                        highlight_pieces(&mapping, spans)
+                                        highlight_pieces(&mapping, &spans.spans)
                                     }
                                     _ => vec![(String::new(), mapping.visible().into_owned())],
                                 });
@@ -947,7 +1238,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                 <textarea node_ref=textarea data-note-properties=shown.then_some("")
                                     aria-label="Markdown editor"
                                     aria-description="After selecting text, press Tab to reach formatting. Inside code blocks, Tab indents. Press Escape, then Tab to move focus."
-                                    spellcheck="false" wrap="soft"
+                                    spellcheck=move || app.editor_prefs.with(|prefs| prefs.spell_check).to_string() wrap="soft"
                                     prop:value=EditorText::new(&text.get_untracked(), shown).visible().into_owned()
                                     readonly=move || app.editor_locked()
                                     on:paste=paste
@@ -1078,13 +1369,18 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                         }
                                         if let Some(command) = shortcut(&event) {
                                             event.prevent_default();
-                                            apply(command);
+                                            if matches!(command, FormatCommand::CodeBlock { .. }) {
+                                                choose_language(false);
+                                            } else {
+                                                apply(command);
+                                            }
                                         } else if !event.meta_key() && ((!event.ctrl_key() && !event.alt_key()) || event.get_modifier_state("AltGraph")) {
                                             if let Some(editor) = textarea.get_untracked() {
                                                 let (start, end) = selection(&editor);
                                                 let value = editor.value();
                                                 let prefs = app.editor_prefs.get_untracked();
-                                                let pair = if prefs.auto_pair {
+                                                let smart = smart_edit(&value, start, end, &key, prefs.smart_quotes, prefs.smart_dashes);
+                                                let pair = if prefs.auto_pair && smart.is_none() {
                                                     let caret = inserted_pair.with_value(|pair| {
                                                         pair.as_ref().filter(|(_, text)| text == &value).map(|(caret, _)| *caret)
                                                     });
@@ -1095,7 +1391,7 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                                 let inserted = pair.as_ref().is_some_and(|edit| {
                                                     edit.start == edit.end && edit.new_text.len() == 2
                                                 });
-                                                if let Some(edit) = pair.or_else(|| key_edit(&value, start, end, &key, event.shift_key(), prefs.continue_lists)) {
+                                                if let Some(edit) = smart.or(pair).or_else(|| key_edit(&value, start, end, &key, event.shift_key(), prefs.continue_lists, prefs.tab_width)) {
                                                     event.prevent_default();
                                                     inserted_pair.set_value(None);
                                                     note_id.with_value(|id| apply_edit(app, id, &editor, edit));
@@ -1342,6 +1638,191 @@ fn selection_key(key: &str, shift: bool, ctrl: bool) -> bool {
             ))
 }
 
+fn editor_font_css(family: &str) -> String {
+    if family.is_empty() {
+        return "system-ui".into();
+    }
+    // Encode the family as a CSS string even when the user enters punctuation.
+    let escaped: String = family
+        .chars()
+        .map(|ch| format!("\\{:x} ", ch as u32))
+        .collect();
+    format!("\"{escaped}\", system-ui")
+}
+
+fn find_matches(text: &str, query: &str, match_case: bool) -> Vec<(u32, u32)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let query = if match_case {
+        query.to_owned()
+    } else {
+        query.chars().flat_map(char::to_lowercase).collect()
+    };
+    let mut matches = Vec::new();
+    let mut offset = 0;
+    let mut next = 0;
+    for (byte, ch) in text.char_indices() {
+        if byte >= next {
+            let mut candidate = String::new();
+            let mut length = 0;
+            for character in text[byte..].chars() {
+                if match_case {
+                    candidate.push(character);
+                } else {
+                    candidate.extend(character.to_lowercase());
+                }
+                length += character.len_utf16() as u32;
+                if candidate == query {
+                    matches.push((offset, offset + length));
+                    // Advance to the end of this match in the original string.
+                    next = byte + byte_offset(&text[byte..], length).unwrap();
+                    break;
+                }
+                if !query.starts_with(&candidate) {
+                    break;
+                }
+            }
+        }
+        offset += ch.len_utf16() as u32;
+    }
+    matches
+}
+
+fn replace_all_text(text: &str, matches: &[(u32, u32)], replacement: &str) -> String {
+    let Some(&(first, _)) = matches.first() else {
+        return String::new();
+    };
+    let text: Vec<u16> = text.encode_utf16().collect();
+    let replacement: Vec<u16> = replacement.encode_utf16().collect();
+    let mut result = Vec::new();
+    let mut previous = first as usize;
+    for &(from, to) in matches {
+        result.extend_from_slice(&text[previous..from as usize]);
+        result.extend_from_slice(&replacement);
+        previous = to as usize;
+    }
+    String::from_utf16_lossy(&result)
+}
+
+fn language_token_edit(
+    text: &str,
+    box_start: u32,
+    language: &str,
+    selected: (u32, u32),
+) -> Option<TextEdit> {
+    let position = byte_offset(text, box_start)?;
+    let line_start = text[..position].rfind('\n').map_or(0, |byte| byte + 1);
+    let line = text[line_start..].split('\n').next()?;
+    let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let fence = line[indent..].chars().next()?;
+    if !matches!(fence, '`' | '~') {
+        return None;
+    }
+    let width = line[indent..].chars().take_while(|ch| *ch == fence).count();
+    if width < 3 {
+        return None;
+    }
+    let after_fence = indent + width;
+    let info = &line[after_fence..];
+    let token = info.trim_start_matches([' ', '\t']);
+    let token_start = line.len() - token.len();
+    let token_end = token_start + token.find([' ', '\t']).unwrap_or(token.len());
+    let (from, to) = if language.is_empty() {
+        if token_start == token_end {
+            return None;
+        }
+        (
+            after_fence,
+            if line[token_end..].trim().is_empty() {
+                line.len()
+            } else {
+                token_end
+            },
+        )
+    } else if token_start == token_end {
+        (after_fence, line.len())
+    } else {
+        (token_start, token_end)
+    };
+    if &line[from..to] == language {
+        return None;
+    }
+    let start = utf16_len(&text[..line_start + from]);
+    let end = utf16_len(&text[..line_start + to]);
+    let inserted = utf16_len(language);
+    let delta = inserted as i32 - (end - start) as i32;
+    let (sel_start, sel_end) = if selected.1 <= start {
+        selected
+    } else if selected.0 >= end {
+        (
+            selected.0.saturating_add_signed(delta),
+            selected.1.saturating_add_signed(delta),
+        )
+    } else {
+        (start + inserted, start + inserted)
+    };
+    Some(TextEdit {
+        start,
+        end,
+        new_text: language.into(),
+        sel_start,
+        sel_end,
+    })
+}
+
+fn smart_edit(
+    text: &str,
+    start: u32,
+    end: u32,
+    key: &str,
+    quotes: bool,
+    dashes: bool,
+) -> Option<TextEdit> {
+    if start != end || (!quotes && !dashes) || !matches!(key, "\"" | "'" | "-") {
+        return None;
+    }
+    let before = &text[..byte_offset(text, start)?];
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    if open_fence(&before[..before.len() - line.len()]).is_some()
+        || line.trim_start().starts_with("```")
+        || line.trim_start().starts_with("~~~")
+        || in_inline_code(line)
+    {
+        return None;
+    }
+    let previous = before.chars().next_back();
+    let mut from = start;
+    let new_text = match key {
+        "\"" | "'" if quotes => {
+            let opening = previous.is_none_or(|ch| ch.is_whitespace() || "([{".contains(ch));
+            match (key, opening) {
+                ("\"", true) => "“",
+                ("\"", false) => "”",
+                ("'", true) => "‘",
+                _ => "’",
+            }
+        }
+        "-" if dashes
+            && previous == Some('-')
+            && !line
+                .chars()
+                .all(|ch| ch.is_whitespace() || matches!(ch, '|' | ':' | '-')) =>
+        {
+            from -= 1;
+            "—"
+        }
+        _ => return None,
+    };
+    Some(TextEdit {
+        start: from,
+        end,
+        new_text: new_text.into(),
+        sel_start: from + 1,
+        sel_end: from + 1,
+    })
+}
+
 fn selection(editor: &HtmlTextAreaElement) -> (u32, u32) {
     let start = editor.selection_start().ok().flatten().unwrap_or(0);
     let end = editor.selection_end().ok().flatten().unwrap_or(start);
@@ -1434,7 +1915,7 @@ fn image_markdown(path: &str) -> String {
             let _ = write!(encoded, "%{byte:02X}");
         }
     }
-    format!("![Image]({encoded})")
+    format!("![]({encoded})")
 }
 
 fn insert_image_files(
@@ -1593,7 +2074,7 @@ fn span_style<'a>(spans: impl Iterator<Item = &'a StyledSpan>) -> String {
         underline |= span.underline;
         strike |= span.strikethrough;
     }
-    // Both layers share font size and monospace metrics so the caret stays aligned.
+    // The overlay and textarea use the same advance widths.
     let mut style = String::new();
     if let Some(color) = color {
         style.push_str(&format!("color:{color};"));
@@ -1602,7 +2083,7 @@ fn span_style<'a>(spans: impl Iterator<Item = &'a StyledSpan>) -> String {
         style.push_str(&format!("background:{background};"));
     }
     if bold {
-        style.push_str("font-weight:bold;");
+        style.push_str("text-shadow:0.4px 0 currentColor;");
     }
     if italic {
         style.push_str("font-style:italic;");
@@ -1622,10 +2103,61 @@ mod tests {
     use super::{image_markdown, selection_key};
 
     #[test]
+    fn find_matches_use_utf16_and_do_not_overlap() {
+        assert_eq!(
+            super::find_matches("🐹 Rust rust RUST", "rust", false),
+            vec![(3, 7), (8, 12), (13, 17)]
+        );
+        assert_eq!(
+            super::find_matches("🐹 Rust rust RUST", "rust", true),
+            vec![(8, 12)]
+        );
+        assert_eq!(
+            super::find_matches("aaaa", "aa", true),
+            vec![(0, 2), (2, 4)]
+        );
+        assert!(super::find_matches("abc", "", false).is_empty());
+        let source = "🐹 Rust and rust!";
+        let matches = super::find_matches(source, "rust", false);
+        assert_eq!(super::replace_all_text(source, &matches, "Go"), "Go and Go");
+    }
+
+    #[test]
+    fn code_language_changes_only_the_fence_token() {
+        let text = "🐹\n``` rust extra\ncode\n```";
+        let edit = super::language_token_edit(text, 3, "swift", (17, 17)).unwrap();
+        assert_eq!((edit.start, edit.end), (7, 11));
+        assert_eq!(edit.new_text, "swift");
+        let remove = super::language_token_edit(text, 3, "", (17, 17)).unwrap();
+        assert_eq!((remove.start, remove.end), (6, 11));
+    }
+
+    #[test]
+    fn smart_punctuation_preserves_markdown_delimiters_and_code() {
+        for text in ["-", "--", "| -", "| --- | :--", "`-", "~~~\n-", "~~~ -"] {
+            let end = text.encode_utf16().count() as u32;
+            assert!(super::smart_edit(text, end, end, "-", true, true).is_none());
+        }
+        for text in ["`code", "```rust", "~~~rust", "```\ncode"] {
+            let end = text.encode_utf16().count() as u32;
+            assert!(super::smart_edit(text, end, end, "\"", true, true).is_none());
+            assert!(super::smart_edit(text, end, end, "'", true, true).is_none());
+        }
+        let edit = super::smart_edit("word-", 5, 5, "-", true, true).unwrap();
+        assert_eq!((edit.start, edit.end, edit.new_text.as_str()), (4, 5, "—"));
+        assert_eq!(
+            super::smart_edit("word ", 5, 5, "\"", true, true)
+                .unwrap()
+                .new_text,
+            "“"
+        );
+    }
+
+    #[test]
     fn image_markdown_encodes_file_names() {
         assert_eq!(
             image_markdown("assets/id/圖片 (🐹)#%.png"),
-            "![Image](assets/id/%E5%9C%96%E7%89%87%20%28%F0%9F%90%B9%29%23%25.png)"
+            "![](assets/id/%E5%9C%96%E7%89%87%20%28%F0%9F%90%B9%29%23%25.png)"
         );
     }
 

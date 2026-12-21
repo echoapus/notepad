@@ -106,7 +106,7 @@ function shortcutCommand(event) {
         : { n: 'new-note', w: 'close-tab', '\\\\': 'toggle-sidebar' })[key];
 }
 const previewOrigin = 'http://notepad.localhost';
-export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote, quickOpen, runCommand) {
+export function listenShortcuts(togglePreview, syncNow, openNote, quickOpen, runCommand, openExternal) {
     const dialogOpen = () => document.querySelector('dialog[open]') !== null;
     const showQuickOpen = () => {
         const previousFocus = document.activeElement;
@@ -131,9 +131,6 @@ export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote, quic
         } else if (key === 's' && event.shiftKey) {
             event.preventDefault();
             if (!event.repeat) syncNow();
-        } else if (key === 'z' && !event.shiftKey && !event.repeat &&
-            !event.target?.closest?.('dialog, input[type=text], input[type=search], input[type=date], textarea, [contenteditable]') && undoTodo()) {
-            event.preventDefault();
         }
     });
     window.addEventListener('message', event => {
@@ -146,6 +143,7 @@ export function listenShortcuts(togglePreview, syncNow, undoTodo, openNote, quic
             if (typeof event.data === 'string' && event.data.startsWith('notepad:command:')) {
                 runCommand(event.data.slice('notepad:command:'.length));
             }
+            if (typeof event.data?.openExternal === 'string') openExternal(event.data.openExternal);
             const id = event.data?.openNote;
             if (typeof id === 'string' && id.length === 26 && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)) {
                 openNote(id);
@@ -176,6 +174,51 @@ function offsetRect(layer, offset) {
         rest -= node.length;
     }
     return null;
+}
+const codeBoxObservers = new WeakMap();
+export function drawCodeBoxes(layer, encoded) {
+    codeBoxObservers.get(layer)?.disconnect();
+    const boxes = JSON.parse(encoded);
+    if (boxes.length === 0) {
+        codeBoxObservers.delete(layer);
+        layer.style.backgroundImage = '';
+        layer.style.backgroundSize = '';
+        layer.style.backgroundPosition = '';
+        return;
+    }
+    const draw = () => {
+        if (codeBoxObservers.get(layer) !== observer) return;
+        if (!layer.isConnected) {
+            observer.disconnect();
+            return;
+        }
+        const origin = layer.getBoundingClientRect();
+        const style = getComputedStyle(layer);
+        const padding = parseFloat(style.paddingLeft);
+        const width = Math.max(1, layer.clientWidth - padding - parseFloat(style.paddingRight));
+        const images = [], sizes = [], positions = [];
+        for (const box of boxes) {
+            if (box.end <= box.start) continue;
+            const first = offsetRect(layer, box.start);
+            const last = offsetRect(layer, box.end - 1);
+            if (!first || !last) continue;
+            const lineHeight = parseFloat(style.lineHeight) || first.height;
+            const top = first.top - origin.top + layer.scrollTop - (lineHeight - first.height) / 2;
+            const height = Math.max(lineHeight, last.top - first.top + lineHeight);
+            images.push(`linear-gradient(${box.background}, ${box.background})`, `linear-gradient(${box.border}, ${box.border})`);
+            sizes.push(`${width}px ${Math.max(1, height - 2)}px`, `${width + 2}px ${height}px`);
+            positions.push(`${padding}px ${top + 1}px`, `${padding - 1}px ${top}px`);
+        }
+        layer.style.backgroundImage = images.join(',');
+        layer.style.backgroundSize = sizes.join(',');
+        layer.style.backgroundPosition = positions.join(',');
+        layer.style.backgroundRepeat = 'no-repeat';
+        layer.style.backgroundAttachment = 'local';
+    };
+    const observer = new ResizeObserver(draw);
+    codeBoxObservers.set(layer, observer);
+    observer.observe(layer);
+    requestAnimationFrame(draw);
 }
 export function revealOffset(editor, layer, offset) {
     const start = Math.min(offset, editor.value.length);
@@ -294,10 +337,10 @@ extern "C" {
     pub(crate) fn listen_shortcuts(
         toggle_preview: &js_sys::Function,
         sync_now: &js_sys::Function,
-        undo_todo: &js_sys::Function,
         open_note: &js_sys::Function,
         quick_open: &js_sys::Function,
         run_command: &js_sys::Function,
+        open_external: &js_sys::Function,
     );
     #[wasm_bindgen(js_name = showPrompt)]
     pub(crate) fn show_prompt(dialog: &HtmlDialogElement);
@@ -315,6 +358,8 @@ extern "C" {
     pub(crate) fn print_preview();
     #[wasm_bindgen(js_name = showPreviewHeading)]
     pub(crate) fn show_preview_heading(index: u32);
+    #[wasm_bindgen(js_name = drawCodeBoxes)]
+    pub(crate) fn draw_code_boxes(layer: &HtmlPreElement, encoded: &str);
     #[wasm_bindgen(js_name = revealOffset)]
     pub(crate) fn reveal_offset(editor: &HtmlTextAreaElement, layer: &HtmlPreElement, offset: u32);
     #[wasm_bindgen(js_name = centerCaret)]
@@ -373,6 +418,48 @@ pub(crate) async fn export_html_to_downloads(
     invoke(
         "export_html_to_downloads",
         json!({ "id": id, "theme_id": theme_id, "style": style }),
+    )
+    .await
+}
+
+pub(crate) async fn add_note_card(
+    id: String,
+    expected: String,
+    note_id: String,
+    column: u32,
+    slot: Option<u32>,
+    auto_done: bool,
+) -> Result<(), Error> {
+    invoke(
+        "add_note_card",
+        json!({
+            "id": id,
+            "expected": expected,
+            "note_id": note_id,
+            "column": column,
+            "slot": slot,
+            "auto_done": auto_done,
+        }),
+    )
+    .await
+}
+
+pub(crate) async fn create_linked_note_card(
+    id: String,
+    expected: String,
+    column: u32,
+    index: u32,
+    title: String,
+) -> Result<(), Error> {
+    invoke(
+        "create_linked_note_card",
+        json!({
+            "id": id,
+            "expected": expected,
+            "column": column,
+            "index": index,
+            "title": title,
+        }),
     )
     .await
 }

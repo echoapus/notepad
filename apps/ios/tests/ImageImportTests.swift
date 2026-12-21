@@ -63,4 +63,61 @@ final class ImageImportTests: XCTestCase {
         XCTAssertEqual(properties[kCGImagePropertyOrientation as String] as? Int ?? 1, 1)
     }
 
+    func testTIFFIsAlwaysConvertedToCrossPlatformFormat() throws {
+        let opaqueFormat = UIGraphicsImageRendererFormat()
+        opaqueFormat.scale = 1
+        opaqueFormat.opaque = true
+        let opaqueImage = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20), format: opaqueFormat)
+            .image { context in
+                UIColor.blue.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+            }
+        let opaquePixels = try XCTUnwrap(opaqueImage.cgImage)
+        let opaqueBytes = try XCTUnwrap(CFDataCreateMutable(nil, 0))
+        let opaqueDest = try XCTUnwrap(CGImageDestinationCreateWithData(
+            opaqueBytes, UTType.tiff.identifier as CFString, 1, nil
+        ))
+        CGImageDestinationAddImage(opaqueDest, opaquePixels, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(opaqueDest))
+
+        let keptOpaque = ImportedImage(data: opaqueBytes as Data, ext: "tiff").resized(maxPixels: 0, convert: false)
+        XCTAssertEqual(keptOpaque.data, opaqueBytes as Data)
+        XCTAssertEqual(keptOpaque.ext, "tiff")
+
+        let resizedUnconverted = ImportedImage(data: opaqueBytes as Data, ext: "tiff").resized(maxPixels: 20, convert: false)
+        XCTAssertEqual(resizedUnconverted.ext, "jpg")
+        let decodedResized = try XCTUnwrap(UIImage(data: resizedUnconverted.data)?.cgImage)
+        XCTAssertEqual(decodedResized.width, 20)
+        XCTAssertEqual(decodedResized.height, 10)
+
+        let convertedOpaque = ImportedImage(data: opaqueBytes as Data, ext: "tiff").resized(maxPixels: 0)
+        XCTAssertEqual(convertedOpaque.ext, "jpg")
+        let decodedOpaque = try XCTUnwrap(UIImage(data: convertedOpaque.data)?.cgImage)
+        XCTAssertEqual(decodedOpaque.width, 40)
+        XCTAssertEqual(decodedOpaque.height, 20)
+
+        let alphaFormat = UIGraphicsImageRendererFormat()
+        alphaFormat.scale = 1
+        alphaFormat.opaque = false
+        let alphaImage = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20), format: alphaFormat)
+            .image { context in
+                UIColor.green.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+            }
+        let alphaPixels = try XCTUnwrap(alphaImage.cgImage)
+        let alphaBytes = try XCTUnwrap(CFDataCreateMutable(nil, 0))
+        let alphaDest = try XCTUnwrap(CGImageDestinationCreateWithData(
+            alphaBytes, UTType.tiff.identifier as CFString, 1, nil
+        ))
+        CGImageDestinationAddImage(alphaDest, alphaPixels, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(alphaDest))
+
+        let convertedAlpha = ImportedImage(data: alphaBytes as Data, ext: "tiff").resized(maxPixels: 100)
+        XCTAssertEqual(convertedAlpha.ext, "png")
+        let decodedAlpha = try XCTUnwrap(UIImage(data: convertedAlpha.data)?.cgImage)
+        XCTAssertEqual(decodedAlpha.width, 40)
+        XCTAssertEqual(decodedAlpha.height, 20)
+        XCTAssertTrue([.first, .last, .premultipliedFirst, .premultipliedLast].contains(decodedAlpha.alphaInfo))
+    }
+
 }

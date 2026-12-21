@@ -20,6 +20,7 @@ use crate::preview::Previews;
 struct Vault {
     core: Arc<NotepadCore>,
     root: PathBuf,
+    location: String,
     watch_warning: Option<String>,
     feature_sync: Mutex<u32>,
     note_save: Mutex<()>,
@@ -59,8 +60,17 @@ impl Drop for FeatureSyncGuard<'_> {
 }
 
 struct AppState {
-    vault: Result<Arc<Vault>, Error>,
+    vault: Mutex<Result<Arc<Vault>, Error>>,
     previews: Arc<Previews>,
+}
+
+impl AppState {
+    fn vault(&self) -> Result<Arc<Vault>, Error> {
+        self.vault
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 fn io_error(message: impl Into<String>) -> Error {
@@ -89,12 +99,41 @@ fn default_vault_path() -> Result<PathBuf, Error> {
     Ok(user_home()?.join("Documents").join("Notepad"))
 }
 
-fn open_vault(app: AppHandle) -> Result<Arc<Vault>, Error> {
-    let path = default_vault_path()?
+fn vault_setting_path(app: &AppHandle) -> Result<PathBuf, Error> {
+    app.path()
+        .app_config_dir()
+        .map(|path| path.join("notes-folder"))
+        .map_err(|error| io_error(format!("Could not locate settings. {error}")))
+}
+
+fn startup_vault(app: AppHandle) -> Result<Arc<Vault>, Error> {
+    let path = match std::fs::read_to_string(vault_setting_path(&app)?) {
+        Ok(path) => {
+            let path = PathBuf::from(path);
+            if !path.is_dir() {
+                return Err(io_error(format!(
+                    "This folder can’t be found: {}. Put it back, or choose its new location in Settings → Notes Folder.",
+                    path.display()
+                )));
+            }
+            path
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => default_vault_path()?,
+        Err(error) => {
+            return Err(io_error(format!(
+                "Could not read the notes folder setting. {error}"
+            )));
+        }
+    };
+    open_vault(app, path)
+}
+
+fn open_vault(app: AppHandle, path: PathBuf) -> Result<Arc<Vault>, Error> {
+    let path = path
         .into_os_string()
         .into_string()
         .map_err(|_| io_error("The vault path is not valid Unicode."))?;
-    let core = NotepadCore::open(path).map_err(core_error)?;
+    let core = NotepadCore::open(path.clone()).map_err(core_error)?;
     let root = PathBuf::from(core.vault_path())
         .canonicalize()
         .map_err(|error| io_error(format!("Could not open the vault folder. {error}")))?;
@@ -106,6 +145,7 @@ fn open_vault(app: AppHandle) -> Result<Arc<Vault>, Error> {
     Ok(Arc::new(Vault {
         core,
         root,
+        location: path,
         watch_warning,
         feature_sync: Mutex::default(),
         note_save: Mutex::default(),
@@ -114,6 +154,7 @@ fn open_vault(app: AppHandle) -> Result<Arc<Vault>, Error> {
 
 fn main() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .menu(|app| {
             let file = SubmenuBuilder::new(app, "File")
                 .text("new-kanban-board", "New Kanban Board")
@@ -127,21 +168,31 @@ fn main() {
         })
         .setup(|app| {
             app.manage(AppState {
-                vault: open_vault(app.handle().clone()),
+                vault: Mutex::new(startup_vault(app.handle().clone())),
                 previews: Arc::default(),
             });
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("notepad", |context, request, responder| {
             let state = context.app_handle().state::<AppState>();
-            let vault = state.vault.clone();
+            let vault = state.vault();
             let previews = Arc::clone(&state.previews);
             tauri::async_runtime::spawn_blocking(move || {
                 responder.respond(preview::serve(&request, &previews, vault.as_deref().ok()));
             });
         })
         .invoke_handler(tauri::generate_handler![
+            commands::reset_settings_and_quit,
+            commands::write_draft,
+            commands::read_drafts,
+            commands::unused_images,
+            commands::trash_unused_images,
+            commands::list_languages,
             commands::vault_warning,
+            commands::vault_location,
+            commands::change_notes_folder,
+            commands::backup_notes,
+            commands::open_external_link,
             commands::show_notes_folder,
             commands::list_vault,
             commands::create_notebook,
@@ -181,16 +232,14 @@ fn main() {
             features::board_columns,
             features::change_board,
             features::resolve_board_link,
-            features::load_todos,
-            features::prepare_todo,
-            features::add_todo,
-            features::change_todo,
-            features::undo_todo,
             features::daily_note,
+            features::add_note_card,
+            features::create_linked_note_card,
             sync::sync_test,
             sync::sync_save_credentials,
             sync::sync_remove_credentials,
             sync::sync_now,
+            sync::sync_progress,
             sync::sync_start,
             sync::sync_stop,
         ])
@@ -201,7 +250,7 @@ fn main() {
         let RunEvent::Exit = event else {
             return;
         };
-        if let Ok(vault) = &handle.state::<AppState>().vault {
+        if let Ok(vault) = handle.state::<AppState>().vault() {
             let core = Arc::clone(&vault.core);
             drop(std::thread::spawn(move || {
                 core.stop_watching();

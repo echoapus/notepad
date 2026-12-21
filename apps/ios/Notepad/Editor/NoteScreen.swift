@@ -15,6 +15,7 @@ struct NoteScreen: View {
     @StateObject private var controller: NoteEditorController
     @State private var mode: Mode = .text
     @State private var hasAppliedInitialMode: Bool = false
+    @State private var isSwitchingToBoard = false
     @State private var backlinks: [NoteSummary] = []
     @State private var exportFormat: NoteExportFormat?
     @State private var exportedNote: ExportedNote?
@@ -149,13 +150,21 @@ struct NoteScreen: View {
                 } else {
                     if isKanbanNote {
                         Button {
+                            guard !isSwitchingToBoard else { return }
+                            let previousMode = mode
+                            isSwitchingToBoard = true
                             controller.dismissKeyboard()
-                            if controller.flushSaveSync() { mode = .board }
+                            Task {
+                                defer { isSwitchingToBoard = false }
+                                if await controller.flushSaveAsync(), mode == previousMode {
+                                    mode = .board
+                                }
+                            }
                         } label: {
                             Label("Kanban Board", systemImage: "rectangle.split.3x1")
                                 .labelStyle(.iconOnly)
                         }
-                        .disabled(!controller.isLoaded || controller.isEditingLocked)
+                        .disabled(!controller.isLoaded || controller.isEditingLocked || isSwitchingToBoard)
                     }
 
                     Button {
@@ -477,19 +486,37 @@ struct NoteScreen: View {
                 }
                 await model.sync.waitForCurrentSync()
                 await editor.reconcileAfterSync()
-                if !editor.flushSaveSync() { editor.preserveUnsavedDraft() }
-                if let reopened = model.activeEditor,
-                   reopened !== editor,
-                   reopened.noteID == editor.noteID {
-                    await reopened.reconcileAfterSync()
-                }
-                await model.refreshList(incrementRevision: true)?.value
+                await finishDeferredSave(for: editor)
+            }
+            return
+        }
+        if controller.isSaving {
+            let editor = controller
+            Task {
+                await finishDeferredSave(for: editor)
             }
             return
         }
         if !controller.flushSaveSync() {
             controller.preserveUnsavedDraft()
         }
+    }
+
+    private func finishDeferredSave(for editor: NoteEditorController) async {
+        if !(await editor.flushSaveAsync()) {
+            while NoteEditorController.isSyncLocked || editor.isReconcilingSync || editor.isSaving {
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+            if editor.isDirty {
+                editor.preserveUnsavedDraft()
+            }
+        }
+        if let reopened = model.activeEditor,
+           reopened !== editor,
+           reopened.noteID == editor.noteID {
+            await reopened.reconcileAfterSync()
+        }
+        await model.refreshList(incrementRevision: true)?.value
     }
 
     private func configureControllerIfReady() {

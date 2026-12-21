@@ -5,10 +5,17 @@ import UIKit
 private final class SaveState: @unchecked Sendable {
     let queue = DispatchQueue(label: "notepad.ios.editor.save", qos: .utility)
     var diskText = ""
+    var diskTextRevision: UInt64 = 0
     var lastWrittenVersion: UInt64 = 0
     var lastWrittenSummary: NoteSummary?
     /// 發生衝突時磁碟上的版本；「保留我的版本」只在磁碟仍是這個版本時覆寫
     var conflictDiskText: String?
+
+    func updateDiskText(_ text: String) -> UInt64 {
+        diskText = text
+        diskTextRevision &+= 1
+        return diskTextRevision
+    }
 }
 
 private struct RecoveryDraft: Codable {
@@ -16,6 +23,7 @@ private struct RecoveryDraft: Codable {
     let title: String
     let notebook: String
     let base: String
+    let pending: [String]?
     let text: String
 }
 
@@ -29,29 +37,32 @@ final class NoteEditorController: ObservableObject {
         URL.applicationSupportDirectory.appendingPathComponent("DeferredNoteDrafts", isDirectory: true)
     }
 
-    nonisolated private static func recoveryURL(for noteID: String) -> URL {
+    nonisolated private static func recoveryURL(for noteID: String, draftID: String) -> URL {
         let name = noteID.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? noteID
-        return recoveryDirectory.appendingPathComponent(name).appendingPathExtension("json")
+        return recoveryDirectory.appendingPathComponent("\(name).\(draftID)").appendingPathExtension("json")
     }
 
     func writeRecoveryDraft() throws {
         commitMarkedTextIfNeeded()
-        guard isLoaded, isDirty else { return }
-        let base = saveState.queue.sync { saveState.diskText }
+        guard isLoaded, isDirty || !pendingSaves.isEmpty else { return }
         let draft = RecoveryDraft(
             noteID: noteID,
             title: summary?.title ?? "Note",
             notebook: summary?.notebook ?? "",
-            base: base,
+            base: knownDiskText,
+            pending: pendingSaves.isEmpty ? nil : pendingSaves.map(\.text),
             text: text
         )
         try FileManager.default.createDirectory(at: Self.recoveryDirectory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(draft).write(to: Self.recoveryURL(for: noteID), options: .atomic)
+        try JSONEncoder().encode(draft).write(
+            to: Self.recoveryURL(for: noteID, draftID: recoveryDraftID),
+            options: .atomic
+        )
     }
 
     private func clearRecoveryDraft() {
-        guard !isDirty else { return }
-        try? FileManager.default.removeItem(at: Self.recoveryURL(for: noteID))
+        guard !isDirty, pendingSaves.isEmpty else { return }
+        try? FileManager.default.removeItem(at: Self.recoveryURL(for: noteID, draftID: recoveryDraftID))
     }
 
     nonisolated static func recoverDrafts(core: NotepadCore) throws {
@@ -70,7 +81,13 @@ final class NoteEditorController: ObservableObject {
                 }
                 if let remote {
                     if remote != draft.text {
-                        let merged = mergeNoteText(base: draft.base, local: draft.text, remote: remote)
+                        let base: String
+                        if let pending = draft.pending, pending.contains(remote) {
+                            base = remote
+                        } else {
+                            base = draft.base
+                        }
+                        let merged = mergeNoteText(base: base, local: draft.text, remote: remote)
                         if merged.conflicted {
                             try saveCopy(title: draft.title, notebook: draft.notebook, text: draft.text, core: core)
                         } else {
@@ -175,12 +192,19 @@ final class NoteEditorController: ObservableObject {
     private var editVersion: UInt64 = 0
     private var lastSavedVersion: UInt64 = 0
     private var inFlightSaveVersion: UInt64?
+    private var pendingSaves: [(token: UInt64, text: String)] = []
+    private var nextSaveToken: UInt64 = 0
     private var asyncSaveCount: Int = 0
     @Published private var editLockCount: Int = 0
+    private let recoveryDraftID = UUID().uuidString
+    private var knownDiskText: String = ""
+    private var knownDiskTextRevision: UInt64 = 0
     private let saveState = SaveState()
 
     private(set) var isApplyingProgrammaticText: Bool = false
     private var isApplyingHighlight: Bool = false
+    private var hasUnresolvedConflict: Bool = false
+    private var needsReconcileAfterLoad: Bool = false
     @Published private var isResolvingConflict: Bool = false
     @Published private(set) var isReconcilingSync: Bool = false
     private var pendingHighlightResult: (text: String, result: HighlightResult)?
@@ -358,6 +382,10 @@ final class NoteEditorController: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 self.loadTask = nil
                 self.applyFreshDocument(doc, resetSelection: true)
+                if self.needsReconcileAfterLoad {
+                    self.needsReconcileAfterLoad = false
+                    await self.reconcileAfterSync()
+                }
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 self.loadTask = nil
@@ -369,7 +397,7 @@ final class NoteEditorController: ObservableObject {
 
     @discardableResult
     func reloadFromDiskIfClean() -> Task<Void, Never>? {
-        guard isLoaded, !isDirty, !isSaving, !hasSaveConflict, !isEditingLocked, loadTask == nil, let core else {
+        guard isLoaded, !isDirty, !isSaving, !hasSaveConflict, !hasUnresolvedConflict, !isEditingLocked, loadTask == nil, let core else {
             return nil
         }
         let id = noteID
@@ -385,10 +413,15 @@ final class NoteEditorController: ObservableObject {
                 return
             }
             if let self, self.textView?.markedTextRange != nil {
-                while self.textView?.markedTextRange != nil && !Task.isCancelled {
+                while self.textView?.markedTextRange != nil, !Task.isCancelled, self.isLoaded {
+                    if UIApplication.shared.applicationState != .active {
+                        self.commitMarkedTextIfNeeded()
+                        if self.textView?.markedTextRange == nil { break }
+                        return
+                    }
                     try? await Task.sleep(nanoseconds: 25_000_000)
                 }
-                if !Task.isCancelled { await self.reloadFromDiskIfClean()?.value }
+                if !Task.isCancelled, self.isLoaded { await self.reloadFromDiskIfClean()?.value }
                 return
             }
             // 較舊的讀取或讀取期間有新編輯時不套用，避免舊內容蓋掉新內容
@@ -399,6 +432,7 @@ final class NoteEditorController: ObservableObject {
                   !self.isDirty,
                   !self.isSaving,
                   !self.hasSaveConflict,
+                  !self.hasUnresolvedConflict,
                   !self.isEditingLocked
             else {
                 return
@@ -416,22 +450,42 @@ final class NoteEditorController: ObservableObject {
 
     func reconcileAfterSync() async {
         if isReconcilingSync {
-            while isReconcilingSync {
+            while isReconcilingSync, !Task.isCancelled, isLoaded {
                 try? await Task.sleep(nanoseconds: 25_000_000)
             }
             return
         }
-        guard isLoaded, let core else { return }
+        if !isLoaded {
+            needsReconcileAfterLoad = true
+            return
+        }
+        guard let core else { return }
+        needsReconcileAfterLoad = false
         isReconcilingSync = true
-        defer { isReconcilingSync = false }
+        defer {
+            isReconcilingSync = false
+            if hasUnresolvedConflict {
+                hasSaveConflict = true
+            } else if isLoaded, isDirty, !Self.isSyncLocked, saveDebounceTask == nil, !isSaving {
+                // 協調期間若有新輸入且防抖自動儲存已略過，協調結束後補排存檔
+                scheduleDebouncedSave()
+            }
+        }
         let state = saveState
         let id = noteID
         while true {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isLoaded else { return }
             while isSaving {
+                guard !Task.isCancelled, isLoaded else { return }
                 try? await Task.sleep(nanoseconds: 25_000_000)
             }
             while textView?.markedTextRange != nil {
+                guard !Task.isCancelled, isLoaded else { return }
+                if UIApplication.shared.applicationState != .active {
+                    commitMarkedTextIfNeeded()
+                    if textView?.markedTextRange == nil { break }
+                    return
+                }
                 try? await Task.sleep(nanoseconds: 25_000_000)
             }
             let version = editVersion
@@ -442,7 +496,7 @@ final class NoteEditorController: ObservableObject {
                     })
                 }
             }
-            guard isLoaded, !Self.isSyncLocked else { return }
+            guard !Task.isCancelled, isLoaded, !Self.isSyncLocked else { return }
             guard version == editVersion, !isSaving, textView?.markedTextRange == nil else { continue }
             switch result {
             case .failure(let error):
@@ -460,6 +514,7 @@ final class NoteEditorController: ObservableObject {
                     let merged = mergeNoteText(base: expected, local: text, remote: document.text)
                     if merged.conflicted {
                         state.queue.sync { state.conflictDiskText = document.text }
+                        hasUnresolvedConflict = true
                         hasSaveConflict = true
                         return
                     }
@@ -476,8 +531,10 @@ final class NoteEditorController: ObservableObject {
                             )
                         }
                     }
-                    state.queue.sync { state.diskText = document.text }
+                    let diskRevision = state.queue.sync { state.updateDiskText(document.text) }
+                    updateKnownDiskText(document.text, revision: diskRevision)
                 }
+                hasUnresolvedConflict = false
                 hasSaveConflict = false
                 state.queue.sync { state.conflictDiskText = nil }
                 isReconcilingSync = false
@@ -516,12 +573,13 @@ final class NoteEditorController: ObservableObject {
         pendingTitleDraft = nil
         text = doc.text
         summary = doc.summary
-        saveState.queue.sync {
-            saveState.diskText = doc.text
+        let diskRevision = saveState.queue.sync {
             saveState.lastWrittenVersion = 0
             saveState.lastWrittenSummary = nil
             saveState.conflictDiskText = nil
+            return saveState.updateDiskText(doc.text)
         }
+        updateKnownDiskText(doc.text, revision: diskRevision)
         loadError = nil
         isLoaded = true
         isLoading = false
@@ -530,6 +588,7 @@ final class NoteEditorController: ObservableObject {
         inFlightSaveVersion = nil
         updateSavingState()
         isDirty = false
+        hasUnresolvedConflict = false
         hasSaveConflict = false
         isResolvingConflict = false
         pendingHighlightResult = nil
@@ -550,6 +609,7 @@ final class NoteEditorController: ObservableObject {
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
         guard let core else {
+            hasUnresolvedConflict = false
             hasSaveConflict = false
             return
         }
@@ -570,7 +630,7 @@ final class NoteEditorController: ObservableObject {
             } catch {
                 guard let self else { return }
                 self.isResolvingConflict = false
-                self.hasSaveConflict = false
+                self.hasSaveConflict = self.hasUnresolvedConflict
                 self.updateEditableState()
                 self.onError?(error)
             }
@@ -579,15 +639,7 @@ final class NoteEditorController: ObservableObject {
 
     /// 強制以本機內容覆蓋磁碟版本，再重新讀取 `diskText`
     func resolveConflictKeepLocal() {
-        if Self.isSyncLocked {
-            Task { [weak self] in
-                while Self.isSyncLocked {
-                    try? await Task.sleep(nanoseconds: 25_000_000)
-                }
-                self?.resolveConflictKeepLocal()
-            }
-            return
-        }
+        guard !Self.isSyncLocked, !isReconcilingSync else { return }
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
         guard isLoaded, !isEditingLocked, let core else {
@@ -602,26 +654,34 @@ final class NoteEditorController: ObservableObject {
         let state = saveState
         pendingTitleDraft = nil
         inFlightSaveVersion = version
+        let saveToken = recordPendingSave(snapshot)
         updateSavingState()
         hasSaveConflict = false
 
         state.queue.async { [weak self] in
-            let result = Result { () -> NoteDocument in
+            let outcome: (result: Result<NoteDocument, Error>, diskText: String, diskRevision: UInt64)
+            do {
                 let expected = try state.conflictDiskText ?? coreRef.readNote(id: id).text
                 let document = try coreRef.saveNoteIfUnchanged(id: id, text: snapshot, expected: expected)
-                state.diskText = document.text
+                let revision = state.updateDiskText(document.text)
                 state.lastWrittenVersion = version
                 state.lastWrittenSummary = document.summary
                 state.conflictDiskText = nil
-                return document
+                outcome = (.success(document), document.text, revision)
+            } catch {
+                outcome = (.failure(error), state.diskText, state.diskTextRevision)
             }
 
             Task { @MainActor [weak self] in
-                guard let self, self.inFlightSaveVersion == version else { return }
+                guard let self else { return }
+                self.updateKnownDiskText(outcome.diskText, revision: outcome.diskRevision)
+                self.confirmPendingSave(saveToken)
+                guard self.inFlightSaveVersion == version else { return }
                 self.inFlightSaveVersion = nil
                 self.updateSavingState()
-                switch result {
+                switch outcome.result {
                 case .success(let document):
+                    self.hasUnresolvedConflict = false
                     self.summary = document.summary
                     self.lastSavedVersion = version
                     self.isDirty = self.editVersion != version
@@ -634,6 +694,9 @@ final class NoteEditorController: ObservableObject {
                 case .failure(let error):
                     // 提示期間檔案又被改過時重新詢問
                     self.handleSaveError(error)
+                    if self.hasUnresolvedConflict {
+                        self.hasSaveConflict = true
+                    }
                 }
             }
         }
@@ -642,7 +705,7 @@ final class NoteEditorController: ObservableObject {
     // MARK: - Formatting & UITextViewDelegate Hooks
 
     var canImportImages: Bool {
-        isLoaded && !isEditingLocked && !Self.isSyncLocked && !isReconcilingSync && !hasSaveConflict
+        isLoaded && !isEditingLocked && !Self.isSyncLocked && !isReconcilingSync && !hasSaveConflict && !hasUnresolvedConflict
     }
 
     func importImages(_ load: @escaping () async throws -> [ImportedImage]) {
@@ -788,7 +851,8 @@ final class NoteEditorController: ObservableObject {
 
     private func scheduleDebouncedSave() {
         saveDebounceTask?.cancel()
-        guard !hasSaveConflict, !isResolvingConflict, !isEditingLocked else { return }
+        saveDebounceTask = nil
+        guard !hasSaveConflict, !hasUnresolvedConflict, !isResolvingConflict, !isEditingLocked else { return }
         saveDebounceTask = Task { [weak self] in
             do {
                 try await Task.sleep(nanoseconds: Self.saveDebounceNanoseconds)
@@ -808,6 +872,7 @@ final class NoteEditorController: ObservableObject {
               !Self.isSyncLocked,
               !isReconcilingSync,
               !hasSaveConflict,
+              !hasUnresolvedConflict,
               !isResolvingConflict,
               !isEditingLocked,
               editVersion != lastSavedVersion,
@@ -824,29 +889,37 @@ final class NoteEditorController: ObservableObject {
         let coreRef = core
         let state = saveState
         inFlightSaveVersion = version
+        let saveToken = recordPendingSave(snapshot)
         updateSavingState()
 
         state.queue.async { [weak self] in
-            let result = Result { () -> NoteDocument? in
+            let outcome: (result: Result<NoteDocument?, Error>, diskText: String, diskRevision: UInt64)
+            do {
                 if state.lastWrittenVersion == version {
-                    return nil
+                    outcome = (.success(nil), state.diskText, state.diskTextRevision)
+                } else {
+                    let document = try coreRef.saveNoteIfUnchanged(
+                        id: id,
+                        text: snapshot,
+                        expected: state.diskText
+                    )
+                    let revision = state.updateDiskText(document.text)
+                    state.lastWrittenVersion = version
+                    state.lastWrittenSummary = document.summary
+                    outcome = (.success(document), document.text, revision)
                 }
-                let document = try coreRef.saveNoteIfUnchanged(
-                    id: id,
-                    text: snapshot,
-                    expected: state.diskText
-                )
-                state.diskText = document.text
-                state.lastWrittenVersion = version
-                state.lastWrittenSummary = document.summary
-                return document
+            } catch {
+                outcome = (.failure(error), state.diskText, state.diskTextRevision)
             }
 
             Task { @MainActor [weak self] in
-                guard let self, self.inFlightSaveVersion == version else { return }
+                guard let self else { return }
+                self.updateKnownDiskText(outcome.diskText, revision: outcome.diskRevision)
+                self.confirmPendingSave(saveToken)
+                guard self.inFlightSaveVersion == version else { return }
                 self.inFlightSaveVersion = nil
                 self.updateSavingState()
-                switch result {
+                switch outcome.result {
                 case .success(let document):
                     self.lastSavedVersion = version
                     self.isDirty = self.editVersion != version
@@ -883,7 +956,7 @@ final class NoteEditorController: ObservableObject {
             try? await Task.sleep(nanoseconds: 25_000_000)
         }
         guard isLoaded, let core else { return true }
-        guard !hasSaveConflict, !isResolvingConflict else { return false }
+        guard !hasSaveConflict, !hasUnresolvedConflict, !isResolvingConflict else { return false }
         commitMarkedTextIfNeeded()
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
@@ -895,33 +968,38 @@ final class NoteEditorController: ObservableObject {
         let id = noteID
         let coreRef = core
         inFlightSaveVersion = nil
+        let saveToken = recordPendingSave(snapshotText)
         asyncSaveCount += 1
         updateSavingState()
 
-        let result: Result<NoteSummary?, Error> = await withCheckedContinuation { continuation in
+        let outcome: (result: Result<NoteSummary?, Error>, diskText: String, diskRevision: UInt64) = await withCheckedContinuation { continuation in
             state.queue.async {
-                let outcome = Result { () -> NoteSummary? in
+                do {
                     if state.lastWrittenVersion == snapshotVersion {
-                        return state.lastWrittenSummary
+                        continuation.resume(returning: (.success(state.lastWrittenSummary), state.diskText, state.diskTextRevision))
+                        return
                     }
                     let saved = try coreRef.saveNoteIfUnchanged(
                         id: id,
                         text: snapshotText,
                         expected: state.diskText
                     )
-                    state.diskText = saved.text
+                    let revision = state.updateDiskText(saved.text)
                     state.lastWrittenVersion = snapshotVersion
                     state.lastWrittenSummary = saved.summary
-                    return saved.summary
+                    continuation.resume(returning: (.success(saved.summary), saved.text, revision))
+                } catch {
+                    continuation.resume(returning: (.failure(error), state.diskText, state.diskTextRevision))
                 }
-                continuation.resume(returning: outcome)
             }
         }
 
+        updateKnownDiskText(outcome.diskText, revision: outcome.diskRevision)
+        confirmPendingSave(saveToken)
         asyncSaveCount -= 1
         updateSavingState()
 
-        switch result {
+        switch outcome.result {
         case .success(let savedSummary):
             lastSavedVersion = max(lastSavedVersion, snapshotVersion)
             isDirty = editVersion != lastSavedVersion
@@ -978,10 +1056,10 @@ final class NoteEditorController: ObservableObject {
     }
 
     private enum CoordinatedMutationOutcome: Sendable {
-        case mutated(NoteDocument)
-        case titleChanged(NoteDocument)
-        case flushFailed(Error)
-        case mutationFailed(flushedSummary: NoteSummary?, error: Error)
+        case mutated(NoteDocument, diskRevision: UInt64)
+        case titleChanged(NoteDocument, diskRevision: UInt64)
+        case flushFailed(Error, diskText: String, diskRevision: UInt64)
+        case mutationFailed(flushedSummary: NoteSummary?, diskText: String, diskRevision: UInt64, error: Error)
     }
 
     private func runCoordinatedMutation(
@@ -1013,7 +1091,7 @@ final class NoteEditorController: ObservableObject {
             }
         }
 
-        guard !hasSaveConflict, !isResolvingConflict else { return .success(false) }
+        guard !hasSaveConflict, !hasUnresolvedConflict, !isResolvingConflict else { return .success(false) }
 
         let needsFlush = editVersion != lastSavedVersion
         let snapshotVersion = editVersion
@@ -1022,6 +1100,7 @@ final class NoteEditorController: ObservableObject {
         let id = noteID
 
         inFlightSaveVersion = nil
+        let saveToken = needsFlush ? recordPendingSave(snapshotText) : nil
         asyncSaveCount += 1
         updateSavingState()
         reloadGeneration &+= 1
@@ -1043,12 +1122,18 @@ final class NoteEditorController: ObservableObject {
                                 text: snapshotText,
                                 expected: state.diskText
                             )
-                            state.diskText = saved.text
+                            _ = state.updateDiskText(saved.text)
                             state.lastWrittenVersion = snapshotVersion
                             state.lastWrittenSummary = saved.summary
                             flushedSummary = saved.summary
                         } catch {
-                            continuation.resume(returning: .flushFailed(error))
+                            continuation.resume(
+                                returning: .flushFailed(
+                                    error,
+                                    diskText: state.diskText,
+                                    diskRevision: state.diskTextRevision
+                                )
+                            )
                             return
                         }
                     }
@@ -1058,48 +1143,58 @@ final class NoteEditorController: ObservableObject {
                     if let expectedTitle {
                         let document = try coreRef.readNote(id: id)
                         if document.summary.title != expectedTitle {
-                            state.diskText = document.text
+                            let revision = state.updateDiskText(document.text)
                             state.lastWrittenVersion = snapshotVersion
                             state.lastWrittenSummary = document.summary
                             state.conflictDiskText = nil
-                            continuation.resume(returning: .titleChanged(document))
+                            continuation.resume(returning: .titleChanged(document, diskRevision: revision))
                             return
                         }
                     }
                     try mutate(coreRef)
                     let document = try coreRef.readNote(id: id)
-                    state.diskText = document.text
+                    let revision = state.updateDiskText(document.text)
                     state.lastWrittenVersion = snapshotVersion
                     state.lastWrittenSummary = document.summary
                     state.conflictDiskText = nil
-                    continuation.resume(returning: .mutated(document))
+                    continuation.resume(returning: .mutated(document, diskRevision: revision))
                 } catch {
                     continuation.resume(
-                        returning: .mutationFailed(flushedSummary: flushedSummary, error: error)
+                        returning: .mutationFailed(
+                            flushedSummary: flushedSummary,
+                            diskText: state.diskText,
+                            diskRevision: state.diskTextRevision,
+                            error: error
+                        )
                     )
                 }
             }
         }
 
+        if let saveToken { confirmPendingSave(saveToken) }
+
         switch outcome {
-        case .mutated(let document):
+        case .mutated(let document, let diskRevision):
             if clearsTitleDraft { pendingTitleDraft = nil }
-            applyCoordinatedDocument(document, savedVersion: snapshotVersion)
+            applyCoordinatedDocument(document, savedVersion: snapshotVersion, diskRevision: diskRevision)
             return .success(true)
-        case .titleChanged(let document):
+        case .titleChanged(let document, let diskRevision):
             pendingTitleDraft = nil
-            applyCoordinatedDocument(document, savedVersion: snapshotVersion)
+            applyCoordinatedDocument(document, savedVersion: snapshotVersion, diskRevision: diskRevision)
             if needsFlush { onSaved?(document.summary) }
             return .success(false)
-        case .flushFailed(let error):
+        case .flushFailed(let error, let diskText, let diskRevision):
+            updateKnownDiskText(diskText, revision: diskRevision)
             if !hasSaveConflict, editVersion != lastSavedVersion {
                 handleSaveError(error)
             }
             return .success(false)
-        case .mutationFailed(let flushedSummary, let error):
+        case .mutationFailed(let flushedSummary, let diskText, let diskRevision, let error):
+            updateKnownDiskText(diskText, revision: diskRevision)
             if needsFlush {
                 lastSavedVersion = max(lastSavedVersion, snapshotVersion)
                 isDirty = editVersion != lastSavedVersion
+                clearRecoveryDraft()
                 if let flushedSummary {
                     summary = flushedSummary
                     onSaved?(flushedSummary)
@@ -1109,18 +1204,21 @@ final class NoteEditorController: ObservableObject {
         }
     }
 
-    private func applyCoordinatedDocument(_ doc: NoteDocument, savedVersion: UInt64) {
+    private func applyCoordinatedDocument(_ doc: NoteDocument, savedVersion: UInt64, diskRevision: UInt64) {
         let textChanged = !doc.text.utf8.elementsEqual(text.utf8)
         let previousBodyStart = hiddenBodyStart
         text = doc.text
         summary = doc.summary
+        updateKnownDiskText(doc.text, revision: diskRevision)
         lastSavedVersion = max(lastSavedVersion, savedVersion)
         inFlightSaveVersion = nil
         isDirty = editVersion != lastSavedVersion
+        hasUnresolvedConflict = false
         hasSaveConflict = false
         pendingHighlightResult = nil
         lastHighlight = nil
         reloadGeneration &+= 1
+        clearRecoveryDraft()
 
         if textChanged {
             selection = restoredSelection(selection, previousBodyStart: previousBodyStart)
@@ -1141,8 +1239,27 @@ final class NoteEditorController: ObservableObject {
         applyPendingBodyFocus()
     }
 
+    private func recordPendingSave(_ text: String) -> UInt64 {
+        nextSaveToken &+= 1
+        pendingSaves.append((token: nextSaveToken, text: text))
+        return nextSaveToken
+    }
+
+    private func confirmPendingSave(_ token: UInt64) {
+        pendingSaves.removeAll { $0.token <= token }
+    }
+
     private func updateSavingState() {
         isSaving = inFlightSaveVersion != nil || asyncSaveCount > 0
+        if !isSaving {
+            pendingSaves.removeAll()
+        }
+    }
+
+    private func updateKnownDiskText(_ text: String, revision: UInt64) {
+        guard revision >= knownDiskTextRevision else { return }
+        knownDiskText = text
+        knownDiskTextRevision = revision
     }
 
     /// 同步寫檔（於 App 進入背景或離開筆記畫面時確保資料不遺失）
@@ -1153,30 +1270,39 @@ final class NoteEditorController: ObservableObject {
         commitMarkedTextIfNeeded()
         guard isLoaded, editVersion != lastSavedVersion, let core else { return true }
         guard !Self.isSyncLocked, !isReconcilingSync else { return false }
+        // 已有存檔正在背景佇列進行時不要同步等待，避免阻塞主執行緒，交給呼叫端保留草稿
+        guard inFlightSaveVersion == nil, asyncSaveCount == 0 else { return false }
         // 有未解決的衝突時沒有存檔，回報失敗讓呼叫端保留草稿
-        guard !hasSaveConflict, !isResolvingConflict else { return false }
+        guard !hasSaveConflict, !hasUnresolvedConflict, !isResolvingConflict else { return false }
 
         let snapshotVersion = editVersion
         let snapshotText = text
         let state = saveState
         let id = noteID
 
-        do {
-            let savedSummary: NoteSummary? = try state.queue.sync {
+        let outcome: (result: Result<NoteSummary?, Error>, diskText: String, diskRevision: UInt64) = state.queue.sync {
+            do {
                 if state.lastWrittenVersion == snapshotVersion {
                     // 背景存檔已寫入，但它的完成回呼會因下面清掉 inFlightSaveVersion 而略過
-                    return state.lastWrittenSummary
+                    return (.success(state.lastWrittenSummary), state.diskText, state.diskTextRevision)
                 }
                 let saved = try core.saveNoteIfUnchanged(
                     id: id,
                     text: snapshotText,
                     expected: state.diskText
                 )
-                state.diskText = saved.text
+                let revision = state.updateDiskText(saved.text)
                 state.lastWrittenVersion = snapshotVersion
                 state.lastWrittenSummary = saved.summary
-                return saved.summary
+                return (.success(saved.summary), saved.text, revision)
+            } catch {
+                return (.failure(error), state.diskText, state.diskTextRevision)
             }
+        }
+
+        updateKnownDiskText(outcome.diskText, revision: outcome.diskRevision)
+        switch outcome.result {
+        case .success(let savedSummary):
             lastSavedVersion = snapshotVersion
             inFlightSaveVersion = nil
             updateSavingState()
@@ -1187,7 +1313,7 @@ final class NoteEditorController: ObservableObject {
                 onSaved?(savedSummary)
             }
             return true
-        } catch {
+        case .failure(let error):
             inFlightSaveVersion = nil
             updateSavingState()
             handleSaveError(error)
@@ -1197,6 +1323,7 @@ final class NoteEditorController: ObservableObject {
 
     private func handleSaveError(_ error: Error) {
         if Self.isExternalModificationError(error) {
+            hasUnresolvedConflict = true
             hasSaveConflict = true
             // 記下提示當下磁碟上的版本（同一個佇列，所以「保留我的版本」一定讀得到）
             if let core {
@@ -1213,22 +1340,22 @@ final class NoteEditorController: ObservableObject {
 
     /// 離開筆記或進入背景時無法存檔（衝突、筆記已不存在）：把草稿另存成新筆記，避免遺失
     func preserveUnsavedDraft() {
-        if Self.isSyncLocked {
-            Task {
-                while Self.isSyncLocked {
-                    try? await Task.sleep(nanoseconds: 25_000_000)
-                }
-                self.preserveUnsavedDraft()
+        if Self.isSyncLocked || isReconcilingSync || isSaving {
+            do {
+                try writeRecoveryDraft()
+            } catch {
+                onError?(error)
             }
             return
         }
-        guard isLoaded, editVersion != lastSavedVersion, let core else { return }
+        guard isLoaded, isDirty, editVersion != lastSavedVersion, let core else { return }
         let title = summary?.title ?? "Note"
         let notebook = summary?.notebook ?? ""
         do {
             let copy = try Self.saveCopy(title: title, notebook: notebook, text: text, core: core)
             lastSavedVersion = editVersion
             isDirty = false
+            hasUnresolvedConflict = false
             hasSaveConflict = false
             clearRecoveryDraft()
             onSaved?(copy)

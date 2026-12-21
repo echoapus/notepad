@@ -12,9 +12,9 @@ use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 const INDEX_PATH: &str = ".notepad/index.sqlite";
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 7;
 const ENTRY_COLUMNS: &str =
-    "id, path, title, created, modified, content_hash, sync_state, is_kanban, notebook, is_todo, daily, is_pinned, excerpt";
+    "id, path, title, created, modified, content_hash, sync_state, is_kanban, notebook, daily, is_pinned, excerpt";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -66,7 +66,6 @@ pub struct Entry {
     pub is_kanban: bool,
     /// Raw `notebook` front matter value; empty when absent.
     pub notebook: String,
-    pub is_todo: bool,
     /// Valid `daily` front matter date (YYYY-MM-DD); empty when absent.
     pub daily: String,
     pub is_pinned: bool,
@@ -94,7 +93,6 @@ impl Entry {
             sync_state,
             is_kanban,
             notebook: note.notebook.clone(),
-            is_todo: notepad_todo::is_todo_list(&note.text),
             daily: notepad_todo::daily_date(&note.text).unwrap_or_default(),
             is_pinned: note.is_pinned,
             excerpt: if is_kanban {
@@ -123,10 +121,9 @@ impl Entry {
             },
             is_kanban: row.get(7)?,
             notebook: row.get(8)?,
-            is_todo: row.get(9)?,
-            daily: row.get(10)?,
-            is_pinned: row.get(11)?,
-            excerpt: row.get(12)?,
+            daily: row.get(9)?,
+            is_pinned: row.get(10)?,
+            excerpt: row.get(11)?,
         })
     }
 }
@@ -201,7 +198,6 @@ impl Index {
                          sync_state TEXT NOT NULL,
                          is_kanban INTEGER NOT NULL,
                          notebook TEXT NOT NULL,
-                         is_todo INTEGER NOT NULL,
                          daily TEXT NOT NULL,
                          is_pinned INTEGER NOT NULL,
                          excerpt TEXT NOT NULL
@@ -316,12 +312,12 @@ impl Index {
 
     fn write(connection: &Connection, entry: &Entry) -> rusqlite::Result<()> {
         connection.execute(
-            "INSERT INTO notes (id,path,title,created,modified,content_hash,sync_state,is_kanban,notebook,is_todo,daily,is_pinned,excerpt)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+            "INSERT INTO notes (id,path,title,created,modified,content_hash,sync_state,is_kanban,notebook,daily,is_pinned,excerpt)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
             ON CONFLICT(id) DO UPDATE SET path=excluded.path,title=excluded.title,created=excluded.created,
             modified=excluded.modified,content_hash=excluded.content_hash,
             sync_state=excluded.sync_state,is_kanban=excluded.is_kanban,notebook=excluded.notebook,
-            is_todo=excluded.is_todo,daily=excluded.daily,is_pinned=excluded.is_pinned,
+            daily=excluded.daily,is_pinned=excluded.is_pinned,
             excerpt=excluded.excerpt",
             params![
                 entry.id.to_string(),
@@ -333,7 +329,6 @@ impl Index {
                 entry.sync_state.as_str(),
                 entry.is_kanban,
                 entry.notebook,
-                entry.is_todo,
                 entry.daily,
                 entry.is_pinned,
                 entry.excerpt,

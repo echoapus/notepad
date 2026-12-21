@@ -129,6 +129,7 @@ pub(crate) fn key_edit(
     key: &str,
     shift: bool,
     continue_lists: bool,
+    tab_width: u32,
 ) -> Option<TextEdit> {
     let start_byte = byte_offset(text, start)?;
     let end_byte = byte_offset(text, end)?;
@@ -138,7 +139,7 @@ pub(crate) fn key_edit(
     let fence = open_fence(&before[..before.len() - line.len()]);
     if key == "Tab" && fence.is_some() {
         if start == end && !shift {
-            return Some(insert(start, end, "    ".into()));
+            return Some(insert(start, end, " ".repeat(tab_width as usize)));
         }
         // A selection ending just after a newline excludes the following line.
         let last_byte = if start != end && text[..end_byte].ends_with('\n') {
@@ -160,7 +161,7 @@ pub(crate) fn key_edit(
                 let stripped = source.strip_prefix('\t').unwrap_or_else(|| {
                     let count = source
                         .bytes()
-                        .take(4)
+                        .take(tab_width as usize)
                         .take_while(|byte| *byte == b' ')
                         .count();
                     &source[count..]
@@ -168,9 +169,9 @@ pub(crate) fn key_edit(
                 replacement.push_str(stripped);
                 -((source.len() - stripped.len()) as i32)
             } else {
-                replacement.push_str("    ");
+                replacement.push_str(&" ".repeat(tab_width as usize));
                 replacement.push_str(source);
-                4
+                tab_width as i32
             };
             if index == 0 {
                 first_delta = delta;
@@ -274,7 +275,7 @@ fn linkable(title: &str) -> bool {
         && !title.ends_with(']')
 }
 
-fn in_inline_code(line: &str) -> bool {
+pub(crate) fn in_inline_code(line: &str) -> bool {
     let mut open = None;
     let mut run = 0;
     for character in line.chars().chain([' ']) {
@@ -292,7 +293,7 @@ fn in_inline_code(line: &str) -> bool {
     open.is_some()
 }
 
-fn open_fence(lines: &str) -> Option<(char, usize)> {
+pub(crate) fn open_fence(lines: &str) -> Option<(char, usize)> {
     let mut fence = None;
     for line in lines.lines() {
         let line = line.trim_start_matches(' ');
@@ -348,11 +349,11 @@ mod tests {
     fn list_continuation_keeps_utf16_offsets_and_resets_task_marker() {
         let text = "- [x] 🐈";
         let cursor = text.encode_utf16().count() as u32;
-        let edit = key_edit(text, cursor, cursor, "Enter", false, true).unwrap();
+        let edit = key_edit(text, cursor, cursor, "Enter", false, true, 4).unwrap();
         assert_eq!(edit.start, cursor);
         assert_eq!(edit.new_text, "\n- [ ] ");
         assert!(byte_offset(text, cursor - 1).is_none());
-        assert!(key_edit(text, cursor, cursor, "Enter", false, false).is_none());
+        assert!(key_edit(text, cursor, cursor, "Enter", false, false, 4).is_none());
     }
 
     #[test]

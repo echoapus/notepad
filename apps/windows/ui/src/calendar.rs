@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use js_sys::{Date, JSON};
@@ -8,7 +9,6 @@ use wasm_bindgen::JsValue;
 
 use crate::bridge::invoke;
 use crate::state::{App, CALENDAR_TAB};
-use crate::todo::{creation_order, creation_time, todo_checkbox, use_todos};
 
 const WEEKDAYS: [&str; 7] = [
     "Monday",
@@ -27,6 +27,21 @@ pub(crate) fn day_key(date: &Date) -> String {
         date.get_month() + 1,
         date.get_date()
     )
+}
+
+pub(crate) fn creation_time(note: &NoteSummary) -> f64 {
+    let time = Date::parse(&note.created);
+    if time.is_finite() {
+        time
+    } else {
+        f64::INFINITY
+    }
+}
+
+fn creation_order(left: &NoteSummary, right: &NoteSummary) -> Ordering {
+    creation_time(left)
+        .total_cmp(&creation_time(right))
+        .then_with(|| left.id.cmp(&right.id))
 }
 
 fn at_time(milliseconds: f64) -> Date {
@@ -88,7 +103,6 @@ impl CalendarDays {
 #[component]
 pub(crate) fn Calendar(app: App) -> impl IntoView {
     let selected = app.calendar_date;
-    let (todos, todo_disabled) = use_todos(app);
     let calendar_days = Memo::new(move |_| {
         app.listing
             .with(|listing| CalendarDays::from_notes(&listing.notes))
@@ -123,7 +137,6 @@ pub(crate) fn Calendar(app: App) -> impl IntoView {
                     let length = local_date(year, month + 1, 0).get_date();
                     let today = day_key(&Date::new_0());
                     let notes = calendar_days.read();
-                    let entries = todos.get();
                     let day_options = day_format();
 
                     view! {
@@ -139,13 +152,11 @@ pub(crate) fn Calendar(app: App) -> impl IntoView {
                                 let is_today = key == today;
                                 let daily = notes.daily.contains_key(&key);
                                 let activity = notes.activity.contains_key(&key);
-                                let due = entries.iter().any(|entry| entry.item.due == key && !entry.item.done);
                                 let label = [
                                     String::from(date.to_locale_date_string("en-US-u-ca-gregory", &day_options)),
                                     if is_today { "Today".into() } else { String::new() },
                                     if daily { "Has a daily note".into() } else { String::new() },
                                     if activity { "Has note activity".into() } else { String::new() },
-                                    if due { "Has open todos due".into() } else { String::new() },
                                 ].into_iter().filter(|label| !label.is_empty()).collect::<Vec<_>>().join(", ");
                                 view! {
                                     <button type="button" class:today=is_today aria-label=label
@@ -155,7 +166,6 @@ pub(crate) fn Calendar(app: App) -> impl IntoView {
                                         <span class="calendar-dots" aria-hidden="true">
                                             {daily.then(|| view! { <i class="daily-dot"></i> })}
                                             {activity.then(|| view! { <i class="activity-dot"></i> })}
-                                            {due.then(|| view! { <i class="due-dot"></i> })}
                                         </span>
                                     </button>
                                 }
@@ -170,7 +180,6 @@ pub(crate) fn Calendar(app: App) -> impl IntoView {
                     let heading = String::from(date.to_locale_date_string("en-US-u-ca-gregory", &day_format()));
                     let daily_action = if notes.daily.contains_key(&selected_date) { "Open Daily Note" } else { "Create Daily Note" };
                     let activity = notes.activity.get(&selected_date).cloned().unwrap_or_default();
-                    let due = todos.get().into_iter().filter(|entry| entry.item.due == selected_date).collect::<Vec<_>>();
                     view! {
                         <div class="calendar-details">
                             <h2>{heading}</h2>
@@ -179,26 +188,9 @@ pub(crate) fn Calendar(app: App) -> impl IntoView {
                                     let date = selected_date.clone();
                                     app.run(move || async move {
                                         let note: NoteSummary = invoke("daily_note", json!({ "date": date })).await?;
-                                        app.open_note(note.id).await
+                                        app.open_note_in(note.id, crate::state::Mode::Edit).await
                                     });
                                 }>{daily_action}</button>
-                            {(!due.is_empty()).then(|| view! {
-                                <h3>"Todos Due"</h3>
-                                <ul class="todo-list">
-                                    {due.into_iter().map(|entry| {
-                                        let done = entry.item.done;
-                                        let text = entry.item.text.clone();
-                                        view! {
-                                            <li class="todo-row" class:completed=done>
-                                                <label class="feature-actions">
-                                                    {todo_checkbox(app, todo_disabled, entry)}
-                                                    <span>{text}</span>
-                                                </label>
-                                            </li>
-                                        }
-                                    }).collect_view()}
-                                </ul>
-                            })}
                             {(!activity.is_empty()).then(|| view! {
                                 <h3>"Notes"</h3>
                                 <ul class="calendar-notes">

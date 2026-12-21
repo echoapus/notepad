@@ -12,7 +12,6 @@ mod sidebar;
 mod state;
 mod sync;
 mod sync_view;
-mod todo;
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -23,9 +22,8 @@ use crate::kanban::{Board, NewBoardDialog};
 use crate::prompt::PromptDialog;
 use crate::quick_open_view::QuickOpen;
 use crate::sidebar::{new_note, Sidebar, Trash};
-use crate::state::{App, Appearance, Mode, CALENDAR_TAB, TODO_TAB};
+use crate::state::{App, Appearance, Mode, CALENDAR_TAB};
 use crate::sync_view::SyncBar;
-use crate::todo::Todo;
 
 fn main() {
     leptos::mount::mount_to_body(|| view! { <Notepad/> });
@@ -90,14 +88,19 @@ fn Notepad() -> impl IntoView {
                         fallback=|| view! { <p class="empty" role="status">"Opening vault…"</p> }>
                         <section class="editor-empty" aria-labelledby="editor-empty-title">
                             <img src="hamster.svg" alt="" width="78" height="92"/>
-                            <h1 id="editor-empty-title">{move || if app.listing.with(|listing| listing.notes.is_empty()) {
+                            <h1 id="editor-empty-title">{move || if app.vault_location.with(Option::is_none) {
+                                "No notes folder"
+                            } else if app.listing.with(|listing| listing.notes.is_empty()) {
                                 "Nothing stashed yet"
                             } else {
                                 "No note open"
                             }}</h1>
-                            <p>"Write something down. I’ll keep it safe."</p>
-                            <button type="button" disabled=move || app.busy.get()
-                                on:click=move |_| new_note(app, app.selected_notebook())>"New Note"</button>
+                            <Show when=move || app.vault_location.with(Option::is_some)
+                                fallback=|| view! { <p>"Choose your notes folder in Settings."</p> }>
+                                <p>"Write something down. I’ll keep it safe."</p>
+                                <button type="button" disabled=move || app.busy.get()
+                                    on:click=move |_| new_note(app, app.selected_notebook())>"New Note"</button>
+                            </Show>
                         </section>
                     </Show>
                 </Show>
@@ -113,7 +116,6 @@ fn Notepad() -> impl IntoView {
 #[component]
 fn ActivePanel(app: App, id: String) -> impl IntoView {
     match id.as_str() {
-        TODO_TAB => view! { <Todo app=app/> }.into_any(),
         CALENDAR_TAB => view! { <Calendar app=app/> }.into_any(),
         _ => {
             let id = StoredValue::new(id);

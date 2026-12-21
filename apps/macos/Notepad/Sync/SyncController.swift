@@ -25,6 +25,7 @@ final class SyncController: ObservableObject {
     /// 筆記資料夾在垃圾桶裡：清空垃圾桶會刪掉筆記，同步可能把刪除擴散到另一端，所以不啟動同步
     @Published private(set) var isVaultInTrash = false
     @Published private(set) var deletionAlert: PendingDeletion?
+    @Published private(set) var pendingDeletion: PendingDeletion?
     /// 定期同步間隔（分鐘）；變更後立即以新間隔重啟排程
     @Published var intervalMinutes: Int = SyncController.storedIntervalMinutes() {
         didSet {
@@ -105,6 +106,7 @@ final class SyncController: ObservableObject {
     }
 
     private var core: NotepadCore?
+    private var vaultPath = ""
     private var settings = SyncSettings()
     private var generation: UInt64 = 0
     private var lifecycleTask: Task<Void, Never>?
@@ -112,13 +114,7 @@ final class SyncController: ObservableObject {
     private var isStarting = false
     private var isRunning = false
     private var lastActivationSync = Date.distantPast
-    private var pendingDeletion: PendingDeletion?
     private var dismissedDeletionFingerprints: Set<UInt64> = []
-
-    func canPrepareTodoList(for core: NotepadCore?) -> Bool {
-        guard let core, self.core === core, status == .idle else { return false }
-        return !isEnabled || lastSyncDate != nil
-    }
 
     var lastSyncText: String? {
         guard let lastSyncDate else { return nil }
@@ -155,7 +151,7 @@ final class SyncController: ObservableObject {
         #endif
     }
 
-    func start(core: NotepadCore, settings: SyncSettings) {
+    func start(core: NotepadCore, vaultPath: String, settings: SyncSettings) {
         let sameVault = self.core === core
         let sameTarget = self.settings.targetMatches(settings)
         stopScheduler()
@@ -169,13 +165,13 @@ final class SyncController: ObservableObject {
         }
 
         self.core = core
+        self.vaultPath = vaultPath
         self.settings = settings
-        let vaultPath = core.vaultPath()
         isVaultInTrash = FileManager.default.fileExists(atPath: vaultPath)
             && !URL(fileURLWithPath: vaultPath).pathComponents.allSatisfy { $0 != ".Trash" && $0 != ".Trashes" }
         isEnabled = settings.kind != .none && !isVaultInTrash
         refreshConflicts(core: core)
-        guard isEnabled, pendingDeletion == nil else { return }
+        guard isEnabled else { return }
         startScheduler(core: core, triggerImmediately: true)
     }
 
@@ -201,10 +197,12 @@ final class SyncController: ObservableObject {
             }
         }
 
-        isStarting = true
+        isStarting = pendingDeletion == nil
         lifecycleTask = Task { [weak self] in
             await previous?.value
-            guard self?.generation == generation else { return }
+            // 停止舊排程期間，正在完成的刪除確認可能已清除 pendingDeletion。
+            guard self?.generation == generation, self?.pendingDeletion == nil else { return }
+            self?.isStarting = true
             do {
                 try await Task.detached(priority: .userInitiated) {
                     try core.startAutoSync(target: target, intervalMinutes: interval, limit: limit, listener: listener)
@@ -226,6 +224,7 @@ final class SyncController: ObservableObject {
         clearPendingDeletion()
         status = .idle
         core = nil
+        vaultPath = ""
         settings = SyncSettings()
         isEnabled = false
         isVaultInTrash = false
@@ -244,15 +243,15 @@ final class SyncController: ObservableObject {
     }
 
     func syncNow() {
-        if status == .pausedForDeletion {
+        guard let core, isEnabled, !isStarting else { return }
+        if pendingDeletion != nil {
             showDeletionAlert()
             return
         }
-        guard let core, isEnabled, !isStarting else { return }
         if isRunning {
             core.triggerSync()
         } else {
-            start(core: core, settings: settings)
+            start(core: core, vaultPath: vaultPath, settings: settings)
         }
     }
 
@@ -261,6 +260,7 @@ final class SyncController: ObservableObject {
         guard let core, isEnabled, deletionAlert != nil else { return }
         deletionAlert = nil
         let generation = self.generation
+        let settings = self.settings
         let target = settings.target
         let limit = deletionLimit
         let previous = lifecycleTask
@@ -273,15 +273,19 @@ final class SyncController: ObservableObject {
                 let report = try await Task.detached(priority: .userInitiated) {
                     try core.syncNow(target: target, deletions: policy, limit: limit)
                 }.value
-                guard let self, self.generation == generation else { return }
+                guard let self, self.core === core, self.isEnabled,
+                      self.settings.targetMatches(settings) else { return }
                 self.clearPendingDeletion()
                 self.lastSyncDate = Date(timeIntervalSince1970: TimeInterval(report.finishedUnix))
                 self.status = .idle
                 self.refreshConflicts(core: core)
-                self.startScheduler(core: core, triggerImmediately: false)
+                if self.generation == generation {
+                    self.startScheduler(core: core, triggerImmediately: false)
+                }
             } catch {
-                guard let self, self.generation == generation else { return }
-                self.isStarting = false
+                guard let self, self.core === core, self.isEnabled,
+                      self.settings.targetMatches(settings) else { return }
+                if self.generation == generation { self.isStarting = false }
                 self.handleFailure(error)
             }
         }
@@ -306,7 +310,7 @@ final class SyncController: ObservableObject {
     private func handleFailure(_ error: Error) {
         if case .MassDeletion(_, _, let total, let localMissing, let remoteMissing, let fingerprint) = error as? CoreError {
             // 暫停排程，等使用者確認後再用目前的刪除範圍比對指紋。
-            if isRunning { stopScheduler() }
+            if isRunning || isStarting { stopScheduler() }
             pendingDeletion = PendingDeletion(
                 total: total,
                 localMissing: localMissing,
@@ -317,7 +321,7 @@ final class SyncController: ObservableObject {
                 showDeletionAlert()
             }
         }
-        status = pendingDeletion == nil ? Self.failureStatus(error) : .pausedForDeletion
+        status = Self.failureStatus(error)
     }
 
     /// 切回 App 時呼叫；間隔太短就略過，避免頻繁切換時一直停在同步中
@@ -396,7 +400,11 @@ final class SyncController: ObservableObject {
         conflictTask = nil
         isStarting = false
         isRunning = false
-        status = pendingDeletion == nil ? .idle : .pausedForDeletion
+        if pendingDeletion == nil {
+            status = .idle
+        } else if status == .syncing {
+            status = .pausedForDeletion
+        }
         guard let core, isEnabled else { return }
 
         // Rust 會等待同步執行緒結束，下一次啟動必須等這次停止完成。

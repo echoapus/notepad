@@ -18,4 +18,15 @@ enum VaultDates {
         guard parts.count == 3 else { return nil }
         return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
     }
+
+    static func creationDates(_ notes: [NoteSummary]) -> [String: Date] {
+        let iso = ISO8601DateFormatter()
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var dates: [String: Date] = [:]
+        for note in notes {
+            dates[note.id] = iso.date(from: note.created) ?? fractional.date(from: note.created)
+        }
+        return dates
+    }
 }

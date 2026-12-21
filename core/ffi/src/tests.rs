@@ -1532,71 +1532,6 @@ fn boards_create_custom_columns_and_reject_invalid_titles() {
 }
 
 #[test]
-fn todo_list_creates_edits_and_sets_summary_flags() {
-    let scratch = Scratch::new();
-    let core = scratch.open();
-    let list = core.create_todo_list("待辦".into(), String::new()).unwrap();
-    assert!(list.is_todo);
-    assert!(!list.is_kanban);
-    assert!(list.daily.is_empty());
-
-    let document = core.read_note(list.id.clone()).unwrap();
-    assert!(document.summary.is_todo);
-    assert!(document.text.contains("todo: true\n"));
-    assert!(todo_parse(document.text.clone()).unwrap().is_empty());
-
-    let text = todo_add(document.text, "買牛奶".into(), "2026-12-20".into()).unwrap();
-    let text = todo_add(text, "繳電話費".into(), String::new()).unwrap();
-    let text = todo_edit(text, 0, "買豆漿".into()).unwrap();
-    let text = todo_set_done(text, 1, true).unwrap();
-    let text = todo_set_due(text, 0, String::new()).unwrap();
-    let text = todo_set_due(text, 1, "2026-12-25".into()).unwrap();
-    let items = todo_parse(text.clone()).unwrap();
-    assert_eq!(items.len(), 2);
-    assert_eq!(
-        (items[0].text.as_str(), items[0].done, items[0].due.as_str()),
-        ("買豆漿", false, "")
-    );
-    assert_eq!(
-        (items[1].text.as_str(), items[1].done, items[1].due.as_str()),
-        ("繳電話費", true, "2026-12-25")
-    );
-
-    let text = todo_delete(text, 0).unwrap();
-    assert_eq!(todo_parse(text.clone()).unwrap().len(), 1);
-    assert!(matches!(
-        todo_add(text.clone(), "無效".into(), "2026-02-30".into()),
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        todo_add(text.clone(), "買牛奶 📅 2026-12-20".into(), String::new()),
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        todo_edit(text.clone(), 0, "買牛奶 📅 2026-12-20".into()),
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        todo_edit(text.clone(), 5, "超出".into()),
-        Err(CoreError::InvalidInput { .. })
-    ));
-
-    core.save_note(list.id.clone(), text).unwrap();
-    let regular = core.create_note("一般".into(), String::new()).unwrap();
-    assert!(!regular.is_todo);
-    assert!(regular.daily.is_empty());
-    assert!(todo_parse(core.read_note(regular.id.clone()).unwrap().text).is_none());
-
-    let notes = core.list_vault(TreeOrder::Title).unwrap().notes;
-    assert!(notes
-        .iter()
-        .any(|n| n.id == list.id && n.is_todo && !n.is_kanban && n.daily.is_empty()));
-    assert!(notes
-        .iter()
-        .any(|n| n.id == regular.id && !n.is_todo && n.daily.is_empty()));
-}
-
-#[test]
 fn daily_note_reuses_earliest_existing_and_rejects_invalid_dates() {
     let scratch = Scratch::new();
     let core = scratch.open();
@@ -1614,7 +1549,6 @@ fn daily_note_reuses_earliest_existing_and_rejects_invalid_dates() {
         .unwrap();
     assert_eq!(first.title, "2026-12-13");
     assert_eq!(first.daily, "2026-12-13");
-    assert!(!first.is_todo);
     assert!(!first.is_kanban);
     assert!(first.notebook.is_empty());
     let first_doc = core.read_note(first.id.clone()).unwrap();
@@ -1660,10 +1594,15 @@ fn daily_note_reuses_earliest_existing_and_rejects_invalid_dates() {
     assert_eq!(leap.title, "2024-02-29");
     assert_eq!(leap.daily, "2024-02-29");
     assert_eq!(leap.notebook, notebook.id);
+    let regular = core.create_note("一般".into(), String::new()).unwrap();
+    assert!(regular.daily.is_empty());
     let notes = core.list_vault(TreeOrder::Title).unwrap().notes;
     assert!(notes
         .iter()
         .any(|n| n.id == leap.id && n.daily == "2024-02-29" && n.notebook == notebook.id));
+    assert!(notes
+        .iter()
+        .any(|n| n.id == regular.id && n.daily.is_empty()));
 }
 
 #[test]

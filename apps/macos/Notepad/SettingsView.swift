@@ -477,8 +477,8 @@ struct SettingsView: View {
         draft = settings
         password = ""
         refreshStoredPasswordStatus(debounce: false)
-        if let core = appState.core, !appState.isVaultMissing {
-            syncController.start(core: core, settings: settings)
+        if let core = appState.core, let vaultPath = appState.vaultPath, !appState.isVaultMissing {
+            syncController.start(core: core, vaultPath: vaultPath, settings: settings)
         } else {
             syncController.stop()
         }

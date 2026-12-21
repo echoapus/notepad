@@ -13,8 +13,6 @@ targets:
       - path: Notepad
         excludes:
           - Info.plist
-          - Notepad.entitlements
-      - path: Shared
       - path: ../../resources/AppIcons.xcassets
       - path: ../macos/Notepad/Generated/notepad_ffi.swift
         group: Shared/Generated
@@ -38,8 +36,6 @@ targets:
         group: Shared/Editor
       - path: ../macos/Notepad/Editor/WikiLinkCompletion.swift
         group: Shared/Editor
-      - path: ../macos/Notepad/Shortcuts/TodoEntry.swift
-        group: Shared/Shortcuts
       - path: ../macos/Notepad/Shortcuts/CalendarDays.swift
         group: Shared/Shortcuts
       - path: ../macos/Notepad/Shortcuts/VaultDates.swift
@@ -70,9 +66,6 @@ targets:
             destination: resources
             subpath: Preview
     dependencies:
-      - target: NotepadWidget
-        embed: true
-        link: false
       - framework: ../macos/Frameworks/NotepadFFI.xcframework
         embed: false
       - sdk: Security.framework
@@ -82,9 +75,6 @@ targets:
         CFBundleDisplayName: HamsterNut
         CFBundleShortVersionString: "0.1.1"
         CFBundleVersion: "2"
-        CFBundleURLTypes:
-          - CFBundleURLName: com.local.notepad.ios
-            CFBundleURLSchemes: [notepad]
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -112,46 +102,7 @@ targets:
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
-        CODE_SIGN_ENTITLEMENTS: Notepad/Notepad.entitlements
         DEVELOPMENT_TEAM: ""
-    attributes:
-      SystemCapabilities:
-        com.apple.ApplicationGroups.iOS:
-          enabled: 1
-
-  NotepadWidget:
-    type: app-extension
-    platform: iOS
-    sources:
-      - path: NotepadWidget
-        excludes:
-          - Info.plist
-          - NotepadWidget.entitlements
-      - path: Shared
-      - path: ../macos/Notepad/Shortcuts/VaultDates.swift
-        group: Shared/Shortcuts
-    info:
-      path: NotepadWidget/Info.plist
-      properties:
-        CFBundleDisplayName: HamsterNut
-        CFBundleShortVersionString: "0.1.1"
-        CFBundleVersion: "2"
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.widgetkit-extension
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.local.notepad.ios.widget
-        SWIFT_VERSION: "5.0"
-        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-        TARGETED_DEVICE_FAMILY: "1,2"
-        APPLICATION_EXTENSION_API_ONLY: YES
-        CODE_SIGN_STYLE: Automatic
-        CODE_SIGN_ENTITLEMENTS: NotepadWidget/NotepadWidget.entitlements
-        DEVELOPMENT_TEAM: ""
-    attributes:
-      SystemCapabilities:
-        com.apple.ApplicationGroups.iOS:
-          enabled: 1
 
   NotepadTests:
     type: bundle.unit-test

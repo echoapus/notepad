@@ -1621,7 +1621,6 @@ name = "notepad-todo"
 version = "0.1.0"
 dependencies = [
  "notepad-frontmatter",
- "pulldown-cmark",
  "thiserror",
 ]
 

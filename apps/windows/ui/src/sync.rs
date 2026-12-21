@@ -2,7 +2,7 @@ use js_sys::Date;
 use leptos::prelude::*;
 use notepad_windows_api::{
     ConflictInfo, DeletionLimit, DeletionPolicy, Error, PendingDeletion, ScheduledSync, SyncEvent,
-    SyncFailure, SyncReport, SyncTarget,
+    SyncFailure, SyncProgress, SyncReport, SyncTarget,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -80,11 +80,13 @@ pub(crate) struct Sync {
     scheduled: RwSignal<bool>,
     generation: RwSignal<u32>,
     revision: RwSignal<u32>,
+    progress: RwSignal<Option<(String, String)>>,
+    progress_generation: RwSignal<u32>,
 }
 
 impl Sync {
     pub fn new() -> Self {
-        Self {
+        let sync = Self {
             settings: RwSignal::new(SyncSettings::load()),
             conflicts: RwSignal::new(Vec::new()),
             pending: RwSignal::new(None),
@@ -98,6 +100,47 @@ impl Sync {
             scheduled: RwSignal::new(false),
             generation: RwSignal::new(0),
             revision: RwSignal::new(0),
+            progress: RwSignal::new(None),
+            progress_generation: RwSignal::new(0),
+        };
+        let active = Memo::new(move |_| sync.manual_active.get() || sync.core_active.get());
+        Effect::new(move |_| {
+            let running = active.get();
+            sync.progress_generation
+                .update(|generation| *generation = generation.wrapping_add(1));
+            sync.progress.set(None);
+            if running {
+                let generation = sync.progress_generation.get_untracked();
+                spawn_local(sync.poll_progress(generation));
+            }
+        });
+        sync
+    }
+
+    async fn poll_progress(self, generation: u32) {
+        let mut last = None;
+        let mut idle: u32 = 0;
+        while self.progress_generation.get_untracked() == generation && self.core_running() {
+            delay(500).await;
+            if self.progress_generation.get_untracked() != generation || !self.core_running() {
+                break;
+            }
+            let Ok(progress) = invoke_sync::<SyncProgress>("sync_progress", json!({})).await else {
+                continue;
+            };
+            if self.progress_generation.get_untracked() != generation || !self.core_running() {
+                break;
+            }
+            if last == Some(progress) {
+                // shortcut: count completed polls, so suspended time is excluded; use a
+                // suspending clock if delayed polling becomes significant.
+                idle = idle.saturating_add(500);
+            } else {
+                last = Some(progress);
+                idle = 0;
+            }
+            self.progress
+                .set(Some(progress_text(progress, idle / 5000 * 5)));
         }
     }
 
@@ -114,17 +157,12 @@ impl Sync {
         self.manual_active.get_untracked() || self.core_active.get_untracked()
     }
 
-    pub fn can_prepare_todo(self) -> bool {
-        !self.manual_active.get()
-            && !self.auto_active.get()
-            && self.pending.with(Option::is_none)
-            && self.failure.with(Option::is_none)
-            && (!self.enabled() || self.last_sync.with(Option::is_some))
-    }
-
     pub fn status(self) -> String {
         if self.manual_active.get() || self.auto_active.get() {
-            "Syncing".into()
+            self.progress
+                .get()
+                .map(|(_, detail)| detail)
+                .unwrap_or_else(|| "Syncing".into())
         } else if self.pending.with(Option::is_some) {
             "Sync paused. Review pending deletions.".into()
         } else if !self.enabled() {
@@ -136,6 +174,13 @@ impl Sync {
         } else {
             "Never synced".into()
         }
+    }
+
+    pub fn short_status(self) -> String {
+        self.progress
+            .get()
+            .map(|(short, _)| short)
+            .unwrap_or_else(|| self.status())
     }
 
     pub fn last_sync_text(self) -> Option<String> {
@@ -234,7 +279,11 @@ impl Sync {
     }
 
     pub fn request(self, app: App) {
-        if !app.ready.get_untracked() || app.busy.get_untracked() || !untrack(|| self.enabled()) {
+        if !app.ready.get_untracked()
+            || app.busy.get_untracked()
+            || app.vault_location.with_untracked(Option::is_none)
+            || !untrack(|| self.enabled())
+        {
             return;
         }
         if self.pending.with_untracked(Option::is_some) {
@@ -358,7 +407,7 @@ impl Sync {
         persisted
     }
 
-    fn reset_target_status(self) {
+    pub(crate) fn reset_target_status(self) {
         self.pending.set(None);
         self.show_deletions.set(false);
         self.last_sync.set(None);
@@ -400,6 +449,66 @@ impl Sync {
     pub fn pending_error(self) -> Option<String> {
         self.failure.get()
     }
+}
+
+fn progress_text(progress: SyncProgress, idle_seconds: u32) -> (String, String) {
+    let (short, detail) = match progress {
+        SyncProgress::Connecting => ("Connecting…".into(), "Connecting…".into()),
+        SyncProgress::Listing { found } => (
+            "Checking…".into(),
+            format!("Checking remote files… {found} found."),
+        ),
+        SyncProgress::Syncing { done, total } => {
+            let percent = if total == 0 {
+                100
+            } else {
+                u64::from(done) * 100 / u64::from(total)
+            };
+            (
+                format!("{percent}%"),
+                format!("Syncing {percent}% ({done} of {total} items)."),
+            )
+        }
+    };
+    if idle_seconds >= 15 {
+        (
+            "Waiting…".into(),
+            format!("{detail} No progress for {idle_seconds} seconds."),
+        )
+    } else {
+        (short, detail)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn detailed_progress_matches_mac() {
+    assert_eq!(
+        progress_text(SyncProgress::Connecting, 0),
+        ("Connecting…".to_owned(), "Connecting…".to_owned())
+    );
+    assert_eq!(
+        progress_text(SyncProgress::Listing { found: 7 }, 10),
+        (
+            "Checking…".to_owned(),
+            "Checking remote files… 7 found.".to_owned()
+        )
+    );
+    assert_eq!(
+        progress_text(SyncProgress::Syncing { done: 1, total: 3 }, 0),
+        ("33%".to_owned(), "Syncing 33% (1 of 3 items).".to_owned())
+    );
+    assert_eq!(
+        progress_text(SyncProgress::Syncing { done: 0, total: 0 }, 0),
+        ("100%".to_owned(), "Syncing 100% (0 of 0 items).".to_owned())
+    );
+    assert_eq!(
+        progress_text(SyncProgress::Connecting, 15),
+        (
+            "Waiting…".to_owned(),
+            "Connecting… No progress for 15 seconds.".to_owned()
+        )
+    );
 }
 
 pub(crate) fn as_error(error: SyncFailure) -> Error {

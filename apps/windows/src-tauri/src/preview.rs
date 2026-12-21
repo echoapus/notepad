@@ -26,6 +26,13 @@ pub(crate) struct Previews {
 }
 
 impl Previews {
+    pub(crate) fn clear(&self) {
+        self.pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
     pub(crate) fn render(
         &self,
         content: PreviewContent,

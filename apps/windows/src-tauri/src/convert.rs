@@ -59,7 +59,7 @@ macro_rules! enumeration {
 }
 
 record!(ffi => api, NoteSummary {
-    id, title, notebook, path, created, modified_unix, is_kanban, is_todo, daily, is_pinned, excerpt,
+    id, title, notebook, path, created, modified_unix, is_kanban, daily, is_pinned, excerpt,
 });
 impl Convert<api::SearchHit> for ffi::SearchHit {
     fn convert(self) -> api::SearchHit {
@@ -176,7 +176,6 @@ impl Convert<api::ConflictInfo> for ffi::ConflictInfo {
 }
 
 record!(ffi => api, KanbanCard { text, done, links, has_details });
-record!(ffi => api, TodoItem { text, done, due });
 
 impl Convert<api::KanbanColumn> for ffi::KanbanColumn {
     fn convert(self) -> api::KanbanColumn {

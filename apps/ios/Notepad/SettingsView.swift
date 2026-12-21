@@ -6,6 +6,7 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var sync: SyncController
+    let reviewPendingDeletions: () -> Void
     @AppStorage("autoPair") private var autoPair = true
     @AppStorage("continueLists") private var continueLists = true
     @AppStorage("pasteURLsAsLinks") private var pasteURLsAsLinks = true
@@ -13,8 +14,11 @@ struct SettingsView: View {
     @AppStorage("typewriterMode") private var typewriterMode = false
 
     @State private var draft = SyncSettings.load()
+    @State private var savedSettings = SyncSettings.load()
     @State private var password = ""
     @State private var hasStoredPassword = false
+    @State private var passwordGeneration: UInt64 = 0
+    @State private var isConfirmingSignOut = false
     @State private var isWorking = false
     @State private var message: String?
 
@@ -47,6 +51,9 @@ struct SettingsView: View {
                 ImageImportSettings()
                 Section("Sync") {
                     LabeledContent("Status") { SyncStatusText(sync: sync) }
+                    if sync.isEnabled, sync.pendingDeletion != nil, sync.status != .syncing {
+                        Button("Review Pending Deletions", action: reviewPendingDeletions)
+                    }
                     if !sync.conflicts.isEmpty {
                         LabeledContent("Sync Conflicts", value: sync.conflicts.count.formatted())
                     }
@@ -74,6 +81,9 @@ struct SettingsView: View {
                         }
                     }
                     Button("Save Sync Settings", action: saveSettings)
+                    if savedSettings.kind == .webdav {
+                        Button("Sign Out", role: .destructive) { isConfirmingSignOut = true }
+                    }
                     if isWorking {
                         ProgressView()
                     }
@@ -93,6 +103,12 @@ struct SettingsView: View {
             }
         }
         .interactiveDismissDisabled(isWorking)
+        .alert("Sign out of WebDAV?", isPresented: $isConfirmingSignOut) {
+            Button("Cancel", role: .cancel) {}
+            Button("Sign Out", role: .destructive, action: signOut)
+        } message: {
+            Text("Signing out stops automatic sync and removes the saved password from Keychain. Your local notes stay on this device.")
+        }
         .task(id: draft.normalized) {
             await refreshPasswordStatus(for: draft.normalized)
         }
@@ -110,6 +126,8 @@ struct SettingsView: View {
     }
 
     private func refreshPasswordStatus(for settings: SyncSettings) async {
+        guard !Task.isCancelled, settings == draft.normalized else { return }
+        let generation = passwordGeneration
         hasStoredPassword = false
         guard settings.kind == .webdav,
               !settings.webdavURL.isEmpty,
@@ -118,7 +136,7 @@ struct SettingsView: View {
         let exists = await Task.detached(priority: .utility) {
             hasWebdavPassword(url: settings.webdavURL, username: settings.webdavUsername)
         }.value
-        if !Task.isCancelled {
+        if !Task.isCancelled, generation == passwordGeneration, settings == draft.normalized {
             hasStoredPassword = exists
         }
     }
@@ -159,13 +177,38 @@ struct SettingsView: View {
                     return true
                 }.value
                 guard available else { return "Enter your WebDAV password." }
+                passwordGeneration &+= 1
                 hasStoredPassword = true
             }
             try settings.save()
+            savedSettings = settings
             draft = settings
             self.password = ""
             model.restartSync()
             return "Sync settings saved."
+        }
+    }
+
+    private func signOut() {
+        let account = savedSettings
+        perform {
+            try await Task.detached(priority: .userInitiated) {
+                do {
+                    try removeWebdavPassword(url: account.webdavURL, username: account.webdavUsername)
+                } catch CoreError.Auth(_) {
+                    // 鑰匙圈項目已不存在，仍可完成登出。
+                }
+            }.value
+            passwordGeneration &+= 1
+            hasStoredPassword = false
+            var settings = account
+            settings.kind = .none
+            try settings.save()
+            savedSettings = settings
+            draft = settings
+            password = ""
+            model.restartSync()
+            return "Signed out of WebDAV."
         }
     }
 
