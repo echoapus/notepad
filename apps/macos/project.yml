@@ -62,8 +62,8 @@ targets:
       properties:
         CFBundleDisplayName: HamsterNut
         CFBundleName: $(PRODUCT_NAME)
-        CFBundleShortVersionString: "0.1.1"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "0.1.2"
+        CFBundleVersion: "3"
         LSApplicationCategoryType: public.app-category.productivity
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSHighResolutionCapable: true

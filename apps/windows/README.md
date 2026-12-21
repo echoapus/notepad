@@ -1,7 +1,7 @@
 # HamsterNut for Windows
 
 > [!NOTE]
-> Windows development resumed on 2026-12-20. CI builds this app on each manually started run, and it has not been fully tested on real hardware yet. Release 0.1.1-Beta contains the macOS app only.
+> Windows development resumed on 2026-12-20. CI builds this app on each manually started run, and it has not been fully tested on real hardware yet. Release 0.1.2-Beta contains the macOS app and Windows installer.
 
 The app creates its default vault at `%USERPROFILE%\Documents\Notepad` on first launch. **Settings → Notes Folder → Change Notes Folder…** opens another folder after saving pending edits and waiting for sync. The chosen folder is remembered, and open tabs are restored per folder. If the remembered folder is missing, the app asks you to restore it or select a new location. It uses the repository's Rust core and stores notes as UTF-8 Markdown.
 
@@ -40,9 +40,9 @@ cargo tauri dev
 
 Run `cargo tauri build` to build the release UI and package an NSIS installer. Find the installer in `target\release\bundle\nsis`. The installer downloads the WebView2 bootstrapper when WebView2 is missing. It installs for all users under `C:\Program Files\HamsterNut` and asks for administrator approval.
 
-## Download the CI installer
+## Download the installer
 
-Release 0.1.1-Beta contains the macOS app only. CI builds the Windows app on each manually started run and keeps the NSIS installer in **Actions → Build** for 14 days. The Windows app has not been fully tested on real hardware.
+Download `HamsterNut_0.1.2_x64-setup.exe` from the [releases page](https://github.com/echoapus/notepad/releases). The installer is unsigned, and SmartScreen may show a warning. CI builds the Windows app on each manually started run and keeps the NSIS installer in **Actions → Build** for 14 days. The Windows app has not been fully tested on real hardware.
 
 ## Manual checklist
 

@@ -19,7 +19,7 @@ HamsterNut 是支援 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。
 ## 交付
 
 - macOS：GitHub Actions 提供 Apple Silicon ad-hoc 簽章產物，未經 Apple 公證。
-- iOS／iPadOS：在 Mac 上以 Xcode 簽署及安裝。
-- Windows：以 NSIS 安裝程式交付；發行版 0.1.1-Beta 僅包含 macOS 版。CI 會在每次手動執行時建置 Windows 版，並於 **Actions → Build** 保留 NSIS 安裝程式 14 天。Windows 版尚未完成實機驗收。
+- iOS／iPadOS：在 Mac 上以 Xcode 簽署及安裝；目前只編譯過，尚未完成實機驗收。
+- Windows：以 NSIS 安裝程式交付；發行版 0.1.2-Beta 包含 macOS 版與 Windows 安裝程式。CI 會在每次手動執行時建置 Windows 版，並於 **Actions → Build** 保留 NSIS 安裝程式 14 天。Windows 版尚未完成實機驗收。
 
 平台安裝與建置說明見各平台 README；系統設計以 [架構文件](ARCHITECTURE.md) 為準。
