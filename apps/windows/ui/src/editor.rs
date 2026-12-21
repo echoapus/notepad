@@ -1144,7 +1144,8 @@ pub(crate) fn Editor(app: App, id: String) -> impl IntoView {
                                 if token.is_empty() || languages.with(|items| items.iter().any(|(_, known)| known == &token)) {
                                     None
                                 } else {
-                                    Some(view! { <option value=token.clone() selected=true>{token}</option> })
+                                    let label = token.clone();
+                                    Some(view! { <option value=token selected=true>{label}</option> })
                                 }
                             }}
                             {move || languages.get().into_iter().map(|(name, token)| view! {

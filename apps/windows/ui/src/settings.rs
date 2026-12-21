@@ -219,7 +219,8 @@ fn EditorSettings(app: App) -> impl IntoView {
                 on:change=move |event| app.set_editor_prefs(|prefs| prefs.autosave_delay = event_target_value(&event).parse().unwrap_or(1.0))>
                 {(1..=20).map(|step| {
                     let value = (step as f64 / 2.0).to_string();
-                    view! { <option value=value.clone()>{value}</option> }
+                    let label = value.clone();
+                    view! { <option value=value>{label}</option> }
                 }).collect_view()}
             </select>
             <label for="settings-smart-quotes">"Smart Quotes"</label>
