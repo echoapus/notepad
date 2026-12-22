@@ -722,7 +722,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 
 **Windows**
 
-發行版 0.1.2-Beta 包含 macOS 版與 Windows 安裝程式，可從[發行頁面](https://github.com/echoapus/notepad/releases)下載 `HamsterNut_0.1.2_x64-setup.exe`。安裝程式未簽章，SmartScreen 可能顯示警告。CI 會在每次手動執行時建置 Windows 版，並於 **Actions → Build** 保留 NSIS 安裝程式 14 天；Windows 版目前尚未完成實機驗收。從原始碼建置的方式見 [Windows README](../apps/windows/README.md)。
+發行版 0.1.2-Beta 包含 macOS 版與 Windows 安裝程式，可從[發行頁面](https://github.com/echoapus/notepad/releases)下載 `HamsterNut_0.1.2_x64-setup.exe`。安裝程式未簽章，SmartScreen 可能顯示警告。CI 會在每次手動執行時建置 Windows 版，並於 **Actions → Build** 保留 NSIS 安裝程式 14 天；Windows 版已於 2026-12-22 通過初步實機驗收。從原始碼建置的方式見 [Windows README](../apps/windows/README.md)。
 
 ---
 
@@ -765,12 +765,13 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-21 | iOS 與 Windows 移除 Todo 畫面及行事曆的到期待辦，iOS 移除 Widget。各平台保留 Markdown 待辦清單格式、筆記活動及每日筆記；`todo: true` 為一般自訂欄位。 |
 | 2026-12-21 | Windows 補齊看板最後一欄自動完成設定、預覽外部連結、ZIP 備份、同步進度及停滯提示、筆記資料夾選擇與記憶，以及圖片 Markdown 空替代文字。新增未存草稿復原、編輯器尋找與取代、未使用圖片清理、code box 背景與語言選擇，以及編輯器設定與重置。 |
 | 2026-12-21 | 三平台版本更新至 0.1.2；發行版 0.1.2-Beta 包含 macOS 版與 Windows 安裝程式。 |
+| 2026-12-22 | macOS、iOS／iPadOS 與 Windows 通過初步實機驗收；更新文件狀態。 |
 
 ---
 
 ## 13. Windows
 
-Windows 版是 `apps/windows/` 的獨立 Cargo workspace，使用 WebView2。於 2026-12-20 恢復開發，CI 會在每次手動執行時建置 Windows 版，並於 **Actions → Build** 保留 NSIS 安裝程式 14 天；Windows 版尚未完成實機驗收。
+Windows 版是 `apps/windows/` 的獨立 Cargo workspace，使用 WebView2。於 2026-12-20 恢復開發，CI 會在每次手動執行時建置 Windows 版，並於 **Actions → Build** 保留 NSIS 安裝程式 14 天；Windows 版已於 2026-12-22 通過初步實機驗收。
 
 - `src-tauri/` 以 Rust library 方式直接呼叫 `notepad-ffi`，沿用 [FFI 契約](FFI.md)。Windows 的 Vault 預設開在 `%USERPROFILE%\Documents\Notepad`，可透過 `Settings → Notes Folder → Change Notes Folder…` 選擇資料夾。後端將路徑存於 App 設定目錄，換庫前停止同步排程並等待同步完成、提交標題與正文、停止舊 Vault 的監看，開啟新 Vault 後恢復分頁與同步。已記住的資料夾在啟動時找不到，顯示訊息並等待使用者選擇位置。左欄 `More → Show Notes Folder` 使用 Explorer 開啟目前筆記資料夾。檔案作業透過 Tauri 背景執行緒執行。
 - `ui/` 以 Trunk 建置 Leptos CSR（`wasm32-unknown-unknown`）。介面透過 Tauri invoke 與後端交換 `api/` 的 serde 資料，編輯範圍以 UTF-16 表示。各 Vault 的分頁順序及模式儲存在 WebView 的 localStorage。後端條件儲存比較最近讀取的磁碟內容，Vault 監看事件會重新整理清單並提示處理仍有本機編輯的衝突。

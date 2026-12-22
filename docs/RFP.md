@@ -8,7 +8,7 @@ HamsterNut 是支援 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。
 
 | 需求 | 狀態 |
 |---|---|
-| macOS、iOS／iPadOS、Windows | macOS 與 iOS／iPadOS 持續開發，Windows 於 2026-12-20 恢復開發（尚未完成實機驗收）；最低版本與建置方式見各平台 README |
+| macOS、iOS／iPadOS、Windows | 三平台已於 2026-12-22 通過初步實機驗收；最低版本與建置方式見各平台 README |
 | Markdown 編輯與預覽 | 支援語法上色、格式指令、快捷鍵、可設定的括號與引號配對、清單延續及打字機模式、網址貼上為連結及網頁內容貼上為 Markdown／純文字、Mermaid、程式碼區塊、圖片（插入時可縮小並選擇檔名規則）及 HTML／PDF 匯出 |
 | Vault 與筆記整理 | ULID 筆記檔、front matter、筆記本樹狀列表（macOS／Windows）、平面列表（iOS）、搜尋、釘選、大綱、wiki 連結、反向連結與垃圾桶 |
 | 同步 | WebDAV 自動三方合併；macOS 與 Windows 另支援本機資料夾。同步中保留編輯草稿、採條件儲存並保護衝突；大量刪除會先要求確認 |
@@ -19,7 +19,7 @@ HamsterNut 是支援 macOS、iOS／iPadOS 與 Windows 的 Markdown 筆記 App。
 ## 交付
 
 - macOS：GitHub Actions 提供 Apple Silicon ad-hoc 簽章產物，未經 Apple 公證。
-- iOS／iPadOS：在 Mac 上以 Xcode 簽署及安裝；目前只編譯過，尚未完成實機驗收。
-- Windows：以 NSIS 安裝程式交付；發行版 0.1.2-Beta 包含 macOS 版與 Windows 安裝程式。CI 會在每次手動執行時建置 Windows 版，並於 **Actions → Build** 保留 NSIS 安裝程式 14 天。Windows 版尚未完成實機驗收。
+- iOS／iPadOS：在 Mac 上以 Xcode 簽署及安裝；已於 2026-12-22 通過初步實機驗收。
+- Windows：以 NSIS 安裝程式交付；發行版 0.1.2-Beta 包含 macOS 版與 Windows 安裝程式。CI 會在每次手動執行時建置 Windows 版，並於 **Actions → Build** 保留 NSIS 安裝程式 14 天。Windows 版已於 2026-12-22 通過初步實機驗收。
 
 平台安裝與建置說明見各平台 README；系統設計以 [架構文件](ARCHITECTURE.md) 為準。
