@@ -4,9 +4,6 @@ English | [繁體中文](README.md)
 
 HamsterNut is a Markdown notes app for macOS, iOS/iPadOS and Windows. Every note is a `.md` file in a folder you own, and you can sync between devices through your own WebDAV storage.
 
-> [!WARNING]
-> **Early version (0.1.2-Beta)**: the macOS, iOS/iPadOS and Windows apps passed initial acceptance testing on real hardware on 2026-12-22. Release 0.1.2-Beta contains the macOS app and Windows installer. Back up your notes and try the app on a copy.
-
 ## Why I made this app
 
 - **Notes should be my own files.** I don't want my writing tied to one app or a proprietary format. If I stop using HamsterNut one day, my notes are still plain text that any editor can open.

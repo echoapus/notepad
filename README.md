@@ -4,9 +4,6 @@
 
 HamsterNut 是一款 Markdown 筆記 App，支援 macOS、iOS／iPadOS 與 Windows。每篇筆記都是你自己資料夾裡的一個 `.md` 檔，可以透過你自己的 WebDAV 空間在裝置間同步。
 
-> [!WARNING]
-> **早期版本（0.1.2-Beta）**：macOS、iOS／iPadOS 與 Windows 版已於 2026-12-22 通過初步實機驗收。發行版 0.1.2-Beta 包含 macOS 版與 Windows 安裝程式。試用前請備份筆記，並使用副本。
-
 ## 為什麼做這個 App
 
 - **筆記應該是自己的檔案。** 我不想讓內容綁在某個 App 或專屬格式裡。就算哪天不用 HamsterNut，筆記仍是任何編輯器都能打開的純文字。
