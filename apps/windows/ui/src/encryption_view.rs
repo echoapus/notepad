@@ -485,7 +485,7 @@ pub(crate) fn EncryptionSection(app: App, visible: Signal<bool>) -> impl IntoVie
             <Show when=move || busy()>
                 {working_indicator()}
             </Show>
-            <fieldset disabled=move || controls_disabled()>
+            <fieldset disabled=controls_disabled>
                 <Show when=move || status.get() == Some(SyncEncryptionStatus::Off)>
                     <div class="dialog-actions">
                         <button type="button" on:click=move |_| {
@@ -554,7 +554,7 @@ pub(crate) fn EncryptionSection(app: App, visible: Signal<bool>) -> impl IntoVie
             }>
             <h2 id="sync-enc-enable-title">"Encrypt Synced Data"</h2>
             <p>"If you forget this password, the synced data can’t be recovered."</p>
-            <fieldset disabled=move || controls_disabled()>
+            <fieldset disabled=controls_disabled>
                 <div class="sync-fields">
                     <label for="sync-enc-new-password">"Encryption Password"</label>
                     <input id="sync-enc-new-password" type="password" autocomplete="new-password"
@@ -602,7 +602,7 @@ pub(crate) fn EncryptionSection(app: App, visible: Signal<bool>) -> impl IntoVie
                 }
             }>
             <h2 id="sync-enc-change-title">"Change Password"</h2>
-            <fieldset disabled=move || controls_disabled()>
+            <fieldset disabled=controls_disabled>
                 <div class="sync-fields">
                     <label for="sync-enc-old-password">"Current Password"</label>
                     <input id="sync-enc-old-password" type="password" autocomplete="current-password"
@@ -642,7 +642,7 @@ pub(crate) fn EncryptionSection(app: App, visible: Signal<bool>) -> impl IntoVie
             }>
             <h2 id="sync-enc-disable-title">"Turn Off Encryption"</h2>
             <p>"Synced data will be stored unencrypted at the sync destination."</p>
-            <fieldset disabled=move || controls_disabled()>
+            <fieldset disabled=controls_disabled>
                 <div class="sync-fields">
                     <label for="sync-enc-disable-password">"Encryption Password"</label>
                     <input id="sync-enc-disable-password" type="password" autocomplete="current-password"

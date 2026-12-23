@@ -330,6 +330,8 @@ pub fn generate_sync_passphrase() -> String {
     encryption::generate_passphrase()
 }
 
+type OpenRemote = Option<(Box<dyn RemoteStorage>, String)>;
+
 impl SyncTarget {
     fn account(&self) -> Result<String, CoreError> {
         match self {
@@ -341,7 +343,7 @@ impl SyncTarget {
         }
     }
 
-    fn open_remote(self) -> Result<Option<(Box<dyn RemoteStorage>, String)>, CoreError> {
+    fn open_remote(self) -> Result<OpenRemote, CoreError> {
         match self {
             Self::None => Ok(None),
             Self::LocalDir { path } => {
