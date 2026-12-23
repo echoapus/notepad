@@ -31,6 +31,7 @@ fn next_tab(index: usize, key: &str) -> Option<usize> {
 pub(crate) fn SettingsButton(app: App) -> impl IntoView {
     let show: RwSignal<bool> = RwSignal::new(false);
     let selected: RwSignal<&'static str> = RwSignal::new(TABS[0].0);
+    let sync_visible = Signal::derive(move || show.get() && selected.get() == "sync");
     let dialog = modal(show);
     Effect::new(move |_| {
         if app.ready.get() && app.vault_location.with(Option::is_none) {
@@ -80,7 +81,7 @@ pub(crate) fn SettingsButton(app: App) -> impl IntoView {
             </div>
             <div id="settings-panel-sync" role="tabpanel" aria-labelledby="settings-tab-sync"
                 tabindex="0" hidden=move || selected.get() != "sync">
-                <SyncSettingsPanel app=app show=show/>
+                <SyncSettingsPanel app=app show=show visible=sync_visible/>
             </div>
             <div class="dialog-actions">
                 <button type="button" on:click=move |_| show.set(false)>"Close"</button>

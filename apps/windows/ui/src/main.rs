@@ -3,6 +3,7 @@ mod calendar;
 mod editor;
 mod editor_keys;
 mod editor_text;
+mod encryption_view;
 mod kanban;
 mod prompt;
 mod quick_open;

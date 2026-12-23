@@ -252,6 +252,7 @@ fn main() {
 三平台的 `Images` 區段提供 `Resize Large Images`（Off／1600 px／2400 px，預設 2400 px），以最長邊為上限，只縮小圖片。Apple（macOS／iOS）另提供 `Convert HEIC, TIFF and BMP to JPEG or PNG`（預設開啟，`@AppStorage("convertImagesForWindows")`）；開啟時，靜態 HEIC／HEIF／TIFF／BMP 即使未超過尺寸上限或 `Resize Large Images` 設為 `Off`，也會轉存為已轉正的 JPEG（品質 0.85，含透明通道時轉存 PNG）並移除中繼資料；關閉時僅於超過尺寸上限時縮小，否則保留原檔。Apple 使用 ImageIO，Windows 在 WASM 介面使用 WebView 的 ImageBitmap 與 Canvas；PNG 保留透明度，縮小的照片以 JPEG（品質 0.85）儲存，套用原始方向並移除中繼資料。GIF、SVG、WebP、動畫及多頁 TIFF 保留原檔，縮小或轉換失敗亦使用原檔。`Image File Names` 提供 Random（ULID，預設）、Date and Time（本地時間 `yyyy-MM-dd HH-mm-ss`）、Note Title；核心在 Vault 鎖內清理建議檔名、限制長度並以數字尾碼去重。圖片路徑以百分比編碼插入 Markdown。 `Clean Up Unused Images…` 與單張圖片移入垃圾桶僅處理檔名為 ULID 的圖片。Date and Time／Note Title 命名的圖片仍會隨筆記移入垃圾桶並正常同步。
 
 - WebDAV：輸入伺服器網址、帳號、密碼；按 `Test Connection` 確認
+- 設定同步目標後顯示 `Encryption` 區段，可啟用、解鎖、變更密碼、停用加密、接續中斷的轉換或忘記本機金鑰。啟用及停用時暫停自動同步，完成後恢復。
 - 登出時一併刪除系統帳密儲存區裡的密碼
 - `Reset HamsterNut…`（macOS）：確認後先存檔，移除目前同步帳號的 WebDAV 密碼並清除所有設定，然後結束 App，下次開啟回到選擇資料夾畫面。筆記檔案與同步端的資料不動；存檔或移除密碼失敗時不重設。筆記資料夾無法使用而有未存內容時，由使用者取消或確認捨棄
 
@@ -645,6 +646,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 | 預覽 | WKWebView，與 macOS 共用預覽資源、頁面組合、連結判斷及 `VaultSchemeHandler` |
 | 綁定 | 與 macOS 共用 UniFFI 產生的 Swift 綁定，Rust 函式庫使用對應的 iOS XCFramework slice |
 | 同步 | 共用 `SyncController` 與 `SyncSettings`；回到前景時啟動，進入背景時停止排程 |
+| 同步加密 | 設定同步目標後顯示 `Encryption` 區段，提供狀態、密碼解鎖及忘記本機金鑰；啟用、停用、變更密碼及接續轉換由桌面版處理 |
 | 鑰匙圈 | `apple-native-keyring-store` 的受保護儲存區，由 `keyring-core` 存取 WebDAV 密碼 |
 
 ---
@@ -795,6 +797,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-21 | 三平台版本更新至 0.1.2；發行版 0.1.2-Beta 包含 macOS 版與 Windows 安裝程式。 |
 | 2026-12-22 | macOS、iOS／iPadOS 與 Windows 通過初步實機驗收；更新文件狀態。 |
 | 2026-12-23 | 新增可選的同步加密設計。 |
+| 2026-12-23 | 新增同步加密設定介面：macOS 與 Windows 提供完整管理功能，iOS 提供狀態、解鎖及忘記本機金鑰。 |
 
 ---
 
@@ -810,6 +813,7 @@ Windows 版是 `apps/windows/` 的獨立 Cargo workspace，使用 WebView2。於
 - 預覽在 iframe 載入 Tauri 的 `notepad` 自訂 scheme（`http://notepad.localhost`）。共用 HTML、CSS 與 Mermaid，保留內嵌腳本的 CSP 雜湊。本機圖片經過相對路徑檢查及解析符號連結後的 Vault 範圍檢查。內部筆記連結維持原有開啟分頁流程；外部連結由後端驗證 scheme，只接受 HTTP、HTTPS、mailto，透過 Windows ShellExecuteW 開啟預設瀏覽器或郵件程式。
 - App 提供筆記本、分頁、Markdown 編輯與預覽、主題、垃圾桶、wiki 連結與反向連結、HTML 匯出及預覽列印。
 - 支援 WebDAV 與本機資料夾同步。設定儲存在 WebView localStorage，WebDAV 密碼由核心存入 Windows Credential Manager。設定可調整自動同步、週期與大量刪除門檻。
+- 設定同步目標後顯示 `Encryption` 區段，可啟用、解鎖、變更密碼、停用加密、接續中斷的轉換或忘記本機金鑰。啟用及停用時暫停自動同步，完成後恢復。
 - `Settings` 採單一對話框，分頁依序為 `Appearance`（主題、外觀、編輯器字型、字級、行距、行寬限制、預覽字型、字級及行寬）、`Editor`（預設開啟模式、Tab 寬度、自動儲存延遲、智慧引號及破折號、拼字檢查、輸入輔助、圖片及看板設定）、`Notes Folder`（目前位置、選擇資料夾、ZIP 備份、未使用圖片清理及重置設定）與 `Sync`（同步設定、測試連線、儲存、登出及同步狀態）。左右鍵切換分頁，Tab 進入所選面板；本次工作階段記住上次選取的分頁。切換分頁保留同步草稿，關閉後重新開啟則載入已儲存的同步設定。
 - 編輯器預設系統字型、16 px、Loose（1.6）行距、限制 80 字元寬度、Tab 四個空白、自動儲存延遲一秒、Edit 模式，智慧引號、智慧破折號與拼字檢查預設關閉。行距可選 1.0／1.3／1.6，最大行寬 60 至 140（每 10 字元）、Tab 1 至 8、自動儲存延遲 0.5 至 10 秒（每 0.5 秒）。`Reset All Settings…` 確認後提交草稿、停止同步並登出、清空 WebView 設定、忘記選擇的筆記資料夾並結束 App。
 - `Clean Up Unused Images…` 先儲存分頁再呼叫核心掃描未使用圖片，列出路徑供勾選；確認後在存檔及同步鎖保護下呼叫核心 `trash_unused_images` 再次驗證並移入垃圾桶。
