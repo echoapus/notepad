@@ -565,6 +565,34 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 - 改筆記本名稱和搬移筆記改的是不同檔案，兩台裝置同時做也不會衝突
 - 在 macOS、iOS 與 Windows 上，同步會對路徑逐字元套用單字元大寫對映（展開為多字元者如 `ß`、`ᾀ` 保留原字元）後再轉小寫，藉此檢查本機、遠端與 `.notepad/base/` 的所有路徑與上層資料夾（保留 `K`／`K`、`σ`／`ς`、`ᾀ`／`ᾈ` 等大小寫別名碰撞，同時維持 `straße` 與 `strasse` 區別）。單一檔案的上層路徑拼法完全相同，且基準只有一個舊檔名時，僅本機更名會請遠端搬移檔案，再更新基準（需遠端接受純大小寫搬移）；僅遠端更名會更新本機及基準；兩端都已使用同一個新檔名時只更新基準。更名依當前清單判定，本機與基準的中斷更名可從含目標檔名的暫存檔復原；若目的地已被佔用，保留暫存檔並中止。重新列出路徑後再合併內容，更名不計為刪除。資料夾更名、同端有多種拼法、一端已刪除、無法辨認唯一舊名或新名，以及新檔名的十六進位編碼超過 200 位元組時，仍以 `paths differ only by case` 錯誤中止同步
 
+#### 6.4.1 同步加密
+
+同步加密是可選的端對端加密功能，預設關閉，可於既有明文遠端上隨時啟用或停用。
+
+- **威脅模型**：僅將 WebDAV 伺服器視為不可信。本機 Vault 維持明文 `.md` 檔案；上傳至遠端的檔案內容、檔名與資料夾結構一律加密，伺服器無法讀取檔案內容、檔名或資料夾名稱，但仍可看到金鑰檔中的狀態、KDF 參數與金鑰 ID，以及遠端物件數量、大小與變更時間。
+- **演算法與參數**（`core/crates/sync/src/crypto.rs`，使用 `ring` 0.17、`argon2` 0.6、`zeroize`）：
+  - **密碼派生 KEK**：採用 Argon2id（`m = 64 MiB` 即 `65536 KiB`、`t = 3`、`p = 1`、輸出 32 位元組、16 位元組隨機鹽值）。參數記錄在金鑰檔中，日後可調整。建立或更改密碼時須至少 12 個字元（Unicode scalar values）；解鎖時不限制長度。
+  - **主金鑰（Master Key）**：32 位元組隨機值（`ring::rand::SystemRandom`），以 KEK 透過 ChaCha20-Poly1305（`ring::aead`）搭配 12 位元組隨機 nonce 封裝，AAD 為 `b"hamsternut key v1"`。主金鑰型別在 drop 時自動歸零（`zeroize`），不輸出至日誌或 `Debug`。
+  - **子金鑰**：由主金鑰透過 HKDF-SHA256（`ring::hkdf`）派生，分別以 `b"hamsternut content v1"` 取得內容根金鑰，以 `b"hamsternut name v1"` 取得檔名金鑰。
+  - **檔案內容格式**：`b"HNE1"`（4 位元組檔頭）｜32 位元組隨機鹽值｜ChaCha20-Poly1305 密文與認證標籤。每次寫入以 `HKDF(content root, salt)` 產生專屬單檔金鑰，因此 nonce 固定為 12 個 `0x00` 位元組仍屬安全；AAD 為明文相對路徑（UTF-8），可防止遠端檔案被調包到其他路徑。
+  - **密碼片語產生**：`generate_passphrase()` 產生 6 個隨機單字或 24 個無歧義字元，提供至少 120 位元熵。
+  - **抗量子特性**：所有對稱金鑰（KEK、主金鑰、子金鑰、單檔金鑰）皆為 256 位元，可抵抗量子搜尋攻擊（約具 128 位元安全性）；全程不使用非對稱公開金鑰演算法。
+- **金鑰檔與遠端配置**：
+  - 遠端根目錄放置金鑰檔 `hamsternut-key.json`，格式為 JSON，包含 `version`（`1`）、`state`（`"active"`｜`"encrypting"`｜`"decrypting"`）、`key_id`（16 位元組隨機十六進位字串）、`kdf`（`alg: "argon2id"`、`m_kib`、`t`、`p`、`salt` 的 Base64）、`nonce`（Base64）與 `wrapped_key`（Base64）。
+  - 所有加密物件皆放在 `hamsternut-encrypted/` 底下；空資料夾以「結尾含 `/` 的路徑」對應成零長度的加密標記物件保存。
+  - `EncryptedRemote<R>` 包裝既有的 `RemoteStorage`，透傳密文的 ETag，並將 `identity()` 設為 `<原 identity>#enc:<key_id>`，使加密狀態或金鑰變更時自動重設同步基準。
+- **檔名加密（確定性、可逆、扁平化）**：
+  - 將明文相對路徑以 `0x00` 補齊至 32 位元組的倍數。
+  - 合成 nonce 取自 `HMAC-SHA256(name key, padded path)` 的前 12 位元組，再以 `ChaCha20-Poly1305(name key, nonce, padded)` 加密。
+  - 將 `nonce || ciphertext` 轉為小寫、無補字元的 RFC4648 Base32 字串；若長度超過 200 字元，每 200 字元切段並以 `/` 連接（僅為避開長度上限，皆位於 `hamsternut-encrypted/` 之下）。
+  - 解密時反向還原並去除尾端 `0x00`。相同路徑永遠對應相同的加密名稱。
+- **在既有遠端啟用與停用（步驟與可續傳）**：
+  - **啟用**：先寫入 `state = "encrypting"` 的 `hamsternut-key.json` → 將本機所有檔案加密上傳至 `hamsternut-encrypted/` → 刪除遠端上除 `hamsternut-key.json` 與 `hamsternut-encrypted/` 外的所有明文檔案 → 將金鑰檔 `state` 更新為 `"active"`。任一步驟中斷時，重跑即可接續完成。
+  - **停用**：須先驗證密碼 → 將金鑰檔 `state` 設為 `"decrypting"` → 上傳明文檔案 → 刪除 `hamsternut-encrypted/` → 刪除 `hamsternut-key.json`。中斷後同樣可重跑續傳。
+- **其他裝置的偵測與中止**：每次同步前都會先讀取遠端的 `hamsternut-key.json`。只要該檔存在，且本機沒有已解鎖的主金鑰，或本機記錄的 `key_id` 與遠端不符，同步會立即以鎖定錯誤（`EncryptionLocked`）中止，絕不覆寫或上傳明文。啟用流程先寫入 `hamsternut-key.json`，其他裝置看到後便會停止同步。
+- **金鑰儲存位置**：解鎖後的主金鑰存於系統帳密儲存區（`Credentials`，`service = "notepad"`），帳號名稱為 `"encryption:<webdav account>"`。使用者可僅在本機移除主金鑰（`forget_sync_encryption_key`），不影響遠端資料。
+- **忘記密碼的後果**：沒有密碼救援機制。一旦忘記加密密碼，遠端已加密的同步資料將無法復原（裝置上既有的本機明文檔案不受影響）。
+
 ---
 
 ## 7. macOS 介面
@@ -766,6 +794,7 @@ App Store、TestFlight 與 macOS 公證需加入 Apple Developer Program（US$99
 | 2026-12-21 | Windows 補齊看板最後一欄自動完成設定、預覽外部連結、ZIP 備份、同步進度及停滯提示、筆記資料夾選擇與記憶，以及圖片 Markdown 空替代文字。新增未存草稿復原、編輯器尋找與取代、未使用圖片清理、code box 背景與語言選擇，以及編輯器設定與重置。 |
 | 2026-12-21 | 三平台版本更新至 0.1.2；發行版 0.1.2-Beta 包含 macOS 版與 Windows 安裝程式。 |
 | 2026-12-22 | macOS、iOS／iPadOS 與 Windows 通過初步實機驗收；更新文件狀態。 |
+| 2026-12-23 | 新增可選的同步加密設計。 |
 
 ---
 

@@ -26,7 +26,9 @@ pub enum CoreError {
         remote_missing: u32,
         fingerprint: u64,
     },
-    Unsupported { message: String },   // 例如未支援平台上存取鑰匙圈
+    Unsupported { message: String },      // 例如未支援平台上存取鑰匙圈
+    EncryptionLocked { message: String }, // 遠端已啟用同步加密，本機尚未解鎖或金鑰不符
+    WrongPassword { message: String },    // 同步加密密碼錯誤
 }
 ```
 
@@ -171,6 +173,33 @@ impl NotepadCore {
 Swift 預設傳入 `DeletionLimit(percent: 30, minFiles: 1)`。核心將 `percent` 限制在 1–100，`min_files` 至少為 1。缺少的檔案數須同時滿足 `deleted >= min_files` 與 `deleted * 100 >= total * percent` 才達門檻。
 
 Swift 平時傳入 `.ask`。使用者確認繼續刪除或還原時，將 `MassDeletion` 的指紋傳入 `.allow(fingerprint:)` 或 `.restore(fingerprint:)`。指紋由缺少檔案的路徑及所在端決定。範圍變動且仍達兩項門檻時，核心會回傳含最新數量和指紋的 `MassDeletion` 重新確認。任一項低於門檻時，`.allow` 照常同步。`.restore` 的指紋過期且仍有缺少的檔案時，不論是否達到門檻，一律重新確認，避免還原變成刪除。
+
+## 同步加密
+
+```rust
+#[derive(uniffi::Enum)]
+pub enum SyncEncryptionStatus {
+    Off,        // 遠端未啟用同步加密
+    Locked,     // 遠端已加密，但本機沒有對應的主金鑰，或本機金鑰 ID 與遠端不符
+    Unlocked,   // 遠端已加密且本機已持有對應的主金鑰
+    Encrypting, // 遠端正在轉換為加密狀態（可重跑續傳）
+    Decrypting, // 遠端正在轉換回明文狀態（可重跑續傳）
+}
+
+#[uniffi::export]
+impl NotepadCore {
+    pub fn sync_encryption_status(&self, target: SyncTarget) -> Result<SyncEncryptionStatus, CoreError>;  // 查詢遠端與本機的同步加密狀態；錯誤：Auth、Sync、Io、Unsupported
+    pub fn enable_sync_encryption(&self, target: SyncTarget, password: String) -> Result<(), CoreError>;   // 啟用同步加密並將遠端檔案轉為加密格式（密碼至少 12 字元）；錯誤：InvalidInput、Auth、Sync、Io、Unsupported
+    pub fn unlock_sync_encryption(&self, target: SyncTarget, password: String) -> Result<(), CoreError>;   // 以密碼解鎖遠端主金鑰並存於本機帳密儲存區；錯誤：WrongPassword、Auth、Sync、Io、Unsupported
+    pub fn change_sync_encryption_password(&self, target: SyncTarget, old_password: String, new_password: String) -> Result<(), CoreError>;  // 更換同步加密密碼（新密碼至少 12 字元）；錯誤：WrongPassword、InvalidInput、Auth、Sync、Io、Unsupported
+    pub fn disable_sync_encryption(&self, target: SyncTarget, password: String) -> Result<(), CoreError>;  // 驗證密碼後停用同步加密並將遠端還原為明文；錯誤：WrongPassword、Auth、Sync、Io、Unsupported
+    pub fn forget_sync_encryption_key(&self, target: SyncTarget) -> Result<(), CoreError>;                 // 僅移除本機儲存的主金鑰，不影響遠端；錯誤：InvalidInput、Io、Unsupported
+}
+
+#[uniffi::export] pub fn generate_sync_passphrase() -> String;  // 產生至少 120 位元熵的隨機密碼片語（不會回傳錯誤）
+```
+
+遠端存在 `hamsternut-key.json` 且本機沒有主金鑰、或本機主金鑰的金鑰 ID 與遠端不相符時，`sync_now` 與自動同步（透過 `SyncListener::on_sync_failed`）會回傳 `CoreError::EncryptionLocked` 並立即中止，不會上傳明文。主金鑰存於系統帳密儲存區（`service = "notepad"`、`account = "encryption:<webdav account>"`）。
 
 WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_webdav_password` 以及 `SyncTarget::WebDav` 讀取密碼）在各平台對應相同的邏輯名稱（`service = "notepad"`、`account = "webdav:<username>@<url>"`）：macOS 使用系統鑰匙圈（`keyring`）、iOS 使用 `keyring-core` 搭配 `apple-native-keyring-store` 受保護儲存區；Windows 使用 Windows Credential Manager（`keyring` 預設啟用 `windows-native-keyring-store`），因 Windows 比對 target name 不分大小寫，核心會將邏輯 account 中的大寫、非 ASCII 與特殊字元以小寫 `%xx` 編碼後儲存，以保留大小寫區別；若編碼後超過 Windows 的 513 位元組上限，Windows 上會回傳 `CoreError::InvalidInput`（`has_webdav_password` 回傳 `false`）。找不到帳密時回傳 `CoreError::Auth`（`has_webdav_password` 回傳 `false`）；其他平台上，回傳 `Result` 的函式回傳 `CoreError::Unsupported`，`has_webdav_password` 回傳 `false`。
 

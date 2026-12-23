@@ -1620,6 +1620,7 @@ version = "0.1.0"
 dependencies = [
  "apple-native-keyring-store",
  "argon2",
+ "base64ct",
  "httpdate",
  "keyring",
  "keyring-core",
