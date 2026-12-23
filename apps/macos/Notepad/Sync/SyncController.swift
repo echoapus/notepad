@@ -372,6 +372,8 @@ final class SyncController: ObservableObject {
                 return .error("Sync failed. Check your sync settings and remote folder.")
             case .MassDeletion:
                 return .pausedForDeletion
+            case .EncryptionLocked(let message), .WrongPassword(let message):
+                return .error(message)
             case .Io:
                 return .error("Sync couldn’t access the files it needs. Check folder permissions.")
             case .InvalidInput:

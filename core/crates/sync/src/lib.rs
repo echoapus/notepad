@@ -5,9 +5,8 @@ use keyring::Error as KeyringError;
 #[cfg(target_os = "ios")]
 use keyring_core::Error as KeyringError;
 
-// Batch 1: the encrypted remote uses this module in the next batch.
-#[allow(dead_code)]
 mod crypto;
+pub mod encryption;
 mod engine;
 mod journal;
 mod remote;
@@ -33,6 +32,8 @@ pub enum Error {
     Vault(#[from] notepad_vault::Error),
     #[error(transparent)]
     Index(#[from] notepad_index::Error),
+    #[error(transparent)]
+    Credential(#[from] CredentialError),
     #[error("invalid sync journal: {0}")]
     Journal(#[from] serde_json::Error),
     #[error("invalid sync data: {0}")]
@@ -41,6 +42,10 @@ pub enum Error {
     Decrypt,
     #[error("Incorrect encryption password.")]
     WrongPassword,
+    #[error("This sync folder is encrypted. Enter its password to continue syncing.")]
+    EncryptionLocked,
+    #[error("Encryption password must be at least 12 characters.")]
+    WeakPassword,
     #[error("sync already running")]
     Busy,
     #[error("file changed during sync: {0}")]

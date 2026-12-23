@@ -514,7 +514,9 @@ fn detailed_progress_matches_mac() {
 pub(crate) fn as_error(error: SyncFailure) -> Error {
     io_error(match error {
         SyncFailure::Offline => "Offline".into(),
-        SyncFailure::Message(message) => message,
+        SyncFailure::Message(message)
+        | SyncFailure::EncryptionLocked(message)
+        | SyncFailure::WrongPassword(message) => message,
         SyncFailure::MassDeletion(_) => "Sync paused. Review pending deletions.".into(),
     })
 }

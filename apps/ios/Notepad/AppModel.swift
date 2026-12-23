@@ -372,6 +372,7 @@ final class AppModel: ObservableObject {
         case .Io(let message): return "File error: \(message)"
         case .Auth(let message): return "Authentication failed: \(message)"
         case .Sync(let message): return "Sync failed: \(message)"
+        case .EncryptionLocked(let message), .WrongPassword(let message): return message
         case .MassDeletion(let message, _, _, _, _, _): return message
         case .Unsupported(let message): return "Unsupported on this platform: \(message)"
         }

@@ -34,9 +34,7 @@ fn random_bytes<const N: usize>() -> Result<[u8; N]> {
 
 fn check_password(password: &str) -> Result<()> {
     if password.chars().count() < 12 {
-        return Err(Error::Invalid(
-            "Encryption password must contain at least 12 characters.".into(),
-        ));
+        return Err(Error::WeakPassword);
     }
     Ok(())
 }
@@ -193,10 +191,11 @@ impl KeyFile {
         ))
     }
 
-    pub(crate) fn rewrap(&self, old: &str, new: &str) -> Result<Self> {
+    pub(crate) fn rewrap(&self, old: &str, new: &str) -> Result<(Self, MasterKey)> {
         check_password(new)?;
         let master = self.unlock(old)?;
-        Self::wrap(&master, new, self.key_id.clone(), self.state)
+        let updated = Self::wrap(&master, new, self.key_id.clone(), self.state)?;
+        Ok((updated, master))
     }
 
     pub(crate) fn to_json(&self) -> Result<Vec<u8>> {
@@ -585,7 +584,8 @@ mod tests {
             file.rewrap("bad", NEW_PASSWORD),
             Err(Error::WrongPassword)
         ));
-        let updated = file.rewrap(PASSWORD, NEW_PASSWORD).unwrap();
+        let (updated, unwrapped) = file.rewrap(PASSWORD, NEW_PASSWORD).unwrap();
+        assert!(unwrapped.to_bytes() == master.to_bytes());
         assert_eq!(updated.key_id, file.key_id);
         assert!(updated.state == file.state);
         assert_ne!(updated.kdf.salt, file.kdf.salt);

@@ -16,8 +16,12 @@ use notepad_vault::{
 };
 
 use crate::journal::{ConflictCopy, Pending, Resolution};
-use crate::remote::{etag, ignored, read_file, validate_path, validate_windows_path};
+use crate::remote::{etag, read_file, reserved, validate_path, validate_windows_path};
 use crate::{Error, RemoteEntry, RemoteFile, RemoteStorage, Result};
+
+fn ignored(path: &str) -> bool {
+    reserved(path) || crate::remote::ignored(path)
+}
 
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct SyncReport {
@@ -219,6 +223,76 @@ pub(crate) fn sync_inner(
     Ok(engine.report)
 }
 
+/// Catch up a conversion source without publishing changes or propagating deletions.
+pub(crate) fn pull_only(vault: &Vault, remote: &dyn RemoteStorage) -> Result<()> {
+    if remote
+        .local_root()
+        .is_some_and(|root| root.starts_with(vault.root()) || vault.root().starts_with(root))
+    {
+        return Err(Error::Invalid("vault and remote folders overlap".into()));
+    }
+    let guard = vault_fs::lock_file(&state_path(vault, "sync.guard")?)?;
+    match guard.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(Error::Busy),
+        Err(TryLockError::Error(error)) => return Err(error.into()),
+    }
+    let case_insensitive = cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows"
+    ));
+    let windows = cfg!(target_os = "windows");
+    let source = Listing::remote(remote, case_insensitive, windows)?;
+    let base = state_path(vault, "base")?;
+    let current_identity = read_file(&state_path(vault, "sync-remote")?)?;
+    let same_identity = remote
+        .identity()
+        .is_some_and(|identity| current_identity.as_deref() == Some(identity.as_bytes()));
+    {
+        let _guard = vault.lock()?;
+        if case_insensitive {
+            recover_case_temps(vault.root())?;
+        }
+        let local = Listing::disk(vault.root(), case_insensitive, windows)?;
+        let empty = Listing::default();
+        sync_paths(&local, &source, &empty)?;
+        if case_insensitive {
+            plan_case_renames(&local, &source, &empty)?;
+        }
+        for path in &source.dirs {
+            fs::create_dir_all(checked(vault.root(), path)?)?;
+        }
+    }
+    for path in &source.files {
+        let remote = remote
+            .get(path)?
+            .ok_or_else(|| Error::Changed(path.clone()))?;
+        let bytes = normalize_bytes(path, remote.bytes);
+        let _guard = vault.lock()?;
+        let file = checked(vault.root(), path)?;
+        let local = read_file(&file)?.map(|bytes| normalize_bytes(path, bytes));
+        let previous = if same_identity {
+            read_file(&checked(&base, path)?)?.map(|bytes| normalize_bytes(path, bytes))
+        } else {
+            None
+        };
+        if local.is_none() || (local == previous && local.as_deref() != Some(bytes.as_slice())) {
+            vault_fs::atomic_write(&file, &bytes)?;
+        } else if local.as_deref() != Some(bytes.as_slice())
+            && previous.as_deref() != Some(bytes.as_slice())
+        {
+            let copy = conflict_copy(path, path, &bytes, windows)?;
+            vault_fs::atomic_write(&checked(vault.root(), &copy.path)?, &copy.bytes)?;
+        }
+        if same_identity {
+            // Remember the captured source version while keeping the current sync identity.
+            vault_fs::atomic_write(&checked(&base, path)?, &bytes)?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(crate) struct Listing {
     files: BTreeSet<String>,
@@ -257,6 +331,9 @@ impl Listing {
         case_insensitive: bool,
         windows: bool,
     ) -> Result<()> {
+        if reserved(&path) {
+            return Ok(());
+        }
         if windows {
             if ignored(&path) {
                 return Ok(());
@@ -713,7 +790,7 @@ impl Engine<'_> {
                 } else {
                     (
                         Resolution::KeepLocal,
-                        Some(self.conflict_copy(path, path, remote)?),
+                        Some(conflict_copy(path, path, remote, self.windows)?),
                     )
                 }
             }
@@ -727,7 +804,7 @@ impl Engine<'_> {
                 let destination = movement.map_or(path, |movement| movement.to);
                 (
                     Resolution::Delete,
-                    Some(self.conflict_copy(path, destination, edited)?),
+                    Some(conflict_copy(path, destination, edited, self.windows)?),
                 )
             }
             // Deletion racing an edit keeps the edited version.
@@ -862,29 +939,6 @@ impl Engine<'_> {
         let remote_exists = self.remote.get(to)?.is_some();
         let _guard = self.vault.lock()?;
         Ok(remote_exists && self.read_local(to)?.is_some())
-    }
-
-    fn conflict_copy(&self, path: &str, destination: &str, bytes: &[u8]) -> Result<ConflictCopy> {
-        let original = Path::new(path);
-        let mut parent = Path::new(destination).parent().expect("relative path");
-        if first_component(destination).eq_ignore_ascii_case(".trash") || trash_metadata(path) {
-            parent = Path::new("");
-        }
-        let copy_path = new_copy_path(parent, original);
-        let bytes = match as_text(path, bytes) {
-            Some(text) if is_markdown(original) && !attachment(path) => {
-                conflict_text(text, stem(original), SystemTime::now()).into_bytes()
-            }
-            _ => bytes.to_vec(),
-        };
-        validate_path(&copy_path)?;
-        if self.windows {
-            validate_windows_path(&copy_path)?;
-        }
-        Ok(ConflictCopy {
-            path: copy_path,
-            bytes,
-        })
     }
 
     /// Whether the remote listing still has the version that produced the base.
@@ -1286,7 +1340,11 @@ fn validate_windows_pending(pending: &Pending) -> Result<()> {
 
 fn validate_windows_disk(root: &Path) -> Result<()> {
     for (path, is_dir) in vault_fs::walk(root, &[])? {
-        validate_windows_path(&portable_path(&path))?;
+        let relative = portable_path(&path);
+        if reserved(&relative) {
+            continue;
+        }
+        validate_windows_path(&relative)?;
         if !is_dir {
             if let Some(new) = case_temp_destination(file_name(&path)) {
                 let parent = portable_path(path.parent().expect("case rename parent"));
@@ -1463,6 +1521,34 @@ fn state_path(vault: &Vault, name: &str) -> Result<PathBuf> {
         vault.root(),
         &Path::new(".notepad").join(name),
     )?)
+}
+
+fn conflict_copy(
+    path: &str,
+    destination: &str,
+    bytes: &[u8],
+    windows: bool,
+) -> Result<ConflictCopy> {
+    let original = Path::new(path);
+    let mut parent = Path::new(destination).parent().expect("relative path");
+    if first_component(destination).eq_ignore_ascii_case(".trash") || trash_metadata(path) {
+        parent = Path::new("");
+    }
+    let copy_path = new_copy_path(parent, original);
+    let bytes = match as_text(path, bytes) {
+        Some(text) if is_markdown(original) && !attachment(path) => {
+            conflict_text(text, stem(original), SystemTime::now()).into_bytes()
+        }
+        _ => bytes.to_vec(),
+    };
+    validate_path(&copy_path)?;
+    if windows {
+        validate_windows_path(&copy_path)?;
+    }
+    Ok(ConflictCopy {
+        path: copy_path,
+        bytes,
+    })
 }
 
 fn new_copy_path(parent: &Path, original: &Path) -> String {
