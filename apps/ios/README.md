@@ -35,6 +35,8 @@ The shared script installs any missing Rust targets, generates the Swift binding
 
 Select an Apple Silicon simulator in Xcode to run the app.
 
+GitHub Actions can produce an unsigned iOS IPA; it must be signed before it can be installed.
+
 ## Install on an iPhone or iPad
 
 1. On the Mac, sign in with a free Apple ID in **Xcode → Settings → Accounts**.

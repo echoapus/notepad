@@ -23,7 +23,7 @@ macOS／iOS／Windows Markdown 筆記 App，Rust 核心＋SwiftUI（Apple）／T
 - Rust ↔ 介面的 API 契約是 `docs/FFI.md`：Swift（`apps/macos/`、`apps/ios/`）只使用其中列出的名稱
 - `core/ffi` 使用 UniFFI **0.33**；`uniffi-bindgen` 只在 `bindgen` 功能下編譯
 - macOS：SwiftUI、macOS 14+、Swift 5.10；XcodeGen（`apps/macos/project.yml`）
-- CI（`.github/workflows/build.yml`）只手動觸發：GitHub Actions → Build → Run workflow，或執行 `gh workflow run build.yml`
+- CI（`.github/workflows/build.yml`）只手動觸發：GitHub Actions → Build → Run workflow，或執行 `gh workflow run build.yml`；只建置未簽署 iOS IPA 時執行 `gh workflow run build.yml -f target=ios-ipa`
 - 不要主動編譯或測試：不觸發 CI，本機也不執行 `cargo`／`xcodebuild`。程式改完只做交叉 code review（不同模型互審）；使用者明確要求時才編譯
 - 所有編譯與測試都交給 GitHub Actions（2026-12-21 起）：本機不跑測試、clippy 或編譯，只在 commit 前執行 `cargo fmt`
 

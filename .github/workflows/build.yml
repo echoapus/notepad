@@ -3,6 +3,14 @@ name: Build
 # Manual only: Actions tab -> Build -> Run workflow, or `gh workflow run build.yml`.
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options:
+          - all
+          - ios-ipa
+        default: all
+        description: Build target
 
 concurrency:
   group: build-${{ github.ref }}
@@ -10,6 +18,7 @@ concurrency:
 
 jobs:
   rust:
+    if: inputs.target == 'all'
     name: Rust core (test, clippy, fmt)
     runs-on: ubuntu-latest
     defaults:
@@ -30,6 +39,7 @@ jobs:
       - run: cargo test --workspace
 
   apple:
+    if: inputs.target == 'all'
     name: macOS and iOS apps
     runs-on: macos-15
     steps:
@@ -68,6 +78,7 @@ jobs:
           done
 
   windows:
+    if: inputs.target == 'all'
     name: Windows app and installer
     runs-on: windows-latest
     defaults:
@@ -97,4 +108,34 @@ jobs:
           path: apps/windows/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
           archive: false
+          retention-days: 14
+
+  ios-ipa:
+    name: iOS IPA (unsigned)
+    if: inputs.target == 'ios-ipa'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: core
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build Rust core, Swift bindings and XCFramework
+        run: ./apps/macos/scripts/build-core.sh
+      - name: Build unsigned iOS IPA
+        working-directory: apps/ios
+        run: |
+          xcodegen
+          xcodebuild -project Notepad.xcodeproj -target Notepad -sdk iphoneos -configuration Release ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/HamsterNut.app Payload/HamsterNut.app
+          zip -y -r HamsterNut-iOS-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v7
+        with:
+          name: HamsterNut-iOS-unsigned.ipa
+          path: apps/ios/HamsterNut-iOS-unsigned.ipa
+          archive: false
+          if-no-files-found: error
           retention-days: 14
