@@ -1773,6 +1773,8 @@ final class AppState: ObservableObject {
                 return "Sync failed: \(message)"
             case .Auth(let message):
                 return "Authentication failed: \(message)"
+            case .EncryptionLocked(let message), .WrongPassword(let message):
+                return message
             case .MassDeletion(let message, _, _, _, _, _):
                 return "Sync paused: \(message)"
             case .Unsupported(let message):

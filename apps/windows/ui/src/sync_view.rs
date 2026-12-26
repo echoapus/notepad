@@ -5,6 +5,7 @@ use serde_json::json;
 use web_sys::Event;
 
 use crate::bridge::invoke_sync;
+use crate::encryption_view::EncryptionSection;
 use crate::state::App;
 use crate::sync::{as_error, SyncSettings};
 
@@ -131,7 +132,11 @@ pub(crate) fn modal(show: RwSignal<bool>) -> NodeRef<Dialog> {
 }
 
 #[component]
-pub(crate) fn SyncSettingsPanel(app: App, show: RwSignal<bool>) -> impl IntoView {
+pub(crate) fn SyncSettingsPanel(
+    app: App,
+    show: RwSignal<bool>,
+    visible: Signal<bool>,
+) -> impl IntoView {
     let sync = app.sync;
     let draft = RwSignal::new(sync.settings.get_untracked());
     let method = RwSignal::new("none");
@@ -331,5 +336,8 @@ pub(crate) fn SyncSettingsPanel(app: App, show: RwSignal<bool>) -> impl IntoView
             <button type="button" disabled=move || !app.ready.get() || app.vault_location.with(Option::is_none) || app.busy.get() || !sync.enabled()
                 on:click=move |_| sync.request(app)>"Sync Now"</button>
         </div>
+        <Show when=move || sync.enabled()>
+            <EncryptionSection app=app visible=visible/>
+        </Show>
     }
 }

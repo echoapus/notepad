@@ -542,3 +542,24 @@ button[aria-pressed="true"], .selected { background: var(--selected); }
 .replace-bar { flex-basis: 100%; padding: 0; }
 .unused-images { max-height: 12rem; overflow-y: auto; }
 .unused-images label { display: block; overflow-wrap: anywhere; }
+
+.encryption-working {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+.spinner {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--line);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .spinner { animation: none; }
+}

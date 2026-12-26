@@ -3,6 +3,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use notepad_sync::{
+    encryption::{self, State as EncryptionState, SystemKeyStore},
     CredentialError, Credentials, Deletions, LocalDirRemote, Progress, RemoteStorage, Schedule,
     Scheduler, WebDavRemote,
 };
@@ -53,6 +54,27 @@ pub enum SyncProgress {
     Syncing { done: u32, total: u32 },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum SyncEncryptionStatus {
+    Off,
+    Locked,
+    Unlocked,
+    Encrypting,
+    Decrypting,
+}
+
+impl From<EncryptionState> for SyncEncryptionStatus {
+    fn from(state: EncryptionState) -> Self {
+        match state {
+            EncryptionState::Off => Self::Off,
+            EncryptionState::Locked => Self::Locked,
+            EncryptionState::Unlocked => Self::Unlocked,
+            EncryptionState::Encrypting => Self::Encrypting,
+            EncryptionState::Decrypting => Self::Decrypting,
+        }
+    }
+}
+
 #[uniffi::export(callback_interface)]
 pub trait SyncListener: Send + Sync {
     fn on_sync_started(&self);
@@ -84,9 +106,17 @@ impl NotepadCore {
             .sync_note_gate
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let resolved = match &remote {
+            Some((remote, account)) => Some(encryption::resolve(
+                remote.as_ref(),
+                &SystemKeyStore,
+                account,
+            )?),
+            None => None,
+        };
         run_sync(
             &self.vault()?,
-            remote.as_deref(),
+            resolved.as_deref(),
             deletions,
             limit,
             &self.sync_progress,
@@ -108,7 +138,7 @@ impl NotepadCore {
         limit: DeletionLimit,
         listener: Box<dyn SyncListener>,
     ) -> Result<(), CoreError> {
-        let Some(remote) = target.open_remote()? else {
+        let Some((remote, account)) = target.open_remote()? else {
             self.stop_auto_sync();
             return Ok(());
         };
@@ -124,9 +154,10 @@ impl NotepadCore {
             // A panic must still report an end, or the app would show "Syncing" until it restarts.
             let result = catch_unwind(AssertUnwindSafe(|| {
                 let _note_gate = note_gate.lock().unwrap_or_else(PoisonError::into_inner);
+                let resolved = encryption::resolve(remote.as_ref(), &SystemKeyStore, &account)?;
                 run_sync(
                     &vault,
-                    Some(remote.as_ref()),
+                    Some(resolved.as_ref()),
                     Deletions::Ask,
                     limit,
                     &progress,
@@ -182,6 +213,89 @@ impl NotepadCore {
             .take();
         drop(scheduler);
     }
+
+    pub fn sync_encryption_status(
+        &self,
+        target: SyncTarget,
+    ) -> Result<SyncEncryptionStatus, CoreError> {
+        let (remote, account) = target.open_required_remote()?;
+        Ok(encryption::status(remote.as_ref(), &SystemKeyStore, &account)?.into())
+    }
+
+    pub fn enable_sync_encryption(
+        &self,
+        target: SyncTarget,
+        password: String,
+    ) -> Result<(), CoreError> {
+        let (remote, account) = target.open_required_remote()?;
+        let _note_gate = self
+            .sync_note_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        encryption::enable(
+            &self.vault()?,
+            remote.as_ref(),
+            &SystemKeyStore,
+            &account,
+            &password,
+            notepad_sync::DeletionLimit::default(),
+        )?;
+        Ok(())
+    }
+
+    pub fn unlock_sync_encryption(
+        &self,
+        target: SyncTarget,
+        password: String,
+    ) -> Result<(), CoreError> {
+        let (remote, account) = target.open_required_remote()?;
+        encryption::unlock(remote.as_ref(), &SystemKeyStore, &account, &password)?;
+        Ok(())
+    }
+
+    pub fn change_sync_encryption_password(
+        &self,
+        target: SyncTarget,
+        old_password: String,
+        new_password: String,
+    ) -> Result<(), CoreError> {
+        let (remote, account) = target.open_required_remote()?;
+        encryption::change_password(
+            remote.as_ref(),
+            &SystemKeyStore,
+            &account,
+            &old_password,
+            &new_password,
+        )?;
+        Ok(())
+    }
+
+    pub fn disable_sync_encryption(
+        &self,
+        target: SyncTarget,
+        password: String,
+    ) -> Result<(), CoreError> {
+        let (remote, account) = target.open_required_remote()?;
+        let _note_gate = self
+            .sync_note_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        encryption::disable(
+            &self.vault()?,
+            remote.as_ref(),
+            &SystemKeyStore,
+            &account,
+            &password,
+            notepad_sync::DeletionLimit::default(),
+        )?;
+        Ok(())
+    }
+
+    pub fn forget_sync_encryption_key(&self, target: SyncTarget) -> Result<(), CoreError> {
+        let account = target.account()?;
+        encryption::forget(&SystemKeyStore, &account)?;
+        Ok(())
+    }
 }
 
 #[uniffi::export]
@@ -211,16 +325,46 @@ pub fn test_webdav(url: String, username: String, password: String) -> Result<()
     Ok(WebDavRemote::new(&url, username, password)?.test_connection()?)
 }
 
+#[uniffi::export]
+pub fn generate_sync_passphrase() -> String {
+    encryption::generate_passphrase()
+}
+
+type OpenRemote = Option<(Box<dyn RemoteStorage>, String)>;
+
 impl SyncTarget {
-    fn open_remote(self) -> Result<Option<Box<dyn RemoteStorage>>, CoreError> {
+    fn account(&self) -> Result<String, CoreError> {
+        match self {
+            Self::None => Err(CoreError::InvalidInput {
+                message: "Sync target is not configured.".into(),
+            }),
+            Self::LocalDir { path } => Ok(format!("local:{path}")),
+            Self::WebDav { url, username } => Ok(webdav_account(url, username)),
+        }
+    }
+
+    fn open_remote(self) -> Result<OpenRemote, CoreError> {
         match self {
             Self::None => Ok(None),
-            Self::LocalDir { path } => Ok(Some(Box::new(LocalDirRemote::open(path)?))),
+            Self::LocalDir { path } => {
+                let account = format!("local:{path}");
+                Ok(Some((Box::new(LocalDirRemote::open(path)?), account)))
+            }
             Self::WebDav { url, username } => {
-                let password = Credentials::load(&webdav_account(&url, &username))?;
-                Ok(Some(Box::new(WebDavRemote::new(&url, username, password)?)))
+                let account = webdav_account(&url, &username);
+                let password = Credentials::load(&account)?;
+                Ok(Some((
+                    Box::new(WebDavRemote::new(&url, username, password)?),
+                    account,
+                )))
             }
         }
+    }
+
+    fn open_required_remote(self) -> Result<(Box<dyn RemoteStorage>, String), CoreError> {
+        self.open_remote()?.ok_or_else(|| CoreError::InvalidInput {
+            message: "Sync target is not configured.".into(),
+        })
     }
 }
 
@@ -272,27 +416,28 @@ fn run_sync(
 impl From<notepad_sync::Error> for CoreError {
     fn from(error: notepad_sync::Error) -> Self {
         let message = error.to_string();
-        if let notepad_sync::Error::MassDeletion {
-            deleted,
-            total,
-            local_missing,
-            remote_missing,
-            fingerprint,
-        } = error
-        {
-            return Self::MassDeletion {
+        match error {
+            notepad_sync::Error::MassDeletion {
+                deleted,
+                total,
+                local_missing,
+                remote_missing,
+                fingerprint,
+            } => Self::MassDeletion {
                 message,
                 deleted: count_u32(deleted),
                 total: count_u32(total),
                 local_missing: count_u32(local_missing),
                 remote_missing: count_u32(remote_missing),
                 fingerprint,
-            };
-        }
-        if error.is_auth_failure() {
-            Self::Auth { message }
-        } else {
-            Self::Sync { message }
+            },
+            notepad_sync::Error::Credential(e) => CoreError::from(e),
+            notepad_sync::Error::EncryptionLocked => Self::EncryptionLocked { message },
+            notepad_sync::Error::WrongPassword => Self::WrongPassword { message },
+            notepad_sync::Error::WeakPassword => Self::InvalidInput { message },
+            notepad_sync::Error::Decrypt => Self::Sync { message },
+            error if error.is_auth_failure() => Self::Auth { message },
+            _ => Self::Sync { message },
         }
     }
 }

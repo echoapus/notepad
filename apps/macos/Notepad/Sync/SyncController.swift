@@ -21,6 +21,9 @@ final class SyncController: ObservableObject {
     let progress = SyncProgressMonitor()
     @Published private(set) var lastSyncDate: Date?
     @Published private(set) var conflicts: [ConflictInfo] = []
+    @Published private(set) var encryptionStatus: SyncEncryptionStatus?
+    @Published private(set) var isWorkingOnEncryption = false
+    @Published private(set) var encryptionError: String?
     @Published private(set) var isEnabled = false
     /// 筆記資料夾在垃圾桶裡：清空垃圾桶會刪掉筆記，同步可能把刪除擴散到另一端，所以不啟動同步
     @Published private(set) var isVaultInTrash = false
@@ -113,6 +116,8 @@ final class SyncController: ObservableObject {
     private var conflictTask: Task<Void, Never>?
     private var isStarting = false
     private var isRunning = false
+    private var isPerformingEncryptionAction = false
+    private var encryptionStatusNeedsRefresh = false
     private var lastActivationSync = Date.distantPast
     private var dismissedDeletionFingerprints: Set<UInt64> = []
 
@@ -160,6 +165,8 @@ final class SyncController: ObservableObject {
         }
         if !sameVault || !sameTarget {
             lastSyncDate = nil
+            encryptionStatus = nil
+            encryptionError = nil
             clearPendingDeletion()
             status = .idle
         }
@@ -172,6 +179,7 @@ final class SyncController: ObservableObject {
         isEnabled = settings.kind != .none && !isVaultInTrash
         refreshConflicts(core: core)
         guard isEnabled else { return }
+        refreshEncryptionStatus()
         startScheduler(core: core, triggerImmediately: true)
     }
 
@@ -226,6 +234,8 @@ final class SyncController: ObservableObject {
         core = nil
         vaultPath = ""
         settings = SyncSettings()
+        encryptionStatus = nil
+        encryptionError = nil
         isEnabled = false
         isVaultInTrash = false
         lastSyncDate = nil
@@ -243,7 +253,7 @@ final class SyncController: ObservableObject {
     }
 
     func syncNow() {
-        guard let core, isEnabled, !isStarting else { return }
+        guard let core, isEnabled, !isStarting, !isPerformingEncryptionAction else { return }
         if pendingDeletion != nil {
             showDeletionAlert()
             return
@@ -257,7 +267,7 @@ final class SyncController: ObservableObject {
 
     /// 依使用者選擇處理大量刪除：`.allow` 照常刪除、`.restore` 還原檔案。
     func resolveDeletion(_ policy: DeletionPolicy) {
-        guard let core, isEnabled, deletionAlert != nil else { return }
+        guard let core, isEnabled, deletionAlert != nil, !isPerformingEncryptionAction else { return }
         deletionAlert = nil
         let generation = self.generation
         let settings = self.settings
@@ -307,7 +317,112 @@ final class SyncController: ObservableObject {
         dismissedDeletionFingerprints.removeAll()
     }
 
+    func refreshEncryptionStatus() {
+        guard let core, settings.kind != .none, !isWorkingOnEncryption else { return }
+        let settings = self.settings
+        isWorkingOnEncryption = true
+        encryptionError = nil
+        Task {
+            await readEncryptionStatus(core: core, settings: settings)
+            finishEncryptionWork(core: core, settings: settings)
+        }
+    }
+
+    private func readEncryptionStatus(core: NotepadCore, settings: SyncSettings) async {
+        do {
+            let target = settings.target
+            let result = try await Task.detached(priority: .userInitiated) {
+                try core.syncEncryptionStatus(target: target)
+            }.value
+            guard self.core === core, self.settings.targetMatches(settings) else { return }
+            encryptionStatus = result
+        } catch {
+            guard self.core === core, self.settings.targetMatches(settings) else { return }
+            if encryptionStatus != .locked { encryptionStatus = nil }
+            if encryptionError == nil { encryptionError = Self.encryptionErrorMessage(error) }
+        }
+    }
+
+    private func finishEncryptionWork(core: NotepadCore, settings: SyncSettings) {
+        isWorkingOnEncryption = false
+        if encryptionStatusNeedsRefresh || self.core !== core || !self.settings.targetMatches(settings) {
+            encryptionStatusNeedsRefresh = false
+            refreshEncryptionStatus()
+        }
+    }
+
+    func performEncryptionAction(
+        for settings: SyncSettings,
+        migrating: Bool = false,
+        _ action: @escaping @Sendable (NotepadCore, SyncTarget) throws -> Void
+    ) {
+        guard let core, isEnabled, self.settings.targetMatches(settings),
+              !isWorkingOnEncryption else { return }
+        isWorkingOnEncryption = true
+        isPerformingEncryptionAction = true
+        encryptionError = nil
+        // 等現有同步完成，避免轉換期間有其他同步寫入遠端。
+        stopScheduler()
+        let generation = self.generation
+        let previous = lifecycleTask
+        if migrating { status = .syncing }
+        lifecycleTask = Task {
+            await previous?.value
+            if self.generation == generation {
+                do {
+                    let target = settings.target
+                    try await Task.detached(priority: .userInitiated) {
+                        try action(core, target)
+                    }.value
+                } catch {
+                    if self.core === core, self.settings.targetMatches(settings) {
+                        encryptionError = Self.encryptionErrorMessage(error)
+                        if case .MassDeletion = error as? CoreError {
+                            handleFailure(error)
+                        }
+                    }
+                }
+            }
+            await readEncryptionStatus(core: core, settings: settings)
+            if self.generation == generation {
+                status = pendingDeletion == nil ? .idle : .pausedForDeletion
+                if pendingDeletion == nil {
+                    startScheduler(
+                        core: core, triggerImmediately: encryptionStatus == .unlocked || encryptionStatus == .off
+                    )
+                }
+            }
+            isPerformingEncryptionAction = false
+            finishEncryptionWork(core: core, settings: settings)
+        }
+    }
+
+    private static func encryptionErrorMessage(_ error: Error) -> String {
+        switch error as? CoreError {
+        case .WrongPassword: return "Incorrect password."
+        case .InvalidInput(let message): return message
+        default:
+            switch failureStatus(error) {
+            case .offline: return "Couldn’t connect. Check your network connection."
+            case .error(let message): return message
+            case .pausedForDeletion: return "Sync paused. Review pending deletions."
+            default: return "The operation failed. Try again later."
+            }
+        }
+    }
+
     private func handleFailure(_ error: Error) {
+        if case .EncryptionLocked = error as? CoreError {
+            if encryptionStatus != .encrypting, encryptionStatus != .decrypting,
+               encryptionStatus != .locked {
+                encryptionStatus = .locked
+                if isWorkingOnEncryption {
+                    encryptionStatusNeedsRefresh = true
+                } else if encryptionError == nil {
+                    refreshEncryptionStatus()
+                }
+            }
+        }
         if case .MassDeletion(_, _, let total, let localMissing, let remoteMissing, let fingerprint) = error as? CoreError {
             // 暫停排程，等使用者確認後再用目前的刪除範圍比對指紋。
             if isRunning || isStarting { stopScheduler() }
@@ -372,6 +487,8 @@ final class SyncController: ObservableObject {
                 return .error("Sync failed. Check your sync settings and remote folder.")
             case .MassDeletion:
                 return .pausedForDeletion
+            case .EncryptionLocked(let message), .WrongPassword(let message):
+                return .error(message)
             case .Io:
                 return .error("Sync couldn’t access the files it needs. Check folder permissions.")
             case .InvalidInput:

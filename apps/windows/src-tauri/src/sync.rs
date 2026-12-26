@@ -42,6 +42,12 @@ fn failure(error: ffi::CoreError) -> api::SyncFailure {
         ffi::CoreError::Auth { .. } => {
             message("WebDAV authentication failed. Check your username, password, and permissions.")
         }
+        ffi::CoreError::EncryptionLocked { message: detail } => {
+            api::SyncFailure::EncryptionLocked(detail)
+        }
+        ffi::CoreError::WrongPassword { message: detail } => {
+            api::SyncFailure::WrongPassword(detail)
+        }
         ffi::CoreError::Sync { message: detail } => {
             // shortcut: classify message text until the FFI reports a network error kind.
             let lower = detail.to_ascii_lowercase();
@@ -310,6 +316,125 @@ pub(crate) async fn sync_stop(state: State<'_, AppState>) -> Result<()> {
     .await
 }
 
+fn encryption_status(status: ffi::SyncEncryptionStatus) -> api::SyncEncryptionStatus {
+    match status {
+        ffi::SyncEncryptionStatus::Off => api::SyncEncryptionStatus::Off,
+        ffi::SyncEncryptionStatus::Locked => api::SyncEncryptionStatus::Locked,
+        ffi::SyncEncryptionStatus::Unlocked => api::SyncEncryptionStatus::Unlocked,
+        ffi::SyncEncryptionStatus::Encrypting => api::SyncEncryptionStatus::Encrypting,
+        ffi::SyncEncryptionStatus::Decrypting => api::SyncEncryptionStatus::Decrypting,
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn sync_encryption_status(
+    state: State<'_, AppState>,
+    settings: api::SyncTarget,
+) -> Result<api::SyncEncryptionStatus> {
+    let vault = vault(&state)?;
+    let target = target(settings)?;
+    background(move || {
+        vault
+            .core
+            .sync_encryption_status(target)
+            .map(encryption_status)
+            .map_err(failure)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn enable_sync_encryption(
+    state: State<'_, AppState>,
+    settings: api::SyncTarget,
+    password: String,
+) -> Result<()> {
+    let vault = vault(&state)?;
+    let target = target(settings)?;
+    background(move || {
+        let _guard = vault.feature_sync_guard();
+        vault
+            .core
+            .enable_sync_encryption(target, password)
+            .map_err(failure)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn unlock_sync_encryption(
+    state: State<'_, AppState>,
+    settings: api::SyncTarget,
+    password: String,
+) -> Result<()> {
+    let vault = vault(&state)?;
+    let target = target(settings)?;
+    background(move || {
+        vault
+            .core
+            .unlock_sync_encryption(target, password)
+            .map_err(failure)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn change_sync_encryption_password(
+    state: State<'_, AppState>,
+    settings: api::SyncTarget,
+    old_password: String,
+    new_password: String,
+) -> Result<()> {
+    let vault = vault(&state)?;
+    let target = target(settings)?;
+    background(move || {
+        vault
+            .core
+            .change_sync_encryption_password(target, old_password, new_password)
+            .map_err(failure)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn disable_sync_encryption(
+    state: State<'_, AppState>,
+    settings: api::SyncTarget,
+    password: String,
+) -> Result<()> {
+    let vault = vault(&state)?;
+    let target = target(settings)?;
+    background(move || {
+        let _guard = vault.feature_sync_guard();
+        vault
+            .core
+            .disable_sync_encryption(target, password)
+            .map_err(failure)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn forget_sync_encryption_key(
+    state: State<'_, AppState>,
+    settings: api::SyncTarget,
+) -> Result<()> {
+    let vault = vault(&state)?;
+    let target = target(settings)?;
+    background(move || {
+        vault
+            .core
+            .forget_sync_encryption_key(target)
+            .map_err(failure)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn generate_sync_passphrase() -> Result<String> {
+    background(|| Ok(ffi::generate_sync_passphrase())).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +488,22 @@ mod tests {
             assert!(validate_webdav(url, "user").is_ok());
         }
         assert!(validate_webdav("http://192.168.1.2/notes", "user").is_err());
+    }
+
+    #[test]
+    fn encryption_errors_preserve_their_classification() {
+        assert!(matches!(
+            failure(ffi::CoreError::EncryptionLocked {
+                message: "This sync folder is encrypted.".into(),
+            }),
+            api::SyncFailure::EncryptionLocked(text) if text == "This sync folder is encrypted."
+        ));
+        assert!(matches!(
+            failure(ffi::CoreError::WrongPassword {
+                message: "Incorrect encryption password.".into(),
+            }),
+            api::SyncFailure::WrongPassword(text) if text == "Incorrect encryption password."
+        ));
     }
 
     #[test]

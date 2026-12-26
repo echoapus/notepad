@@ -1711,6 +1711,8 @@ final class NoteEditorController: ObservableObject {
                 return "Unsupported on this platform: \(message)"
             case .Sync(let message), .Auth(let message):
                 return message
+            case .EncryptionLocked(let message), .WrongPassword(let message):
+                return message
             case .MassDeletion(let message, _, _, _, _, _):
                 return message
             }
