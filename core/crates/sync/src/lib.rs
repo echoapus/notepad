@@ -5,6 +5,8 @@ use keyring::Error as KeyringError;
 #[cfg(target_os = "ios")]
 use keyring_core::Error as KeyringError;
 
+mod crypto;
+pub mod encryption;
 mod engine;
 mod journal;
 mod remote;
@@ -30,10 +32,20 @@ pub enum Error {
     Vault(#[from] notepad_vault::Error),
     #[error(transparent)]
     Index(#[from] notepad_index::Error),
+    #[error(transparent)]
+    Credential(#[from] CredentialError),
     #[error("invalid sync journal: {0}")]
     Journal(#[from] serde_json::Error),
     #[error("invalid sync data: {0}")]
     Invalid(String),
+    #[error("Encrypted data could not be decrypted.")]
+    Decrypt,
+    #[error("Incorrect encryption password.")]
+    WrongPassword,
+    #[error("This sync folder is encrypted. Enter its password to continue syncing.")]
+    EncryptionLocked,
+    #[error("Encryption password must be at least 12 characters.")]
+    WeakPassword,
     #[error("sync already running")]
     Busy,
     #[error("file changed during sync: {0}")]

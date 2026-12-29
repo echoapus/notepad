@@ -29,6 +29,8 @@ struct SettingsView: View {
     @State private var accountMessage: StatusMessage?
     @State private var isWorkingOnAccount = false
     @State private var isConfirmingSignOut = false
+    @State private var encryptionPassword = ""
+    @State private var encryptionSheet: EncryptionPasswordSheet.Mode?
     @State private var vaultMessage: StatusMessage?
     @State private var isWorkingOnVault = false
     @State private var imageCleanup: ImageCleanup?
@@ -105,7 +107,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            .disabled(isWorkingOnAccount)
+            .disabled(isWorkingOnAccount || syncController.isWorkingOnEncryption)
 
             if let accountMessage {
                 SettingsStatusBanner(message: accountMessage)
@@ -141,8 +143,34 @@ struct SettingsView: View {
                         .disabled(!syncController.isEnabled || isWorkingOnAccount)
                 }
             }
+            .disabled(syncController.isWorkingOnEncryption)
+
+            if savedSettings.kind != .none {
+                encryptionSection
+            }
         }
         .formStyle(.grouped)
+        .onAppear { syncController.refreshEncryptionStatus() }
+        .onChange(of: savedSettings) { _, _ in encryptionPassword = "" }
+        .onChange(of: syncController.encryptionStatus) { _, _ in encryptionPassword = "" }
+        .sheet(item: $encryptionSheet) { mode in
+            EncryptionPasswordSheet(mode: mode) { oldPassword, newPassword in
+                switch mode {
+                case .enable:
+                    syncController.performEncryptionAction(for: savedSettings, migrating: true) { core, target in
+                        try core.enableSyncEncryption(target: target, password: newPassword)
+                    }
+                case .change:
+                    syncController.performEncryptionAction(for: savedSettings) { core, target in
+                        try core.changeSyncEncryptionPassword(target: target, oldPassword: oldPassword, newPassword: newPassword)
+                    }
+                case .disable:
+                    syncController.performEncryptionAction(for: savedSettings, migrating: true) { core, target in
+                        try core.disableSyncEncryption(target: target, password: oldPassword)
+                    }
+                }
+            }
+        }
         .onChange(of: draft) { _, _ in
             if !isWorkingOnAccount && draft != savedSettings { accountMessage = nil }
             refreshStoredPasswordStatus(debounce: true)
@@ -152,6 +180,64 @@ struct SettingsView: View {
             Button("Sign Out", role: .destructive, action: signOut)
         } message: {
             Text("Signing out stops automatic sync and removes the saved password from Keychain. Your local notes stay on this device.")
+        }
+    }
+
+    private var encryptionSection: some View {
+        Section("Encryption") {
+            if syncController.isWorkingOnEncryption {
+                ProgressView().controlSize(.small)
+            }
+            Group {
+                switch syncController.encryptionStatus {
+                case .off:
+                    Button("Encrypt Synced Data") { encryptionSheet = .enable }
+                case .locked:
+                    Text("This sync folder is encrypted. Enter its password to continue syncing.")
+                    SecureField("Encryption Password", text: $encryptionPassword)
+                    Button("Unlock") {
+                        let password = encryptionPassword
+                        encryptionPassword = ""
+                        syncController.performEncryptionAction(for: savedSettings) { core, target in
+                            try core.unlockSyncEncryption(target: target, password: password)
+                        }
+                    }
+                    .disabled(encryptionPassword.isEmpty)
+                case .unlocked:
+                    Text("Synced data is encrypted.")
+                    Button("Change Password…") { encryptionSheet = .change }
+                    Button("Turn Off Encryption…") { encryptionSheet = .disable }
+                    Button("Forget Password on This Mac") {
+                        syncController.performEncryptionAction(for: savedSettings) { core, target in
+                            try core.forgetSyncEncryptionKey(target: target)
+                        }
+                    }
+                case .encrypting, .decrypting:
+                    Text("Encryption change was interrupted.")
+                    SecureField("Encryption Password", text: $encryptionPassword)
+                    Button("Resume") {
+                        let password = encryptionPassword
+                        let enabling = syncController.encryptionStatus == .encrypting
+                        encryptionPassword = ""
+                        syncController.performEncryptionAction(for: savedSettings, migrating: true) { core, target in
+                            if enabling {
+                                try core.enableSyncEncryption(target: target, password: password)
+                            } else {
+                                try core.disableSyncEncryption(target: target, password: password)
+                            }
+                        }
+                    }
+                    .disabled(encryptionPassword.isEmpty)
+                case nil:
+                    if !syncController.isWorkingOnEncryption {
+                        Button("Refresh Status") { syncController.refreshEncryptionStatus() }
+                    }
+                }
+            }
+            .disabled(!syncController.isEnabled || isWorkingOnAccount || isWorkingOnVault || syncController.isWorkingOnEncryption)
+            if let error = syncController.encryptionError {
+                SettingsStatusBanner(message: StatusMessage(kind: .error, text: error))
+            }
         }
     }
 
@@ -317,6 +403,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .disabled(syncController.isWorkingOnEncryption)
         .onChange(of: appState.vaultPath) { _, _ in vaultMessage = nil }
         .sheet(item: $imageCleanup) { cleanup in
             UnusedImagesSheet(paths: cleanup.paths) { selected in

@@ -242,6 +242,13 @@ fn main() {
             sync::sync_progress,
             sync::sync_start,
             sync::sync_stop,
+            sync::sync_encryption_status,
+            sync::enable_sync_encryption,
+            sync::unlock_sync_encryption,
+            sync::change_sync_encryption_password,
+            sync::disable_sync_encryption,
+            sync::forget_sync_encryption_key,
+            sync::generate_sync_passphrase,
         ])
         .build(tauri::generate_context!())
         .expect("Could not start HamsterNut");

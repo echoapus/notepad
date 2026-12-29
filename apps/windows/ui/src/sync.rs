@@ -74,6 +74,7 @@ pub(crate) struct Sync {
     pub auto_active: RwSignal<bool>,
     core_active: RwSignal<bool>,
     pub can_listen: RwSignal<bool>,
+    pub encryption_locked: RwSignal<u32>,
     manual_active: RwSignal<bool>,
     last_sync: RwSignal<Option<i64>>,
     failure: RwSignal<Option<String>>,
@@ -94,6 +95,7 @@ impl Sync {
             auto_active: RwSignal::new(false),
             core_active: RwSignal::new(false),
             can_listen: RwSignal::new(false),
+            encryption_locked: RwSignal::new(0),
             manual_active: RwSignal::new(false),
             last_sync: RwSignal::new(None),
             failure: RwSignal::new(None),
@@ -436,6 +438,10 @@ impl Sync {
                 }
             }
             error => {
+                if matches!(error, SyncFailure::EncryptionLocked(_)) {
+                    self.encryption_locked
+                        .update(|count| *count = count.wrapping_add(1));
+                }
                 let error = as_error(error).message;
                 self.failure.set(Some(error));
                 if self.pending.with_untracked(Option::is_some) {
@@ -514,7 +520,9 @@ fn detailed_progress_matches_mac() {
 pub(crate) fn as_error(error: SyncFailure) -> Error {
     io_error(match error {
         SyncFailure::Offline => "Offline".into(),
-        SyncFailure::Message(message) => message,
+        SyncFailure::Message(message)
+        | SyncFailure::EncryptionLocked(message)
+        | SyncFailure::WrongPassword(message) => message,
         SyncFailure::MassDeletion(_) => "Sync paused. Review pending deletions.".into(),
     })
 }

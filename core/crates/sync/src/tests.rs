@@ -2012,3 +2012,747 @@ fn windows_incompatible_paths_lists_invalid_names_sorted() {
         ]
     );
 }
+
+const ENCRYPTION_PASSWORD: &str = "correct horse battery staple";
+const NEW_ENCRYPTION_PASSWORD: &str = "another long password";
+const ENCRYPTION_ACCOUNT: &str = "local:encryption-test";
+
+#[test]
+fn encryption_migrates_both_vaults_and_supports_password_changes() {
+    use crate::crypto::{ENCRYPTED_PREFIX, KEY_FILE_NAME};
+    use crate::encryption::{self, MemoryKeyStore, State};
+
+    let pair = Fixture::new();
+    let first = pair.seed("first\n");
+    let second = pair
+        .b
+        .create_note_with_text("Second", None, "second\n")
+        .unwrap();
+    sync(&pair.b, &pair.remote).unwrap();
+    let third = pair
+        .a
+        .create_note_with_text("Third", None, "third\n")
+        .unwrap();
+    fs::create_dir_all(pair.a.root().join("empty/nested")).unwrap();
+    let a_keys = MemoryKeyStore::default();
+    let b_keys = MemoryKeyStore::default();
+    let account = ENCRYPTION_ACCOUNT;
+    let limit = DeletionLimit::default();
+
+    assert_eq!(
+        encryption::status(&pair.remote, &a_keys, account).unwrap(),
+        State::Off
+    );
+    assert!(matches!(
+        encryption::enable(&pair.a, &pair.remote, &a_keys, account, "short", limit),
+        Err(Error::WeakPassword)
+    ));
+    encryption::enable(
+        &pair.a,
+        &pair.remote,
+        &a_keys,
+        account,
+        ENCRYPTION_PASSWORD,
+        limit,
+    )
+    .unwrap();
+
+    let paths = [first, second, third].map(|id| format!("{id}.md"));
+    let mut ciphertext = Vec::new();
+    for entry in pair.remote.list().unwrap() {
+        if entry.path == KEY_FILE_NAME || entry.path == ENCRYPTED_PREFIX.trim_end_matches('/') {
+            continue;
+        }
+        let name = entry.path.strip_prefix(ENCRYPTED_PREFIX).unwrap();
+        assert!(name.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment.len() <= 200
+                && segment
+                    .bytes()
+                    .all(|byte| matches!(byte, b'a'..=b'z' | b'2'..=b'7'))
+        }));
+        if !entry.is_dir {
+            let bytes = pair.remote_bytes(&entry.path);
+            assert!(bytes.starts_with(b"HNE1"));
+            ciphertext.push((entry.path, bytes));
+        }
+    }
+    assert!(ciphertext.len() >= paths.len());
+    for path in &paths {
+        assert!(pair.a.root().join(path).is_file());
+        assert!(pair.remote.get(path).unwrap().is_none());
+    }
+    assert_eq!(
+        encryption::status(&pair.remote, &a_keys, account).unwrap(),
+        State::Unlocked
+    );
+    assert_eq!(
+        encryption::status(&pair.remote, &b_keys, account).unwrap(),
+        State::Locked
+    );
+    assert!(matches!(
+        encryption::resolve(&pair.remote, &b_keys, account),
+        Err(Error::EncryptionLocked)
+    ));
+    assert!(matches!(
+        encryption::unlock(&pair.remote, &b_keys, account, "wrong"),
+        Err(Error::WrongPassword)
+    ));
+    encryption::unlock(&pair.remote, &b_keys, account, ENCRYPTION_PASSWORD).unwrap();
+    let b_remote = encryption::resolve(&pair.remote, &b_keys, account).unwrap();
+    sync(&pair.b, &*b_remote).unwrap();
+    for path in &paths {
+        assert_eq!(
+            fs::read(pair.a.root().join(path)).unwrap(),
+            fs::read(pair.b.root().join(path)).unwrap()
+        );
+    }
+    assert!(pair.b.root().join("empty/nested").is_dir());
+
+    assert!(matches!(
+        encryption::change_password(&pair.remote, &a_keys, account, ENCRYPTION_PASSWORD, "short"),
+        Err(Error::WeakPassword)
+    ));
+    encryption::change_password(
+        &pair.remote,
+        &a_keys,
+        account,
+        ENCRYPTION_PASSWORD,
+        NEW_ENCRYPTION_PASSWORD,
+    )
+    .unwrap();
+    for (path, bytes) in &ciphertext {
+        assert_eq!(pair.remote_bytes(path), *bytes);
+    }
+    // Rewrapping retains the key ID and the already unlocked device's access.
+    assert_eq!(
+        encryption::status(&pair.remote, &b_keys, account).unwrap(),
+        State::Unlocked
+    );
+    encryption::forget(&b_keys, account).unwrap();
+    assert!(matches!(
+        encryption::unlock(&pair.remote, &b_keys, account, ENCRYPTION_PASSWORD),
+        Err(Error::WrongPassword)
+    ));
+    encryption::unlock(&pair.remote, &b_keys, account, NEW_ENCRYPTION_PASSWORD).unwrap();
+    let b_remote = encryption::resolve(&pair.remote, &b_keys, account).unwrap();
+    for path in &paths {
+        assert_eq!(
+            b_remote.get(path).unwrap().unwrap().bytes,
+            fs::read(pair.b.root().join(path)).unwrap()
+        );
+    }
+
+    assert!(matches!(
+        encryption::disable(
+            &pair.b,
+            &pair.remote,
+            &b_keys,
+            account,
+            ENCRYPTION_PASSWORD,
+            limit
+        ),
+        Err(Error::WrongPassword)
+    ));
+    encryption::disable(
+        &pair.b,
+        &pair.remote,
+        &b_keys,
+        account,
+        NEW_ENCRYPTION_PASSWORD,
+        limit,
+    )
+    .unwrap();
+    assert_eq!(
+        encryption::status(&pair.remote, &b_keys, account).unwrap(),
+        State::Off
+    );
+    assert!(pair
+        .remote
+        .list()
+        .unwrap()
+        .iter()
+        .all(|entry| !crate::remote::reserved(&entry.path)));
+    assert!(pair
+        .remote
+        .local_root()
+        .unwrap()
+        .join("empty/nested")
+        .is_dir());
+    for path in &paths {
+        assert_eq!(
+            pair.remote_bytes(path),
+            fs::read(pair.b.root().join(path)).unwrap()
+        );
+    }
+    let plain = encryption::resolve(&pair.remote, &a_keys, account).unwrap();
+    sync(&pair.a, &*plain).unwrap();
+    assert_eq!(plain.identity(), pair.remote.identity());
+}
+
+#[test]
+fn encryption_resumes_after_partial_cleanup_in_either_direction() {
+    use crate::crypto::{KeyFile, KeyState, ENCRYPTED_PREFIX, KEY_FILE_NAME};
+    use crate::encryption::{self, MemoryKeyStore, State};
+
+    let pair = Fixture::new();
+    let first = format!("{}.md", pair.seed("first\n"));
+    let second = format!(
+        "{}.md",
+        pair.b
+            .create_note_with_text("Second", None, "second\n")
+            .unwrap()
+    );
+    sync(&pair.b, &pair.remote).unwrap();
+    let first_bytes = pair.remote_bytes(&first);
+    let second_bytes = pair.remote_bytes(&second);
+    let (mut key_file, master) = KeyFile::create(ENCRYPTION_PASSWORD).unwrap();
+    let first_object = format!("{ENCRYPTED_PREFIX}{}", master.encrypt_name(&first).unwrap());
+    let second_object = format!(
+        "{ENCRYPTED_PREFIX}{}",
+        master.encrypt_name(&second).unwrap()
+    );
+    key_file.state = KeyState::Encrypting;
+    pair.remote
+        .create(KEY_FILE_NAME, &key_file.to_json().unwrap())
+        .unwrap();
+    pair.remote
+        .create(
+            &first_object,
+            &master.encrypt_content(&first, &first_bytes).unwrap(),
+        )
+        .unwrap();
+    pair.remote.delete(&first, None).unwrap();
+
+    let keys = MemoryKeyStore::default();
+    let account = ENCRYPTION_ACCOUNT;
+    let limit = DeletionLimit::default();
+    assert_eq!(
+        encryption::status(&pair.remote, &keys, account).unwrap(),
+        State::Encrypting
+    );
+    assert!(matches!(
+        encryption::resolve(&pair.remote, &keys, account),
+        Err(Error::EncryptionLocked)
+    ));
+    let plain_writes = std::sync::Mutex::new(Vec::new());
+    let mut recording = CheckedRemote::new(&pair.remote, &pair.a);
+    recording.on_request = Box::new(|operation, path| {
+        if matches!(operation, "put" | "create" | "mkdir" | "move")
+            && !crate::remote::reserved(path)
+            && pair.remote.get(KEY_FILE_NAME).unwrap().is_some()
+        {
+            plain_writes
+                .lock()
+                .unwrap()
+                .push((operation.to_owned(), path.to_owned()));
+        }
+    });
+    encryption::enable(
+        &pair.a,
+        &recording,
+        &keys,
+        account,
+        ENCRYPTION_PASSWORD,
+        limit,
+    )
+    .unwrap();
+    assert!(plain_writes.lock().unwrap().is_empty());
+    assert!(pair.remote.get(&first).unwrap().is_none());
+    assert!(pair.remote.get(&second).unwrap().is_none());
+    let encrypted = encryption::resolve(&pair.remote, &keys, account).unwrap();
+    assert_eq!(encrypted.get(&first).unwrap().unwrap().bytes, first_bytes);
+    assert_eq!(encrypted.get(&second).unwrap().unwrap().bytes, second_bytes);
+
+    // Resume on a new device after one ciphertext has already been removed.
+    key_file.state = KeyState::Decrypting;
+    pair.remote
+        .put(KEY_FILE_NAME, &key_file.to_json().unwrap(), None)
+        .unwrap();
+    pair.remote.create(&first, &first_bytes).unwrap();
+    pair.remote.delete(&first_object, None).unwrap();
+    assert!(pair.remote.get(&second_object).unwrap().is_some());
+
+    let third = Vault::open(pair.temp.path().join("third")).unwrap();
+    let third_keys = MemoryKeyStore::default();
+    assert_eq!(
+        encryption::status(&pair.remote, &third_keys, account).unwrap(),
+        State::Decrypting
+    );
+    assert!(matches!(
+        encryption::resolve(&pair.remote, &third_keys, account),
+        Err(Error::EncryptionLocked)
+    ));
+    encryption::disable(
+        &third,
+        &pair.remote,
+        &third_keys,
+        account,
+        ENCRYPTION_PASSWORD,
+        limit,
+    )
+    .unwrap();
+    assert_eq!(pair.remote_bytes(&first), first_bytes);
+    assert_eq!(pair.remote_bytes(&second), second_bytes);
+    assert_eq!(fs::read(third.root().join(&first)).unwrap(), first_bytes);
+    assert_eq!(fs::read(third.root().join(&second)).unwrap(), second_bytes);
+    assert!(pair
+        .remote
+        .list()
+        .unwrap()
+        .iter()
+        .all(|entry| !crate::remote::reserved(&entry.path)));
+}
+
+#[test]
+fn plain_sync_ignores_encryption_reserved_paths() {
+    use crate::crypto::{ENCRYPTED_PREFIX, KEY_FILE_NAME};
+    use crate::encryption::{self, MemoryKeyStore};
+
+    let pair = Fixture::new();
+    let orphan = format!("{ENCRYPTED_PREFIX}orphan");
+    pair.remote.create(&orphan, b"ciphertext").unwrap();
+    pair.remote.create(KEY_FILE_NAME, b"key file").unwrap();
+    pair.remote.create("visible.md", b"visible\n").unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    assert!(!pair.a.root().join(KEY_FILE_NAME).exists());
+    assert!(!pair.a.root().join(&orphan).exists());
+    assert_eq!(
+        fs::read(pair.a.root().join("visible.md")).unwrap(),
+        b"visible\n"
+    );
+
+    fs::write(pair.a.root().join(KEY_FILE_NAME), b"local reserved").unwrap();
+    sync(&pair.a, &pair.remote).unwrap();
+    assert_eq!(pair.remote_bytes(KEY_FILE_NAME), b"key file");
+    assert_eq!(pair.remote_bytes(&orphan), b"ciphertext");
+    pair.remote.delete(KEY_FILE_NAME, None).unwrap();
+    let plain =
+        encryption::resolve(&pair.remote, &MemoryKeyStore::default(), ENCRYPTION_ACCOUNT).unwrap();
+    assert!(plain
+        .list()
+        .unwrap()
+        .iter()
+        .all(|entry| !crate::remote::reserved(&entry.path)));
+    assert!(plain.get(&orphan).unwrap().is_none());
+    sync(&pair.b, &*plain).unwrap();
+    assert!(!pair.b.root().join(&orphan).exists());
+    assert_eq!(pair.remote_bytes(&orphan), b"ciphertext");
+}
+
+#[test]
+fn encrypted_remote_moves_deletes_and_preserves_empty_directories() {
+    use crate::crypto::{KeyFile, ENCRYPTED_PREFIX, KEY_FILE_NAME};
+    use crate::encryption::{self, MemoryKeyStore};
+
+    let pair = Fixture::new();
+    let keys = MemoryKeyStore::default();
+    encryption::enable(
+        &pair.a,
+        &pair.remote,
+        &keys,
+        ENCRYPTION_ACCOUNT,
+        ENCRYPTION_PASSWORD,
+        DeletionLimit::default(),
+    )
+    .unwrap();
+    let remote = encryption::resolve(&pair.remote, &keys, ENCRYPTION_ACCOUNT).unwrap();
+    assert!(remote
+        .identity()
+        .unwrap()
+        .starts_with(&format!("{}#enc:", pair.remote.identity().unwrap())));
+    let file = KeyFile::from_json(&pair.remote_bytes(KEY_FILE_NAME)).unwrap();
+    let master = file.unlock(ENCRYPTION_PASSWORD).unwrap();
+    let path = "virtual/child.md";
+    let object = format!("{ENCRYPTED_PREFIX}{}", master.encrypt_name(path).unwrap());
+    pair.remote
+        .create(&object, &master.encrypt_content(path, b"child").unwrap())
+        .unwrap();
+    assert!(remote
+        .list()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.path == "virtual" && entry.is_dir));
+    assert!(matches!(
+        remote.create("virtual", b"file"),
+        Err(Error::Changed(_))
+    ));
+    assert!(matches!(
+        remote.put("virtual", b"file", None),
+        Err(Error::Changed(_))
+    ));
+    remote.delete(path, None).unwrap();
+    let folder = "long folder".repeat(16);
+    let from = format!("{folder}/source.md");
+    let to = format!("{folder}/destination.md");
+    remote.mkdir(&folder).unwrap();
+    remote.mkdir(&format!("{folder}/empty")).unwrap();
+    let tag = remote.create(&from, b"note contents").unwrap();
+    assert!(matches!(
+        remote.create(&folder, b"file"),
+        Err(Error::Changed(_))
+    ));
+    assert!(matches!(remote.mkdir(&from), Err(Error::Changed(_))));
+    assert!(matches!(
+        remote.move_file(&from, &to, Some("wrong tag")),
+        Err(Error::Changed(_))
+    ));
+    assert!(remote.get(&to).unwrap().is_none());
+    remote.move_file(&from, &to, tag.as_deref()).unwrap();
+    assert!(remote.get(&from).unwrap().is_none());
+    let moved = remote.get(&to).unwrap().unwrap();
+    assert_eq!(moved.bytes, b"note contents");
+    assert_ne!(moved.etag, tag);
+    assert!(remote.remove_empty_dir(&folder).is_err());
+    let updated = remote.put(&to, b"updated", moved.etag.as_deref()).unwrap();
+    assert_eq!(remote.get(&to).unwrap().unwrap().bytes, b"updated");
+    assert!(matches!(
+        remote.delete(&to, moved.etag.as_deref()),
+        Err(Error::Changed(_))
+    ));
+    remote.delete(&to, updated.as_deref()).unwrap();
+    remote.remove_empty_dir(&format!("{folder}/empty")).unwrap();
+    assert!(remote
+        .list()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.path == folder && entry.is_dir));
+    remote.remove_empty_dir(&folder).unwrap();
+    assert!(remote
+        .list()
+        .unwrap()
+        .iter()
+        .all(|entry| !entry.path.starts_with(&folder)));
+}
+
+#[test]
+fn encryption_checks_key_identity_and_preserves_mass_deletion_error() {
+    use crate::crypto::{KeyFile, KEY_FILE_NAME};
+    use crate::encryption::{self, MemoryKeyStore, State};
+
+    let pair = Fixture::new();
+    let path = format!("{}.md", pair.seed("note\n"));
+    let keys = MemoryKeyStore::default();
+    let account = ENCRYPTION_ACCOUNT;
+    let limit = DeletionLimit::default();
+    let bytes = fs::read(pair.a.root().join(&path)).unwrap();
+    fs::remove_file(pair.a.root().join(&path)).unwrap();
+    assert!(matches!(
+        encryption::enable(
+            &pair.a,
+            &pair.remote,
+            &keys,
+            account,
+            ENCRYPTION_PASSWORD,
+            limit
+        ),
+        Err(Error::MassDeletion { .. })
+    ));
+    assert!(pair.remote.get(KEY_FILE_NAME).unwrap().is_none());
+    fs::write(pair.a.root().join(&path), &bytes).unwrap();
+    encryption::enable(
+        &pair.a,
+        &pair.remote,
+        &keys,
+        account,
+        ENCRYPTION_PASSWORD,
+        limit,
+    )
+    .unwrap();
+
+    fs::remove_file(pair.a.root().join(&path)).unwrap();
+    assert!(matches!(
+        encryption::disable(
+            &pair.a,
+            &pair.remote,
+            &keys,
+            account,
+            ENCRYPTION_PASSWORD,
+            limit
+        ),
+        Err(Error::MassDeletion { .. })
+    ));
+    assert_eq!(
+        encryption::status(&pair.remote, &keys, account).unwrap(),
+        State::Unlocked
+    );
+    let mut file = KeyFile::from_json(&pair.remote_bytes(KEY_FILE_NAME)).unwrap();
+    file.key_id = if file.key_id == "0".repeat(32) {
+        "1".repeat(32)
+    } else {
+        "0".repeat(32)
+    };
+    pair.remote
+        .put(KEY_FILE_NAME, &file.to_json().unwrap(), None)
+        .unwrap();
+    assert_eq!(
+        encryption::status(&pair.remote, &keys, account).unwrap(),
+        State::Locked
+    );
+    assert!(matches!(
+        encryption::resolve(&pair.remote, &keys, account),
+        Err(Error::EncryptionLocked)
+    ));
+}
+
+#[test]
+fn encrypted_listing_ignores_system_files_before_decrypting_names() {
+    use crate::crypto::ENCRYPTED_PREFIX;
+    use crate::encryption::{self, MemoryKeyStore};
+
+    let pair = Fixture::new();
+    let keys = MemoryKeyStore::default();
+    encryption::enable(
+        &pair.a,
+        &pair.remote,
+        &keys,
+        ENCRYPTION_ACCOUNT,
+        ENCRYPTION_PASSWORD,
+        DeletionLimit::default(),
+    )
+    .unwrap();
+    // LocalDirRemote filters these names itself, so simulate a backend returning them.
+    let mut raw = CheckedRemote::new(&pair.remote, &pair.a);
+    for name in [".DS_Store", "nested/Thumbs.db"] {
+        raw.extra_entries.push(crate::RemoteEntry {
+            path: format!("{ENCRYPTED_PREFIX}{name}"),
+            is_dir: false,
+            etag: None,
+            modified: None,
+            size: 8,
+        });
+    }
+    let encrypted = encryption::resolve(&raw, &keys, ENCRYPTION_ACCOUNT).unwrap();
+    encrypted.create("note.md", b"note").unwrap();
+    assert!(encrypted
+        .list()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.path == "note.md"));
+    sync(&pair.a, &*encrypted).unwrap();
+    assert_eq!(fs::read(pair.a.root().join("note.md")).unwrap(), b"note");
+}
+
+#[test]
+fn encryption_catches_up_after_transition_and_protects_cleanup_versions() {
+    use crate::crypto::{KeyFile, KeyState, ENCRYPTED_PREFIX, KEY_FILE_NAME};
+    use crate::encryption::{self, MemoryKeyStore, State};
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+    for encrypting in [true, false] {
+        let pair = Fixture::new();
+        let keys = MemoryKeyStore::default();
+        let limit = DeletionLimit::default();
+        for path in ["late.bin", "race.bin", "conflict.bin"] {
+            pair.remote.create(path, b"original").unwrap();
+        }
+        if !encrypting {
+            encryption::enable(
+                &pair.a,
+                &pair.remote,
+                &keys,
+                ENCRYPTION_ACCOUNT,
+                ENCRYPTION_PASSWORD,
+                limit,
+            )
+            .unwrap();
+        }
+        let master = if encrypting {
+            None
+        } else {
+            Some(
+                KeyFile::from_json(&pair.remote_bytes(KEY_FILE_NAME))
+                    .unwrap()
+                    .unlock(ENCRYPTION_PASSWORD)
+                    .unwrap(),
+            )
+        };
+        let source = |path: &str| match &master {
+            Some(master) => format!("{ENCRYPTED_PREFIX}{}", master.encrypt_name(path).unwrap()),
+            None => path.to_owned(),
+        };
+        let contents = |path: &str, bytes: &[u8]| match &master {
+            Some(master) => master.encrypt_content(path, bytes).unwrap(),
+            None => bytes.to_vec(),
+        };
+        let late = AtomicBool::new(false);
+        let raced = AtomicBool::new(false);
+        let mut raw = CheckedRemote::new(&pair.remote, &pair.a);
+        raw.on_request = Box::new(|operation, path| {
+            let transition = if encrypting {
+                KeyState::Encrypting
+            } else {
+                KeyState::Decrypting
+            };
+            if operation == "list"
+                && pair.remote.get(KEY_FILE_NAME).unwrap().is_some_and(|file| {
+                    KeyFile::from_json(&file.bytes).unwrap().state == transition
+                })
+                && !late.swap(true, SeqCst)
+            {
+                pair.remote
+                    .put(
+                        &source("late.bin"),
+                        &contents("late.bin", b"late edit"),
+                        None,
+                    )
+                    .unwrap();
+                pair.remote
+                    .put(
+                        &source("conflict.bin"),
+                        &contents("conflict.bin", b"remote edit"),
+                        None,
+                    )
+                    .unwrap();
+                fs::write(pair.a.root().join("conflict.bin"), b"local edit").unwrap();
+                if encrypting {
+                    pair.remote.mkdir("late-empty").unwrap();
+                } else {
+                    pair.remote
+                        .create(&source("late-empty/"), &contents("late-empty/", b""))
+                        .unwrap();
+                }
+            }
+            if operation == "delete" && path == source("race.bin") && !raced.swap(true, SeqCst) {
+                pair.remote
+                    .put(path, &contents("race.bin", b"cleanup edit"), None)
+                    .unwrap();
+            }
+            if encrypting
+                && matches!(operation, "put" | "create" | "mkdir")
+                && !crate::remote::reserved(path)
+            {
+                assert!(pair.remote.get(KEY_FILE_NAME).unwrap().is_none());
+            }
+        });
+        let result = if encrypting {
+            encryption::enable(
+                &pair.a,
+                &raw,
+                &keys,
+                ENCRYPTION_ACCOUNT,
+                ENCRYPTION_PASSWORD,
+                limit,
+            )
+        } else {
+            encryption::disable(
+                &pair.a,
+                &raw,
+                &keys,
+                ENCRYPTION_ACCOUNT,
+                ENCRYPTION_PASSWORD,
+                limit,
+            )
+        };
+        assert!(matches!(result, Err(Error::Changed(path)) if path == source("race.bin")));
+        assert!(late.load(SeqCst) && raced.load(SeqCst));
+        assert_eq!(
+            fs::read(pair.a.root().join("late.bin")).unwrap(),
+            b"late edit"
+        );
+        assert_eq!(
+            fs::read(pair.a.root().join("conflict.bin")).unwrap(),
+            b"local edit"
+        );
+        assert!(pair.a.root().join("late-empty").is_dir());
+        assert!(fs::read_dir(pair.a.root())
+            .unwrap()
+            .filter_map(|entry| {
+                let path = entry.unwrap().path();
+                path.extension()
+                    .is_some_and(|ext| ext == "bin")
+                    .then(|| fs::read(path).unwrap())
+            })
+            .any(|bytes| bytes == b"remote edit"));
+        let migrated = if encrypting {
+            let file = KeyFile::from_json(&pair.remote_bytes(KEY_FILE_NAME)).unwrap();
+            let key = file.unlock(ENCRYPTION_PASSWORD).unwrap();
+            let object = format!(
+                "{ENCRYPTED_PREFIX}{}",
+                key.encrypt_name("late.bin").unwrap()
+            );
+            key.decrypt_content("late.bin", &pair.remote_bytes(&object))
+                .unwrap()
+        } else {
+            pair.remote_bytes("late.bin")
+        };
+        assert_eq!(migrated, b"late edit");
+        let race = pair.remote_bytes(&source("race.bin"));
+        let race = match &master {
+            Some(master) => master.decrypt_content("race.bin", &race).unwrap(),
+            None => race,
+        };
+        assert_eq!(race, b"cleanup edit");
+        assert_eq!(
+            encryption::status(&pair.remote, &keys, ENCRYPTION_ACCOUNT).unwrap(),
+            if encrypting {
+                State::Encrypting
+            } else {
+                State::Decrypting
+            }
+        );
+    }
+}
+
+#[test]
+fn encryption_rejects_operations_in_incompatible_states() {
+    use crate::crypto::{KeyFile, KeyState, KEY_FILE_NAME};
+    use crate::encryption::{self, MemoryKeyStore};
+
+    let pair = Fixture::new();
+    let keys = MemoryKeyStore::default();
+    let account = ENCRYPTION_ACCOUNT;
+    let password = ENCRYPTION_PASSWORD;
+    let limit = DeletionLimit::default();
+    let enable = || encryption::enable(&pair.a, &pair.remote, &keys, account, password, limit);
+    let disable = || encryption::disable(&pair.a, &pair.remote, &keys, account, password, limit);
+    let change = || {
+        encryption::change_password(
+            &pair.remote,
+            &keys,
+            account,
+            password,
+            NEW_ENCRYPTION_PASSWORD,
+        )
+    };
+    assert!(matches!(
+        disable(),
+        Err(Error::Invalid(message)) if message == "sync encryption is off"
+    ));
+    assert!(matches!(
+        change(),
+        Err(Error::Invalid(message)) if message == "sync encryption is off"
+    ));
+    let (mut file, _) = KeyFile::create(password).unwrap();
+    pair.remote
+        .create(KEY_FILE_NAME, &file.to_json().unwrap())
+        .unwrap();
+    assert!(matches!(
+        enable(),
+        Err(Error::Invalid(message)) if message == "sync encryption is already active"
+    ));
+    file.state = KeyState::Encrypting;
+    pair.remote
+        .put(KEY_FILE_NAME, &file.to_json().unwrap(), None)
+        .unwrap();
+    assert!(matches!(
+        disable(),
+        Err(Error::Invalid(message)) if message == "sync encryption is being enabled"
+    ));
+    assert!(matches!(
+        change(),
+        Err(Error::Invalid(message)) if message == "sync encryption conversion is in progress"
+    ));
+    file.state = KeyState::Decrypting;
+    pair.remote
+        .put(KEY_FILE_NAME, &file.to_json().unwrap(), None)
+        .unwrap();
+    assert!(matches!(
+        enable(),
+        Err(Error::Invalid(message)) if message == "sync encryption is being disabled"
+    ));
+    assert!(matches!(
+        change(),
+        Err(Error::Invalid(message)) if message == "sync encryption conversion is in progress"
+    ));
+}

@@ -8,6 +8,8 @@ pub(crate) fn core_error(error: ffi::CoreError) -> api::Error {
     let kind = match &error {
         CoreError::NotFound { .. } => ErrorKind::NotFound,
         CoreError::InvalidInput { .. } => ErrorKind::InvalidInput,
+        CoreError::EncryptionLocked { .. } => ErrorKind::EncryptionLocked,
+        CoreError::WrongPassword { .. } => ErrorKind::WrongPassword,
         CoreError::Unsupported { .. } => ErrorKind::Unsupported,
         CoreError::Io { message } if message.starts_with("This note was modified elsewhere.") => {
             ErrorKind::Conflict

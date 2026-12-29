@@ -16,6 +16,7 @@ struct SettingsView: View {
     @State private var draft = SyncSettings.load()
     @State private var savedSettings = SyncSettings.load()
     @State private var password = ""
+    @State private var encryptionPassword = ""
     @State private var hasStoredPassword = false
     @State private var passwordGeneration: UInt64 = 0
     @State private var isConfirmingSignOut = false
@@ -92,17 +93,20 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                if savedSettings.kind != .none {
+                    encryptionSection
+                }
             }
-            .disabled(isWorking)
+            .disabled(isWorking || sync.isWorkingOnEncryption)
             .navigationTitle("Settings")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                        .disabled(isWorking)
+                        .disabled(isWorking || sync.isWorkingOnEncryption)
                 }
             }
         }
-        .interactiveDismissDisabled(isWorking)
+        .interactiveDismissDisabled(isWorking || sync.isWorkingOnEncryption)
         .alert("Sign out of WebDAV?", isPresented: $isConfirmingSignOut) {
             Button("Cancel", role: .cancel) {}
             Button("Sign Out", role: .destructive, action: signOut)
@@ -111,6 +115,50 @@ struct SettingsView: View {
         }
         .task(id: draft.normalized) {
             await refreshPasswordStatus(for: draft.normalized)
+        }
+        .onAppear { sync.refreshEncryptionStatus() }
+        .onChange(of: savedSettings) { _, _ in encryptionPassword = "" }
+        .onChange(of: sync.encryptionStatus) { _, _ in encryptionPassword = "" }
+    }
+
+    private var encryptionSection: some View {
+        Section("Encryption") {
+            if sync.isWorkingOnEncryption { ProgressView() }
+            Group {
+                switch sync.encryptionStatus {
+                case .off:
+                    Text("Turn on encryption from the Mac or Windows app.")
+                case .locked:
+                    Text("This sync folder is encrypted. Enter its password to continue syncing.")
+                    SecureField("Encryption Password", text: $encryptionPassword)
+                        .textContentType(.password)
+                    Button("Unlock") {
+                        let password = encryptionPassword
+                        encryptionPassword = ""
+                        sync.performEncryptionAction(for: savedSettings) { core, target in
+                            try core.unlockSyncEncryption(target: target, password: password)
+                        }
+                    }
+                    .disabled(encryptionPassword.isEmpty)
+                case .unlocked:
+                    Text("Synced data is encrypted.")
+                    Button("Forget Password on This iPhone") {
+                        sync.performEncryptionAction(for: savedSettings) { core, target in
+                            try core.forgetSyncEncryptionKey(target: target)
+                        }
+                    }
+                case .encrypting, .decrypting:
+                    Text("Finish this change on your Mac or Windows PC.")
+                case nil:
+                    if !sync.isWorkingOnEncryption {
+                        Button("Refresh Status") { sync.refreshEncryptionStatus() }
+                    }
+                }
+            }
+            .disabled(!sync.isEnabled)
+            if let error = sync.encryptionError {
+                Text(error).foregroundStyle(.secondary)
+            }
         }
     }
 

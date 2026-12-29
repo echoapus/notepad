@@ -16,6 +16,7 @@ HamsterNut is a Markdown notes app for macOS, iOS/iPadOS and Windows. Every note
 - **Organize and find**: notebooks, pinned notes, full-text search, `[[note links]]` and backlinks.
 - **Kanban**: arrange work in columns and cards. Underneath, a board is still an ordinary Markdown note.
 - **Calendar and daily notes**: find a day's notes by date.
+- **Sync encryption**: optional end-to-end encryption protects synced file contents, names and folder structure.
 - **Export**: save a note as HTML or PDF.
 - **Back up** (macOS): save all notes and images as one ZIP in `Settings → Notes Folder`. To restore, unzip it and pick that folder with `Change Location…`.
 
@@ -44,7 +45,7 @@ The filename is an ID that never changes, so renaming a note or moving it to ano
 2. If both devices changed the same passage, a conflict copy is saved so both versions are kept.
 3. If more files are missing than the limits you set, sync stops and asks whether to restore or delete them.
 
-Deleted notes go to the trash first and stay there for 30 days. macOS can also sync with a local folder instead. WebDAV passwords are stored in the system keychain. There is no end-to-end encryption yet, so notes on the server are ordinary text files.
+Deleted notes go to the trash first and stay there for 30 days. macOS can also sync with a local folder instead. WebDAV passwords are stored in the system keychain. Sync encryption is off by default and can be enabled in `Settings → Sync` on desktop. Local notes remain plain text files.
 
 **The core is written once.** Saving, search, merging and sync all live in a shared Rust core. The macOS and iOS interfaces are built with SwiftUI.
 

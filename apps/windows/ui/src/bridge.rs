@@ -1,6 +1,8 @@
 use js_sys::{Promise, JSON};
 use leptos::prelude::window;
-use notepad_windows_api::{Error, ErrorKind, NoteSummary, PreviewStyle, SyncFailure};
+use notepad_windows_api::{
+    Error, ErrorKind, NoteSummary, PreviewStyle, SyncEncryptionStatus, SyncFailure, SyncTarget,
+};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
@@ -469,6 +471,73 @@ pub(crate) async fn invoke_sync<T: DeserializeOwned>(
     args: serde_json::Value,
 ) -> Result<T, SyncFailure> {
     invoke_with_error(command, args, SyncFailure::Message).await
+}
+
+pub(crate) async fn sync_encryption_status(
+    settings: SyncTarget,
+) -> Result<SyncEncryptionStatus, SyncFailure> {
+    invoke_sync("sync_encryption_status", json!({ "settings": settings })).await
+}
+
+pub(crate) async fn enable_sync_encryption(
+    settings: SyncTarget,
+    password: String,
+) -> Result<(), SyncFailure> {
+    invoke_sync(
+        "enable_sync_encryption",
+        json!({ "settings": settings, "password": password }),
+    )
+    .await
+}
+
+pub(crate) async fn unlock_sync_encryption(
+    settings: SyncTarget,
+    password: String,
+) -> Result<(), SyncFailure> {
+    invoke_sync(
+        "unlock_sync_encryption",
+        json!({ "settings": settings, "password": password }),
+    )
+    .await
+}
+
+pub(crate) async fn change_sync_encryption_password(
+    settings: SyncTarget,
+    old_password: String,
+    new_password: String,
+) -> Result<(), SyncFailure> {
+    invoke_sync(
+        "change_sync_encryption_password",
+        json!({
+            "settings": settings,
+            "old_password": old_password,
+            "new_password": new_password,
+        }),
+    )
+    .await
+}
+
+pub(crate) async fn disable_sync_encryption(
+    settings: SyncTarget,
+    password: String,
+) -> Result<(), SyncFailure> {
+    invoke_sync(
+        "disable_sync_encryption",
+        json!({ "settings": settings, "password": password }),
+    )
+    .await
+}
+
+pub(crate) async fn forget_sync_encryption_key(settings: SyncTarget) -> Result<(), SyncFailure> {
+    invoke_sync(
+        "forget_sync_encryption_key",
+        json!({ "settings": settings }),
+    )
+    .await
+}
+
+pub(crate) async fn generate_sync_passphrase() -> Result<String, SyncFailure> {
+    invoke_sync("generate_sync_passphrase", json!({})).await
 }
 
 async fn invoke_with_error<T: DeserializeOwned, E: DeserializeOwned>(

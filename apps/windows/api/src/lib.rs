@@ -31,6 +31,8 @@ pub enum ErrorKind {
     InvalidInput,
     Io,
     Conflict,
+    EncryptionLocked,
+    WrongPassword,
     Unsupported,
 }
 
@@ -287,8 +289,20 @@ pub struct PendingDeletion {
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
 pub enum SyncFailure {
     Offline,
+    EncryptionLocked(String),
+    WrongPassword(String),
     Message(String),
     MassDeletion(PendingDeletion),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncEncryptionStatus {
+    Off,
+    Locked,
+    Unlocked,
+    Encrypting,
+    Decrypting,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

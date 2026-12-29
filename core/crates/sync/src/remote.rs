@@ -224,6 +224,9 @@ pub(crate) fn validate_path(path: &str) -> Result<()> {
 }
 
 pub(crate) fn validate_windows_path(path: &str) -> Result<()> {
+    if reserved(path) {
+        return Ok(());
+    }
     let invalid = path.split('/').any(|name| {
         let device = name.split('.').next().unwrap_or("").trim_end_matches(' ');
         let device = device.to_ascii_uppercase();
@@ -292,6 +295,13 @@ pub fn windows_incompatible_paths(root: &Path) -> Result<Vec<String>> {
 
 pub(crate) fn ignored(path: &str) -> bool {
     path.split('/').any(vault_fs::ignored_name)
+}
+
+/// Reserved at the sync root, but accessible to the raw storage backend.
+pub(crate) fn reserved(path: &str) -> bool {
+    let root = path.split('/').next().unwrap_or_default();
+    root.eq_ignore_ascii_case(crate::crypto::KEY_FILE_NAME)
+        || root.eq_ignore_ascii_case(crate::crypto::ENCRYPTED_PREFIX.trim_end_matches('/'))
 }
 
 pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>> {

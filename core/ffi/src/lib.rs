@@ -29,6 +29,12 @@ pub enum CoreError {
     Sync { message: String },
     #[error("{message}")]
     Auth { message: String },
+    /// 遠端已啟用同步加密，但本機尚未解鎖或金鑰不符。
+    #[error("{message}")]
+    EncryptionLocked { message: String },
+    /// 同步加密密碼錯誤。
+    #[error("{message}")]
+    WrongPassword { message: String },
     /// 未確認的刪除範圍同時達到比例與檔案數門檻。
     #[error("{message}")]
     MassDeletion {
