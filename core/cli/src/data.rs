@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use notepad_index::{Entry, Index, SyncState, TreeOrder};
-use notepad_sync::{sync, LocalDirRemote, RemoteStorage, WebDavRemote};
+use notepad_sync::{
+    encryption::{self, SystemKeyStore},
+    sync, LocalDirRemote, RemoteStorage, WebDavRemote,
+};
 use notepad_vault::{canonical_id, portable_path, NoteId, Vault};
 
 pub const USAGE: &str = "  new <vault> <title> [notebook-id]
@@ -14,8 +17,8 @@ pub const USAGE: &str = "  new <vault> <title> [notebook-id]
   rm <vault> <id>
   trash <vault> [list|restore <id>|empty|purge]
   unused-images <vault> [--trash]
-  sync <vault> <remote-dir>
-  sync-webdav <vault> <url> <user>  (password from NOTEPAD_WEBDAV_PASSWORD)";
+  sync <vault> <remote-dir> [--encrypted]
+  sync-webdav <vault> <url> <user> [--encrypted]  (password from NOTEPAD_WEBDAV_PASSWORD)";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -77,13 +80,27 @@ pub fn run(args: &[String]) -> Option<i32> {
             with_vault(path, |vault| unused_images(vault, true))
         }
         ("sync", [path, remote]) => with_vault(path, |vault| {
-            run_sync(vault, &LocalDirRemote::open(remote)?)
+            run_sync(
+                vault,
+                &LocalDirRemote::open(remote)?,
+                &format!("local:{remote}"),
+                false,
+            )
         }),
-        ("sync-webdav", [path, url, user]) => with_vault(path, |vault| {
-            let password = std::env::var("NOTEPAD_WEBDAV_PASSWORD")
-                .map_err(|_| "NOTEPAD_WEBDAV_PASSWORD must be set to a UTF-8 password")?;
-            run_sync(vault, &WebDavRemote::new(url, user.as_str(), password)?)
+        ("sync", [path, remote, flag]) if flag == "--encrypted" => with_vault(path, |vault| {
+            run_sync(
+                vault,
+                &LocalDirRemote::open(remote)?,
+                &format!("local:{remote}"),
+                true,
+            )
         }),
+        ("sync-webdav", [path, url, user]) => {
+            with_vault(path, |vault| run_webdav_sync(vault, url, user, false))
+        }
+        ("sync-webdav", [path, url, user, flag]) if flag == "--encrypted" => {
+            with_vault(path, |vault| run_webdav_sync(vault, url, user, true))
+        }
         (
             "new" | "list" | "notebook" | "rename" | "rm" | "trash" | "unused-images" | "sync"
             | "sync-webdav",
@@ -201,8 +218,25 @@ fn unused_images(vault: &Vault, trash: bool) -> Result<()> {
     Ok(())
 }
 
-fn run_sync(vault: &Vault, remote: &dyn RemoteStorage) -> Result<()> {
-    let report = sync(vault, remote)?;
+fn run_webdav_sync(vault: &Vault, url: &str, user: &str, required: bool) -> Result<()> {
+    let password = std::env::var("NOTEPAD_WEBDAV_PASSWORD")
+        .map_err(|_| "NOTEPAD_WEBDAV_PASSWORD must be set to a UTF-8 password")?;
+    run_sync(
+        vault,
+        &WebDavRemote::new(url, user, password)?,
+        &format!("webdav:{user}@{url}"),
+        required,
+    )
+}
+
+fn run_sync(
+    vault: &Vault,
+    remote: &dyn RemoteStorage,
+    account: &str,
+    required: bool,
+) -> Result<()> {
+    let resolved = encryption::resolve(vault, remote, &SystemKeyStore, account, required)?;
+    let report = sync(vault, resolved.as_ref())?;
     println!(
         "uploaded: {}, downloaded: {}, merged: {}, conflicts: {}",
         report.uploaded,

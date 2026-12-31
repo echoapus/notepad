@@ -248,6 +248,7 @@ fn main() {
             sync::change_sync_encryption_password,
             sync::disable_sync_encryption,
             sync::forget_sync_encryption_key,
+            sync::confirm_sync_unencrypted,
             sync::generate_sync_passphrase,
         ])
         .build(tauri::generate_context!())

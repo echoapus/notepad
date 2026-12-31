@@ -57,6 +57,10 @@ pub trait RemoteStorage: Send + Sync {
     fn local_root(&self) -> Option<&Path> {
         None
     }
+
+    fn encryption_view(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug)]

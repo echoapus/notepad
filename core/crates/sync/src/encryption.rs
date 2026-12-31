@@ -1,25 +1,27 @@
 //! Remote encryption, device keys, and resumable conversion of sync folders.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use base64ct::{Base64, Encoding};
-use notepad_vault::Vault;
+use notepad_vault::{fs as vault_fs, Vault};
 use zeroize::Zeroizing;
 
 use crate::crypto::{self, KeyFile, KeyState, MasterKey, ENCRYPTED_PREFIX, KEY_FILE_NAME};
-use crate::engine::pull_only;
+use crate::engine::{clear_conversion_copies, pull_only};
 use crate::remote::{ignored, reserved, validate_path};
 use crate::{
-    sync_with_progress, Credentials, DeletionLimit, Deletions, Error, RemoteEntry, RemoteFile,
-    RemoteStorage, Result,
+    sync_with_progress, CredentialError, Credentials, DeletionLimit, Deletions, Error, RemoteEntry,
+    RemoteFile, RemoteStorage, Result,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Off,
+    MissingKey,
     Locked,
     Unlocked,
     Encrypting,
@@ -147,13 +149,45 @@ fn load_key(keys: &dyn KeyStore, account: &str, file: &KeyFile) -> Result<Option
     Ok(<[u8; 32]>::try_from(master).ok().map(MasterKey::from_bytes))
 }
 
+fn expects_encryption(
+    vault: &Vault,
+    remote: &dyn RemoteStorage,
+    keys: &dyn KeyStore,
+    account: &str,
+    required: bool,
+) -> Result<bool> {
+    if required {
+        return Ok(true);
+    }
+    match keys.load(account) {
+        Ok(Some(key)) => {
+            drop(Zeroizing::new(key));
+            return Ok(true);
+        }
+        Ok(None) | Err(Error::Credential(CredentialError::Unsupported)) => {}
+        Err(error) => return Err(error),
+    }
+    let path = vault_fs::checked_path(vault.root(), Path::new(".notepad/sync-remote"))?;
+    let prefix = format!("{}#enc:", remote.identity().as_deref().unwrap_or("local"));
+    Ok(vault_fs::read_optional(&path)?
+        .as_deref()
+        .is_some_and(|identity| identity.starts_with(prefix.as_bytes())))
+}
+
 /// Wrap remote storage for a single normal sync run.
 pub fn resolve<'a>(
+    vault: &Vault,
     remote: &'a dyn RemoteStorage,
     keys: &dyn KeyStore,
     account: &str,
+    required: bool,
 ) -> Result<Box<dyn RemoteStorage + 'a>> {
     match read_key_file(remote)? {
+        None if expects_encryption(vault, remote, keys, account, required)?
+            || remote.list()?.iter().any(|entry| reserved(&entry.path)) =>
+        {
+            Err(Error::EncryptionLocked)
+        }
         None => Ok(Box::new(PlainRemote::new(remote))),
         Some((file, _)) if file.state == KeyState::Active => {
             let master = load_key(keys, account, &file)?.ok_or(Error::EncryptionLocked)?;
@@ -163,9 +197,22 @@ pub fn resolve<'a>(
     }
 }
 
-pub fn status(remote: &dyn RemoteStorage, keys: &dyn KeyStore, account: &str) -> Result<State> {
+pub fn status(
+    vault: &Vault,
+    remote: &dyn RemoteStorage,
+    keys: &dyn KeyStore,
+    account: &str,
+) -> Result<State> {
     let Some((file, _)) = read_key_file(remote)? else {
-        return Ok(State::Off);
+        return Ok(
+            if expects_encryption(vault, remote, keys, account, false)?
+                || remote.list()?.iter().any(|entry| reserved(&entry.path))
+            {
+                State::MissingKey
+            } else {
+                State::Off
+            },
+        );
     };
     Ok(match file.state {
         KeyState::Encrypting => State::Encrypting,
@@ -208,12 +255,60 @@ pub fn forget(keys: &dyn KeyStore, account: &str) -> Result<()> {
     keys.remove(account)
 }
 
+fn forget_if_supported(keys: &dyn KeyStore, account: &str) -> Result<()> {
+    match keys.remove(account) {
+        Ok(()) | Err(Error::Credential(CredentialError::Unsupported)) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Accept a deliberately plain remote after verifying that conversion has finished.
+pub fn confirm_unencrypted(
+    vault: &Vault,
+    remote: &dyn RemoteStorage,
+    keys: &dyn KeyStore,
+    account: &str,
+) -> Result<()> {
+    let guard = vault_fs::lock_file(&vault_fs::checked_path(
+        vault.root(),
+        Path::new(".notepad/sync.guard"),
+    )?)?;
+    guard.lock()?;
+    if read_key_file(remote)?.is_some() || remote.list()?.iter().any(|entry| reserved(&entry.path))
+    {
+        return Err(Error::EncryptionLocked);
+    }
+    forget_if_supported(keys, account)?;
+    let base = vault_fs::checked_path(vault.root(), Path::new(".notepad/base"))?;
+    match fs::remove_dir_all(base) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        result => result?,
+    }
+    for name in [
+        "sync-remote",
+        "sync-etags",
+        "sync-pending",
+        "sync-conversion-copies",
+    ] {
+        vault_fs::remove_file(&vault_fs::checked_path(
+            vault.root(),
+            &Path::new(".notepad").join(name),
+        )?)?;
+    }
+    Ok(())
+}
+
 pub fn generate_passphrase() -> String {
     crypto::generate_passphrase()
 }
 
-fn migration_sync(vault: &Vault, remote: &dyn RemoteStorage, limit: DeletionLimit) -> Result<()> {
-    sync_with_progress(vault, remote, Deletions::Ask, limit, &|_| {})?;
+fn migration_sync(
+    vault: &Vault,
+    remote: &dyn RemoteStorage,
+    deletions: Deletions,
+    limit: DeletionLimit,
+) -> Result<()> {
+    sync_with_progress(vault, remote, deletions, limit, &|_| {})?;
     Ok(())
 }
 
@@ -247,13 +342,20 @@ pub fn enable(
     keys: &dyn KeyStore,
     account: &str,
     password: &str,
+    deletions: Deletions,
     limit: DeletionLimit,
 ) -> Result<()> {
-    let plain = PlainRemote::new(remote);
     let (mut file, master, tag) = match read_key_file(remote)? {
         None => {
+            if expects_encryption(vault, remote, keys, account, false)? {
+                return Err(Error::EncryptionLocked);
+            }
             let (mut file, master) = KeyFile::create(password)?;
-            migration_sync(vault, &plain, limit)?;
+            if remote.list()?.iter().any(|entry| !ignored(&entry.path)) {
+                return Err(Error::Invalid(
+                    "Choose an empty sync folder before turning on encryption".into(),
+                ));
+            }
             file.state = KeyState::Encrypting;
             let json = file.to_json()?;
             let tag = key_tag(remote, &json, remote.create(KEY_FILE_NAME, &json)?)?;
@@ -267,20 +369,38 @@ pub fn enable(
                 KeyState::Decrypting => {
                     return Err(Error::Invalid("sync encryption is being disabled".into()));
                 }
-                KeyState::Encrypting => {}
+                KeyState::Encrypting => {
+                    if remote
+                        .list()?
+                        .iter()
+                        .any(|entry| !ignored(&entry.path) && !reserved(&entry.path))
+                    {
+                        return Err(Error::Invalid(
+                            "Encrypted sync folder contains plain files".into(),
+                        ));
+                    }
+                }
             }
             let master = file.unlock(password)?;
             (file, master, tag)
         }
     };
-    let source = sync_source(vault, &plain, remote, false)?;
     store_key(keys, account, &file, &master)?;
     let encrypted = EncryptedRemote::new(remote, &file, master);
-    migration_sync(vault, &encrypted, limit)?;
+    migration_sync(vault, &encrypted, deletions, limit)?;
     check_key_file(remote, &file, tag.as_deref())?;
-    cleanup(remote, source, false)?;
+    if remote
+        .list()?
+        .iter()
+        .any(|entry| !ignored(&entry.path) && !reserved(&entry.path))
+    {
+        return Err(Error::Invalid(
+            "Encrypted sync folder contains plain files".into(),
+        ));
+    }
     file.state = KeyState::Active;
     remote.put(KEY_FILE_NAME, &file.to_json()?, tag.as_deref())?;
+    clear_conversion_copies(vault)?;
     Ok(())
 }
 
@@ -291,16 +411,18 @@ pub fn disable(
     keys: &dyn KeyStore,
     account: &str,
     password: &str,
+    deletions: Deletions,
     limit: DeletionLimit,
 ) -> Result<()> {
     let (mut file, mut tag) = require_key_file(remote)?;
     if file.state == KeyState::Encrypting {
         return Err(Error::Invalid("sync encryption is being enabled".into()));
     }
+    let resuming = file.state == KeyState::Decrypting;
     let master = file.unlock(password)?;
     let encrypted = EncryptedRemote::new(remote, &file, master);
     if file.state == KeyState::Active {
-        migration_sync(vault, &encrypted, limit)?;
+        migration_sync(vault, &encrypted, deletions, limit)?;
         file.state = KeyState::Decrypting;
         let json = file.to_json()?;
         tag = key_tag(
@@ -310,11 +432,17 @@ pub fn disable(
         )?;
     }
     let source = sync_source(vault, &encrypted, remote, true)?;
-    migration_sync(vault, &PlainRemote::new(remote), limit)?;
+    migration_sync(
+        vault,
+        &PlainRemote::for_conversion(remote),
+        if resuming { deletions } else { Deletions::Ask },
+        limit,
+    )?;
     check_key_file(remote, &file, tag.as_deref())?;
     cleanup(remote, source, true)?;
+    forget_if_supported(keys, account)?;
     remote.delete(KEY_FILE_NAME, tag.as_deref())?;
-    forget(keys, account)
+    clear_conversion_copies(vault)
 }
 
 fn cleanup_entries(remote: &dyn RemoteStorage, encrypted: bool) -> Result<Vec<RemoteEntry>> {
@@ -388,6 +516,7 @@ fn visible_path(path: &str) -> Result<()> {
 struct PlainRemote<'a> {
     inner: &'a dyn RemoteStorage,
     identity: String,
+    conversion: bool,
 }
 
 impl<'a> PlainRemote<'a> {
@@ -395,7 +524,22 @@ impl<'a> PlainRemote<'a> {
         Self {
             inner,
             identity: inner.identity().unwrap_or_else(|| "local".into()),
+            conversion: false,
         }
+    }
+
+    fn for_conversion(inner: &'a dyn RemoteStorage) -> Self {
+        Self {
+            conversion: true,
+            ..Self::new(inner)
+        }
+    }
+
+    fn check_write(&self) -> Result<()> {
+        if !self.conversion && read_key_file(self.inner)?.is_some() {
+            return Err(Error::EncryptionLocked);
+        }
+        Ok(())
     }
 }
 
@@ -406,6 +550,9 @@ impl RemoteStorage for PlainRemote<'_> {
 
     fn list_with_progress(&self, found: &dyn Fn(usize)) -> Result<Vec<RemoteEntry>> {
         let mut entries = self.inner.list_with_progress(found)?;
+        if !self.conversion && entries.iter().any(|entry| reserved(&entry.path)) {
+            return Err(Error::EncryptionLocked);
+        }
         entries.retain(|entry| !reserved(&entry.path));
         Ok(entries)
     }
@@ -423,32 +570,38 @@ impl RemoteStorage for PlainRemote<'_> {
 
     fn put(&self, path: &str, bytes: &[u8], if_match: Option<&str>) -> Result<Option<String>> {
         visible_path(path)?;
+        self.check_write()?;
         self.inner.put(path, bytes, if_match)
     }
 
     fn create(&self, path: &str, bytes: &[u8]) -> Result<Option<String>> {
         visible_path(path)?;
+        self.check_write()?;
         self.inner.create(path, bytes)
     }
 
     fn delete(&self, path: &str, if_match: Option<&str>) -> Result<()> {
         visible_path(path)?;
+        self.check_write()?;
         self.inner.delete(path, if_match)
     }
 
     fn remove_empty_dir(&self, path: &str) -> Result<()> {
         visible_path(path)?;
+        self.check_write()?;
         self.inner.remove_empty_dir(path)
     }
 
     fn mkdir(&self, path: &str) -> Result<()> {
         visible_path(path)?;
+        self.check_write()?;
         self.inner.mkdir(path)
     }
 
     fn move_file(&self, from: &str, to: &str, if_match: Option<&str>) -> Result<()> {
         visible_path(from)?;
         visible_path(to)?;
+        self.check_write()?;
         self.inner.move_file(from, to, if_match)
     }
 
@@ -458,6 +611,10 @@ impl RemoteStorage for PlainRemote<'_> {
 
     fn local_root(&self) -> Option<&Path> {
         self.inner.local_root()
+    }
+
+    fn encryption_view(&self) -> bool {
+        true
     }
 }
 
@@ -739,5 +896,9 @@ impl RemoteStorage for EncryptedRemote<'_> {
 
     fn local_root(&self) -> Option<&Path> {
         self.inner.local_root()
+    }
+
+    fn encryption_view(&self) -> bool {
+        true
     }
 }

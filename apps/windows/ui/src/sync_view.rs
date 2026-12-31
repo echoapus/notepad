@@ -143,6 +143,7 @@ pub(crate) fn SyncSettingsPanel(
     let url = RwSignal::new(String::new());
     let username = RwSignal::new(String::new());
     let folder = RwSignal::new(String::new());
+    let encryption_required = RwSignal::new(false);
     let password = NodeRef::<Input>::new();
     let message = RwSignal::new(None::<String>);
 
@@ -157,11 +158,22 @@ pub(crate) fn SyncSettingsPanel(
         }
         let (saved_method, saved_folder) = match &saved.target {
             SyncTarget::None => ("none", String::new()),
-            SyncTarget::LocalDir { path } => ("local_dir", path.clone()),
+            SyncTarget::LocalDir { path, .. } => ("local_dir", path.clone()),
             SyncTarget::WebDav { .. } => ("web_dav", String::new()),
         };
         method.set(saved_method);
         folder.set(saved_folder);
+        encryption_required.set(match &saved.target {
+            SyncTarget::LocalDir {
+                requires_encryption,
+                ..
+            }
+            | SyncTarget::WebDav {
+                requires_encryption,
+                ..
+            } => *requires_encryption,
+            SyncTarget::None => false,
+        });
         draft.set(saved);
     };
     let clear_password = move || {
@@ -182,15 +194,40 @@ pub(crate) fn SyncSettingsPanel(
         }
         clear_password();
     });
+    // 停用加密會在表單外改寫設定；表單正在編輯其他目標時不套用，避免把新目標降為明文。
+    Effect::new(move |_| {
+        let required = match sync.settings.with(|settings| settings.target.clone()) {
+            SyncTarget::WebDav {
+                url: saved_url,
+                username: saved_username,
+                requires_encryption,
+            } if method.get_untracked() == "web_dav"
+                && url.get_untracked().trim() == saved_url
+                && username.get_untracked().trim() == saved_username =>
+            {
+                requires_encryption
+            }
+            SyncTarget::LocalDir {
+                path,
+                requires_encryption,
+            } if method.get_untracked() == "local_dir" && folder.get_untracked().trim() == path => {
+                requires_encryption
+            }
+            _ => return,
+        };
+        encryption_required.set(required);
+    });
     let save = move || {
         let mut settings: SyncSettings = draft.get_untracked();
         settings.target = match method.get_untracked() {
             "web_dav" => SyncTarget::WebDav {
                 url: url.get_untracked().trim().to_owned(),
                 username: username.get_untracked().trim().to_owned(),
+                requires_encryption: encryption_required.get_untracked(),
             },
             "local_dir" => SyncTarget::LocalDir {
                 path: folder.get_untracked().trim().to_owned(),
+                requires_encryption: encryption_required.get_untracked(),
             },
             _ => SyncTarget::None,
         };
@@ -281,6 +318,17 @@ pub(crate) fn SyncSettingsPanel(
                 <input id="sync-folder" hidden=move || method.get() != "local_dir"
                     prop:value=move || folder.get()
                     on:input=move |event| folder.set(event_target_value(&event))/>
+
+                <label for="sync-encryption-mode" hidden=move || method.get() == "none">"Sync Data"</label>
+                <select id="sync-encryption-mode" hidden=move || method.get() == "none"
+                    prop:value=move || if encryption_required.get() { "encrypted" } else { "plain" }
+                    on:change=move |event| encryption_required.set(event_target_value(&event) == "encrypted")>
+                    <option value="plain">"Plain Text"</option>
+                    <option value="encrypted">"Encrypted"</option>
+                </select>
+                <p hidden=move || method.get() == "none" || !encryption_required.get()>
+                    "Sync your old folder first. Choose a new empty sync folder, save these settings, then turn on encryption below."
+                </p>
 
                 <label for="sync-automatic">"Automatic Sync"</label>
                 <input id="sync-automatic" type="checkbox"

@@ -15,8 +15,15 @@ use crate::{count_u32, CoreError, NotepadCore};
 #[derive(uniffi::Enum)]
 pub enum SyncTarget {
     None,
-    LocalDir { path: String },
-    WebDav { url: String, username: String },
+    LocalDir {
+        path: String,
+        requires_encryption: bool,
+    },
+    WebDav {
+        url: String,
+        username: String,
+        requires_encryption: bool,
+    },
 }
 
 /// 達到大量刪除門檻時的處理方式。
@@ -57,6 +64,7 @@ pub enum SyncProgress {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum SyncEncryptionStatus {
     Off,
+    MissingKey,
     Locked,
     Unlocked,
     Encrypting,
@@ -67,6 +75,7 @@ impl From<EncryptionState> for SyncEncryptionStatus {
     fn from(state: EncryptionState) -> Self {
         match state {
             EncryptionState::Off => Self::Off,
+            EncryptionState::MissingKey => Self::MissingKey,
             EncryptionState::Locked => Self::Locked,
             EncryptionState::Unlocked => Self::Unlocked,
             EncryptionState::Encrypting => Self::Encrypting,
@@ -90,34 +99,27 @@ impl NotepadCore {
         deletions: DeletionPolicy,
         limit: DeletionLimit,
     ) -> Result<SyncReport, CoreError> {
+        let required = target.requires_encryption();
         let remote = target.open_remote()?;
-        let deletions = match deletions {
-            DeletionPolicy::Ask => Deletions::Ask,
-            DeletionPolicy::Allow { fingerprint } => Deletions::Confirmed {
-                fingerprint,
-                restore: false,
-            },
-            DeletionPolicy::Restore { fingerprint } => Deletions::Confirmed {
-                fingerprint,
-                restore: true,
-            },
-        };
         let _note_gate = self
             .sync_note_gate
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
         let resolved = match &remote {
             Some((remote, account)) => Some(encryption::resolve(
+                &vault,
                 remote.as_ref(),
                 &SystemKeyStore,
                 account,
+                required,
             )?),
             None => None,
         };
         run_sync(
-            &self.vault()?,
+            &vault,
             resolved.as_deref(),
-            deletions,
+            deletion_policy(deletions),
             limit,
             &self.sync_progress,
         )
@@ -138,6 +140,7 @@ impl NotepadCore {
         limit: DeletionLimit,
         listener: Box<dyn SyncListener>,
     ) -> Result<(), CoreError> {
+        let required = target.requires_encryption();
         let Some((remote, account)) = target.open_remote()? else {
             self.stop_auto_sync();
             return Ok(());
@@ -154,7 +157,13 @@ impl NotepadCore {
             // A panic must still report an end, or the app would show "Syncing" until it restarts.
             let result = catch_unwind(AssertUnwindSafe(|| {
                 let _note_gate = note_gate.lock().unwrap_or_else(PoisonError::into_inner);
-                let resolved = encryption::resolve(remote.as_ref(), &SystemKeyStore, &account)?;
+                let resolved = encryption::resolve(
+                    &vault,
+                    remote.as_ref(),
+                    &SystemKeyStore,
+                    &account,
+                    required,
+                )?;
                 run_sync(
                     &vault,
                     Some(resolved.as_ref()),
@@ -219,14 +228,21 @@ impl NotepadCore {
         target: SyncTarget,
     ) -> Result<SyncEncryptionStatus, CoreError> {
         let (remote, account) = target.open_required_remote()?;
-        Ok(encryption::status(remote.as_ref(), &SystemKeyStore, &account)?.into())
+        Ok(encryption::status(&self.vault()?, remote.as_ref(), &SystemKeyStore, &account)?.into())
     }
 
     pub fn enable_sync_encryption(
         &self,
         target: SyncTarget,
         password: String,
+        deletions: DeletionPolicy,
+        limit: DeletionLimit,
     ) -> Result<(), CoreError> {
+        if !target.requires_encryption() {
+            return Err(CoreError::InvalidInput {
+                message: "Choose encrypted sync mode first.".into(),
+            });
+        }
         let (remote, account) = target.open_required_remote()?;
         let _note_gate = self
             .sync_note_gate
@@ -238,7 +254,8 @@ impl NotepadCore {
             &SystemKeyStore,
             &account,
             &password,
-            notepad_sync::DeletionLimit::default(),
+            deletion_policy(deletions),
+            deletion_limit(limit),
         )?;
         Ok(())
     }
@@ -274,6 +291,8 @@ impl NotepadCore {
         &self,
         target: SyncTarget,
         password: String,
+        deletions: DeletionPolicy,
+        limit: DeletionLimit,
     ) -> Result<(), CoreError> {
         let (remote, account) = target.open_required_remote()?;
         let _note_gate = self
@@ -286,7 +305,8 @@ impl NotepadCore {
             &SystemKeyStore,
             &account,
             &password,
-            notepad_sync::DeletionLimit::default(),
+            deletion_policy(deletions),
+            deletion_limit(limit),
         )?;
         Ok(())
     }
@@ -294,6 +314,21 @@ impl NotepadCore {
     pub fn forget_sync_encryption_key(&self, target: SyncTarget) -> Result<(), CoreError> {
         let account = target.account()?;
         encryption::forget(&SystemKeyStore, &account)?;
+        Ok(())
+    }
+
+    pub fn confirm_sync_unencrypted(&self, target: SyncTarget) -> Result<(), CoreError> {
+        let (remote, account) = target.open_required_remote()?;
+        let _note_gate = self
+            .sync_note_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        encryption::confirm_unencrypted(
+            &self.vault()?,
+            remote.as_ref(),
+            &SystemKeyStore,
+            &account,
+        )?;
         Ok(())
     }
 }
@@ -333,24 +368,38 @@ pub fn generate_sync_passphrase() -> String {
 type OpenRemote = Option<(Box<dyn RemoteStorage>, String)>;
 
 impl SyncTarget {
+    fn requires_encryption(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::LocalDir {
+                requires_encryption,
+                ..
+            }
+            | Self::WebDav {
+                requires_encryption,
+                ..
+            } => *requires_encryption,
+        }
+    }
+
     fn account(&self) -> Result<String, CoreError> {
         match self {
             Self::None => Err(CoreError::InvalidInput {
                 message: "Sync target is not configured.".into(),
             }),
-            Self::LocalDir { path } => Ok(format!("local:{path}")),
-            Self::WebDav { url, username } => Ok(webdav_account(url, username)),
+            Self::LocalDir { path, .. } => Ok(format!("local:{path}")),
+            Self::WebDav { url, username, .. } => Ok(webdav_account(url, username)),
         }
     }
 
     fn open_remote(self) -> Result<OpenRemote, CoreError> {
         match self {
             Self::None => Ok(None),
-            Self::LocalDir { path } => {
+            Self::LocalDir { path, .. } => {
                 let account = format!("local:{path}");
                 Ok(Some((Box::new(LocalDirRemote::open(path)?), account)))
             }
-            Self::WebDav { url, username } => {
+            Self::WebDav { url, username, .. } => {
                 let account = webdav_account(&url, &username);
                 let password = Credentials::load(&account)?;
                 Ok(Some((
@@ -372,6 +421,27 @@ fn webdav_account(url: &str, username: &str) -> String {
     format!("webdav:{username}@{url}")
 }
 
+fn deletion_policy(policy: DeletionPolicy) -> Deletions {
+    match policy {
+        DeletionPolicy::Ask => Deletions::Ask,
+        DeletionPolicy::Allow { fingerprint } => Deletions::Confirmed {
+            fingerprint,
+            restore: false,
+        },
+        DeletionPolicy::Restore { fingerprint } => Deletions::Confirmed {
+            fingerprint,
+            restore: true,
+        },
+    }
+}
+
+fn deletion_limit(limit: DeletionLimit) -> notepad_sync::DeletionLimit {
+    notepad_sync::DeletionLimit {
+        percent: limit.percent,
+        min_files: limit.min_files as usize,
+    }
+}
+
 fn run_sync(
     vault: &Vault,
     remote: Option<&dyn RemoteStorage>,
@@ -381,10 +451,7 @@ fn run_sync(
 ) -> Result<SyncReport, CoreError> {
     let set_progress = |value| *progress.lock().unwrap_or_else(PoisonError::into_inner) = value;
     set_progress(SyncProgress::Connecting);
-    let limit = notepad_sync::DeletionLimit {
-        percent: limit.percent,
-        min_files: limit.min_files as usize,
-    };
+    let limit = deletion_limit(limit);
     let result = match remote {
         Some(remote) => {
             notepad_sync::sync_with_progress(vault, remote, deletions, limit, &|step| {

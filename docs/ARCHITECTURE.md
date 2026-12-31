@@ -568,7 +568,7 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
 
 #### 6.4.1 同步加密
 
-同步加密是可選的端對端加密功能，預設關閉，可於既有明文遠端上隨時啟用或停用。
+同步加密是可選的端對端加密功能，預設關閉。啟用時使用全新的空白同步目錄；停用後可將該目錄轉回明文。
 
 - **威脅模型**：僅將 WebDAV 伺服器視為不可信。本機 Vault 維持明文 `.md` 檔案；上傳至遠端的檔案內容、檔名與資料夾結構一律加密，伺服器無法讀取檔案內容、檔名或資料夾名稱，但仍可看到金鑰檔中的狀態、KDF 參數與金鑰 ID，以及遠端物件數量、大小與變更時間。
 - **演算法與參數**（`core/crates/sync/src/crypto.rs`，使用 `ring` 0.17、`argon2` 0.6、`zeroize`）：
@@ -587,10 +587,10 @@ mermaid.min.js 在 webview 裡把流程圖畫出來
   - 合成 nonce 取自 `HMAC-SHA256(name key, padded path)` 的前 12 位元組，再以 `ChaCha20-Poly1305(name key, nonce, padded)` 加密。
   - 將 `nonce || ciphertext` 轉為小寫、無補字元的 RFC4648 Base32 字串；若長度超過 200 字元，每 200 字元切段並以 `/` 連接（僅為避開長度上限，皆位於 `hamsternut-encrypted/` 之下）。
   - 解密時反向還原並去除尾端 `0x00`。相同路徑永遠對應相同的加密名稱。
-- **在既有遠端啟用與停用（步驟與可續傳）**：
-  - **啟用**：先寫入 `state = "encrypting"` 的 `hamsternut-key.json` → 將本機所有檔案加密上傳至 `hamsternut-encrypted/` → 刪除遠端上除 `hamsternut-key.json` 與 `hamsternut-encrypted/` 外的所有明文檔案 → 將金鑰檔 `state` 更新為 `"active"`。任一步驟中斷時，重跑即可接續完成。
+- **在新目錄啟用與停用（步驟與可續傳）**：
+  - **啟用**：先選擇全新的空白目錄並將同步目標設為必須加密 → 寫入 `state = "encrypting"` 的 `hamsternut-key.json` → 將本機檔案加密上傳至 `hamsternut-encrypted/` → 將金鑰檔 `state` 更新為 `"active"`。舊明文目錄不在轉換流程內。中斷時重跑即可接續。
   - **停用**：須先驗證密碼 → 將金鑰檔 `state` 設為 `"decrypting"` → 上傳明文檔案 → 刪除 `hamsternut-encrypted/` → 刪除 `hamsternut-key.json`。中斷後同樣可重跑續傳。
-- **其他裝置的偵測與中止**：每次同步前都會先讀取遠端的 `hamsternut-key.json`。只要該檔存在，且本機沒有已解鎖的主金鑰，或本機記錄的 `key_id` 與遠端不符，同步會立即以鎖定錯誤（`EncryptionLocked`）中止，絕不覆寫或上傳明文。啟用流程先寫入 `hamsternut-key.json`，其他裝置看到後便會停止同步。
+- **其他裝置的偵測與中止**：每次同步前讀取 `hamsternut-key.json`。該檔缺失但裝置要求加密、持有金鑰、記錄加密同步身分，或遠端仍有密文時也回傳 `EncryptionLocked`。全新裝置必須勾選必須加密，避免伺服器同時隱藏金鑰檔與密文時降級。確認已停用加密後可明確清除本機加密身分與同步基準。舊裝置仍使用原明文目錄；啟用前應停止該目錄的同步。
 - **金鑰儲存位置**：解鎖後的主金鑰存於系統帳密儲存區（`Credentials`，`service = "notepad"`），帳號名稱為 `"encryption:<webdav account>"`。使用者可僅在本機移除主金鑰（`forget_sync_encryption_key`），不影響遠端資料。
 - **忘記密碼的後果**：沒有密碼救援機制。一旦忘記加密密碼，遠端已加密的同步資料將無法復原（裝置上既有的本機明文檔案不受影響）。
 

@@ -88,7 +88,7 @@ final class SyncController: ObservableObject {
         return min(stored, maxDeletionFiles)
     }
 
-    private var deletionLimit: DeletionLimit {
+    var deletionLimit: DeletionLimit {
         DeletionLimit(percent: UInt32(deletionPercent), minFiles: UInt32(deletionMinFiles))
     }
 
@@ -120,6 +120,8 @@ final class SyncController: ObservableObject {
     private var encryptionStatusNeedsRefresh = false
     private var lastActivationSync = Date.distantPast
     private var dismissedDeletionFingerprints: Set<UInt64> = []
+    private var conversionDeletionPending = false
+    private(set) var conversionDeletionPolicy: DeletionPolicy = .ask
 
     var lastSyncText: String? {
         guard let lastSyncDate else { return nil }
@@ -164,6 +166,8 @@ final class SyncController: ObservableObject {
             conflicts = []
         }
         if !sameVault || !sameTarget {
+            conversionDeletionPending = false
+            conversionDeletionPolicy = .ask
             lastSyncDate = nil
             encryptionStatus = nil
             encryptionError = nil
@@ -229,6 +233,8 @@ final class SyncController: ObservableObject {
 
     func stop() {
         stopScheduler()
+        conversionDeletionPending = false
+        conversionDeletionPolicy = .ask
         clearPendingDeletion()
         status = .idle
         core = nil
@@ -268,6 +274,14 @@ final class SyncController: ObservableObject {
     /// 依使用者選擇處理大量刪除：`.allow` 照常刪除、`.restore` 還原檔案。
     func resolveDeletion(_ policy: DeletionPolicy) {
         guard let core, isEnabled, deletionAlert != nil, !isPerformingEncryptionAction else { return }
+        if conversionDeletionPending {
+            conversionDeletionPending = false
+            conversionDeletionPolicy = policy
+            clearPendingDeletion()
+            encryptionError = "Deletion choice saved. Enter the encryption password and retry the change."
+            status = .idle
+            return
+        }
         deletionAlert = nil
         let generation = self.generation
         let settings = self.settings
@@ -303,6 +317,7 @@ final class SyncController: ObservableObject {
 
     func dismissDeletion() {
         guard let deletionAlert else { return }
+        conversionDeletionPolicy = .ask
         dismissedDeletionFingerprints.insert(deletionAlert.fingerprint)
         self.deletionAlert = nil
     }
@@ -354,6 +369,8 @@ final class SyncController: ObservableObject {
     func performEncryptionAction(
         for settings: SyncSettings,
         migrating: Bool = false,
+        markPlain: Bool = false,
+        onSuccess: (@MainActor () -> Void)? = nil,
         _ action: @escaping @Sendable (NotepadCore, SyncTarget) throws -> Void
     ) {
         guard let core, isEnabled, self.settings.targetMatches(settings),
@@ -374,16 +391,35 @@ final class SyncController: ObservableObject {
                     try await Task.detached(priority: .userInitiated) {
                         try action(core, target)
                     }.value
+                    // 執行期間可能已換成其他 vault 或同步目標，不能改到新目標的設定。
+                    if self.core === core, self.settings.targetMatches(settings) {
+                        if markPlain {
+                            var plain = self.settings
+                            plain.requiresEncryption = false
+                            try plain.save()
+                            self.settings = plain
+                        }
+                        if migrating {
+                            conversionDeletionPending = false
+                            conversionDeletionPolicy = .ask
+                            clearPendingDeletion()
+                        }
+                        onSuccess?()
+                    }
                 } catch {
                     if self.core === core, self.settings.targetMatches(settings) {
                         encryptionError = Self.encryptionErrorMessage(error)
                         if case .MassDeletion = error as? CoreError {
+                            conversionDeletionPending = true
+                            conversionDeletionPolicy = .ask
+                            // 使用者主動重試，先前按過 Later 也要再次詢問。
+                            dismissedDeletionFingerprints.removeAll()
                             handleFailure(error)
                         }
                     }
                 }
             }
-            await readEncryptionStatus(core: core, settings: settings)
+            await readEncryptionStatus(core: core, settings: self.settings)
             if self.generation == generation {
                 status = pendingDeletion == nil ? .idle : .pausedForDeletion
                 if pendingDeletion == nil {
@@ -393,7 +429,7 @@ final class SyncController: ObservableObject {
                 }
             }
             isPerformingEncryptionAction = false
-            finishEncryptionWork(core: core, settings: settings)
+            finishEncryptionWork(core: core, settings: self.settings)
         }
     }
 
@@ -414,7 +450,7 @@ final class SyncController: ObservableObject {
     private func handleFailure(_ error: Error) {
         if case .EncryptionLocked = error as? CoreError {
             if encryptionStatus != .encrypting, encryptionStatus != .decrypting,
-               encryptionStatus != .locked {
+               encryptionStatus != .locked, encryptionStatus != .missingKey {
                 encryptionStatus = .locked
                 if isWorkingOnEncryption {
                     encryptionStatusNeedsRefresh = true
@@ -643,8 +679,9 @@ private extension SyncSettings {
             return true
         case .webdav:
             return webdavURL == other.webdavURL && webdavUsername == other.webdavUsername
+                && requiresEncryption == other.requiresEncryption
         case .localDir:
-            return localDirPath == other.localDirPath
+            return localDirPath == other.localDirPath && requiresEncryption == other.requiresEncryption
         }
     }
 }
