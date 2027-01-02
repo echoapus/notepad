@@ -1,5 +1,7 @@
 use leptos::prelude::*;
-use notepad_windows_api::{DeletionPolicy, SyncEncryptionStatus, SyncFailure, SyncTarget};
+use notepad_windows_api::{
+    DeletionPolicy, PendingDeletion, SyncEncryptionStatus, SyncFailure, SyncTarget,
+};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::Event;
 
@@ -35,6 +37,8 @@ pub(crate) fn EncryptionSection(app: App, visible: Signal<bool>) -> impl IntoVie
     let refresh_generation = RwSignal::new(0u32);
     let error_message = RwSignal::new(None::<String>);
     let notice_message = RwSignal::new(None::<String>);
+    let pending_deletion = RwSignal::new(None::<PendingDeletion>);
+    let confirmed_deletion = RwSignal::new(None::<DeletionPolicy>);
 
     // 解鎖與續傳輸入欄
     let unlock_password = RwSignal::new(String::new());
@@ -155,6 +159,8 @@ pub(crate) fn EncryptionSection(app: App, visible: Signal<bool>) -> impl IntoVie
         let target_changed = last_target.with_untracked(|prev| *prev != target);
         if target_changed {
             last_target.set(target.clone());
+            let _ = pending_deletion.try_set(None);
+            let _ = confirmed_deletion.try_set(None);
             let _ = show_enable.try_set(false);
             let _ = show_change.try_set(false);
             let _ = show_disable.try_set(false);
@@ -263,16 +269,27 @@ pub(crate) fn EncryptionSection(app: App, visible: Signal<bool>) -> impl IntoVie
                 refresh(target, false);
                 return Ok(());
             }
-            let result = bridge::enable_sync_encryption(target.clone(), password).await;
+            let safety = sync.settings.with_untracked(|settings| settings.safety);
+            let policy = confirmed_deletion
+                .get_untracked()
+                .unwrap_or(DeletionPolicy::Ask);
+            let result =
+                bridge::enable_sync_encryption(target.clone(), password, policy, safety).await;
             sync.start_scheduler().await;
             let _ = action_busy.try_set(false);
             match result {
                 Ok(()) => {
+                    let _ = pending_deletion.try_set(None);
+                    let _ = confirmed_deletion.try_set(None);
                     let _ = show_enable.try_set(false);
                     clear_enable_fields();
                     refresh(target, true);
                 }
                 Err(error) => {
+                    if let SyncFailure::MassDeletion(pending) = &error {
+                        let _ = pending_deletion.try_set(Some(pending.clone()));
+                        let _ = confirmed_deletion.try_set(None);
+                    }
                     let _ = enable_error.try_set(Some(encryption_error(error)));
                     refresh(target, false);
                 }
@@ -383,20 +400,52 @@ pub(crate) fn EncryptionSection(app: App, visible: Signal<bool>) -> impl IntoVie
                 refresh(target, false);
                 return Ok(());
             }
-            let result = bridge::disable_sync_encryption(target.clone(), password).await;
-            sync.start_scheduler().await;
-            let _ = action_busy.try_set(false);
+            let safety = sync.settings.with_untracked(|settings| settings.safety);
+            let policy = confirmed_deletion
+                .get_untracked()
+                .unwrap_or(DeletionPolicy::Ask);
+            let result =
+                bridge::disable_sync_encryption(target.clone(), password, policy, safety).await;
             match result {
                 Ok(()) => {
+                    let _ = pending_deletion.try_set(None);
+                    let _ = confirmed_deletion.try_set(None);
                     let _ = show_disable.try_set(false);
                     clear_disable_fields();
-                    refresh(target, true);
+                    let mut settings = sync.settings.get_untracked();
+                    if settings.target == target {
+                        match &mut settings.target {
+                            SyncTarget::LocalDir {
+                                requires_encryption,
+                                ..
+                            }
+                            | SyncTarget::WebDav {
+                                requires_encryption,
+                                ..
+                            } => *requires_encryption = false,
+                            SyncTarget::None => {}
+                        }
+                        if let Err(error) = sync.save(app, settings, String::new()).await {
+                            let _ = error_message.try_set(Some(error.message));
+                        }
+                    }
+                    refresh(
+                        sync.settings
+                            .with_untracked(|settings| settings.target.clone()),
+                        true,
+                    );
                 }
                 Err(error) => {
+                    if let SyncFailure::MassDeletion(pending) = &error {
+                        let _ = pending_deletion.try_set(Some(pending.clone()));
+                        let _ = confirmed_deletion.try_set(None);
+                    }
                     let _ = disable_error.try_set(Some(encryption_error(error)));
                     refresh(target, false);
                 }
             }
+            sync.start_scheduler().await;
+            let _ = action_busy.try_set(false);
             Ok(())
         });
     };
@@ -423,6 +472,54 @@ pub(crate) fn EncryptionSection(app: App, visible: Signal<bool>) -> impl IntoVie
             }
             Ok(())
         });
+    };
+
+    let on_confirm_plain = move || {
+        let target = sync
+            .settings
+            .with_untracked(|settings| settings.target.clone());
+        app.confirm(
+            "Use this folder without encryption?",
+            "Only continue if you intentionally turned off encryption on another device. Sync will upload notes as plain text.",
+            "Use Plain Text",
+            move || {
+                let target = target.clone();
+                app.run_sync(move || async move {
+                    let _ = action_busy.try_set(true);
+                    if let Err(error) = sync.stop_scheduler().await {
+                        let _ = error_message.try_set(Some(error.message));
+                        let _ = action_busy.try_set(false);
+                        return Ok(());
+                    }
+                    if !app.flush_tabs().await {
+                        sync.start_scheduler().await;
+                        let _ = action_busy.try_set(false);
+                        return Ok(());
+                    }
+                    let result = bridge::confirm_sync_unencrypted(target.clone()).await;
+                    match result {
+                        Ok(()) => {
+                            let mut settings = sync.settings.get_untracked();
+                            if settings.target == target {
+                                match &mut settings.target {
+                                    SyncTarget::LocalDir { requires_encryption, .. }
+                                    | SyncTarget::WebDav { requires_encryption, .. } => *requires_encryption = false,
+                                    SyncTarget::None => {}
+                                }
+                                if let Err(error) = sync.save(app, settings, String::new()).await {
+                                    let _ = error_message.try_set(Some(error.message));
+                                }
+                            }
+                        }
+                        Err(error) => { let _ = error_message.try_set(Some(encryption_error(error))); }
+                    }
+                    refresh(sync.settings.with_untracked(|settings| settings.target.clone()), false);
+                    sync.start_scheduler().await;
+                    let _ = action_busy.try_set(false);
+                    Ok(())
+                });
+            },
+        );
     };
 
     let on_resume = move || {
@@ -457,24 +554,59 @@ pub(crate) fn EncryptionSection(app: App, visible: Signal<bool>) -> impl IntoVie
                 refresh(target, false);
                 return Ok(());
             }
+            let safety = sync.settings.with_untracked(|settings| settings.safety);
+            let policy = confirmed_deletion
+                .get_untracked()
+                .unwrap_or(DeletionPolicy::Ask);
             let result = match current {
                 Some(SyncEncryptionStatus::Encrypting) => {
-                    bridge::enable_sync_encryption(target.clone(), password).await
+                    bridge::enable_sync_encryption(target.clone(), password, policy, safety).await
                 }
                 Some(SyncEncryptionStatus::Decrypting) => {
-                    bridge::disable_sync_encryption(target.clone(), password).await
+                    bridge::disable_sync_encryption(target.clone(), password, policy, safety).await
                 }
                 _ => Ok(()),
             };
-            sync.start_scheduler().await;
-            let _ = action_busy.try_set(false);
             match result {
-                Ok(()) => refresh(target, true),
+                Ok(()) => {
+                    let _ = pending_deletion.try_set(None);
+                    let _ = confirmed_deletion.try_set(None);
+                    if current == Some(SyncEncryptionStatus::Decrypting) {
+                        let mut settings = sync.settings.get_untracked();
+                        if settings.target == target {
+                            match &mut settings.target {
+                                SyncTarget::LocalDir {
+                                    requires_encryption,
+                                    ..
+                                }
+                                | SyncTarget::WebDav {
+                                    requires_encryption,
+                                    ..
+                                } => *requires_encryption = false,
+                                SyncTarget::None => {}
+                            }
+                            if let Err(error) = sync.save(app, settings, String::new()).await {
+                                let _ = error_message.try_set(Some(error.message));
+                            }
+                        }
+                    }
+                    refresh(
+                        sync.settings
+                            .with_untracked(|settings| settings.target.clone()),
+                        true,
+                    )
+                }
                 Err(error) => {
+                    if let SyncFailure::MassDeletion(pending) = &error {
+                        let _ = pending_deletion.try_set(Some(pending.clone()));
+                        let _ = confirmed_deletion.try_set(None);
+                    }
                     let _ = error_message.try_set(Some(encryption_error(error)));
                     refresh(target, false);
                 }
             }
+            sync.start_scheduler().await;
+            let _ = action_busy.try_set(false);
             Ok(())
         });
     };
@@ -486,13 +618,42 @@ pub(crate) fn EncryptionSection(app: App, visible: Signal<bool>) -> impl IntoVie
                 {working_indicator()}
             </Show>
             <fieldset disabled=controls_disabled>
+                <Show when=move || pending_deletion.get().is_some()>
+                    <p>{move || pending_deletion.get().map(|pending| format!(
+                        "Of {} synced files, this device is missing {} and the sync destination is missing {}. Choose how to continue, then enter the password again.",
+                        pending.total, pending.local_missing, pending.remote_missing,
+                    ))}</p>
+                    <button type="button" on:click=move |_| {
+                        if let Some(pending) = pending_deletion.get_untracked() {
+                            let _ = confirmed_deletion.try_set(Some(DeletionPolicy::Restore { fingerprint: pending.fingerprint }));
+                            let _ = pending_deletion.try_set(None);
+                            notice_message.set(Some("Restore choice saved. Retry the encryption change.".into()));
+                        }
+                    }>"Restore Files"</button>
+                    <button type="button" on:click=move |_| {
+                        if let Some(pending) = pending_deletion.get_untracked() {
+                            let _ = confirmed_deletion.try_set(Some(DeletionPolicy::Allow { fingerprint: pending.fingerprint }));
+                            let _ = pending_deletion.try_set(None);
+                            notice_message.set(Some("Deletion choice saved. Retry the encryption change.".into()));
+                        }
+                    }>"Sync Deletions"</button>
+                </Show>
                 <Show when=move || status.get() == Some(SyncEncryptionStatus::Off)>
                     <div class="dialog-actions">
-                        <button type="button" on:click=move |_| {
+                        <button type="button" disabled=move || sync.settings.with(|settings| match &settings.target {
+                            SyncTarget::LocalDir { requires_encryption, .. }
+                            | SyncTarget::WebDav { requires_encryption, .. } => !requires_encryption,
+                            SyncTarget::None => true,
+                        }) on:click=move |_| {
                             clear_enable_fields();
                             show_enable.set(true);
                         }>"Encrypt Synced Data"</button>
                     </div>
+                </Show>
+
+                <Show when=move || status.get() == Some(SyncEncryptionStatus::MissingKey)>
+                    <p>"The encryption key file is missing. Sync is stopped to protect your notes."</p>
+                    <button type="button" on:click=move |_| on_confirm_plain()>"Use as Plain Text…"</button>
                 </Show>
 
                 <Show when=move || status.get() == Some(SyncEncryptionStatus::Locked)>

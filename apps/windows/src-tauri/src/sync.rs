@@ -118,15 +118,29 @@ fn validate_webdav(url: &str, username: &str) -> Result<()> {
 fn target(target: api::SyncTarget) -> Result<ffi::SyncTarget> {
     match target {
         api::SyncTarget::None => Ok(ffi::SyncTarget::None),
-        api::SyncTarget::LocalDir { path } => {
+        api::SyncTarget::LocalDir {
+            path,
+            requires_encryption,
+        } => {
             if !Path::new(&path).is_absolute() {
                 return Err(message("Enter the full path to the sync folder."));
             }
-            Ok(ffi::SyncTarget::LocalDir { path })
+            Ok(ffi::SyncTarget::LocalDir {
+                path,
+                requires_encryption,
+            })
         }
-        api::SyncTarget::WebDav { url, username } => {
+        api::SyncTarget::WebDav {
+            url,
+            username,
+            requires_encryption,
+        } => {
             validate_webdav(&url, &username)?;
-            Ok(ffi::SyncTarget::WebDav { url, username })
+            Ok(ffi::SyncTarget::WebDav {
+                url,
+                username,
+                requires_encryption,
+            })
         }
     }
 }
@@ -177,7 +191,7 @@ pub(crate) async fn sync_save_credentials(
     settings: api::SyncTarget,
     password: String,
 ) -> Result<()> {
-    if let ffi::SyncTarget::WebDav { url, username } = target(settings)? {
+    if let ffi::SyncTarget::WebDav { url, username, .. } = target(settings)? {
         background(move || {
             if password.is_empty() {
                 if !ffi::has_webdav_password(url, username) {
@@ -319,6 +333,7 @@ pub(crate) async fn sync_stop(state: State<'_, AppState>) -> Result<()> {
 fn encryption_status(status: ffi::SyncEncryptionStatus) -> api::SyncEncryptionStatus {
     match status {
         ffi::SyncEncryptionStatus::Off => api::SyncEncryptionStatus::Off,
+        ffi::SyncEncryptionStatus::MissingKey => api::SyncEncryptionStatus::MissingKey,
         ffi::SyncEncryptionStatus::Locked => api::SyncEncryptionStatus::Locked,
         ffi::SyncEncryptionStatus::Unlocked => api::SyncEncryptionStatus::Unlocked,
         ffi::SyncEncryptionStatus::Encrypting => api::SyncEncryptionStatus::Encrypting,
@@ -348,6 +363,8 @@ pub(crate) async fn enable_sync_encryption(
     state: State<'_, AppState>,
     settings: api::SyncTarget,
     password: String,
+    policy: api::DeletionPolicy,
+    safety: api::DeletionLimit,
 ) -> Result<()> {
     let vault = vault(&state)?;
     let target = target(settings)?;
@@ -355,7 +372,7 @@ pub(crate) async fn enable_sync_encryption(
         let _guard = vault.feature_sync_guard();
         vault
             .core
-            .enable_sync_encryption(target, password)
+            .enable_sync_encryption(target, password, deletions(policy)?, limit(safety))
             .map_err(failure)
     })
     .await
@@ -401,6 +418,8 @@ pub(crate) async fn disable_sync_encryption(
     state: State<'_, AppState>,
     settings: api::SyncTarget,
     password: String,
+    policy: api::DeletionPolicy,
+    safety: api::DeletionLimit,
 ) -> Result<()> {
     let vault = vault(&state)?;
     let target = target(settings)?;
@@ -408,7 +427,7 @@ pub(crate) async fn disable_sync_encryption(
         let _guard = vault.feature_sync_guard();
         vault
             .core
-            .disable_sync_encryption(target, password)
+            .disable_sync_encryption(target, password, deletions(policy)?, limit(safety))
             .map_err(failure)
     })
     .await
@@ -426,6 +445,20 @@ pub(crate) async fn forget_sync_encryption_key(
             .core
             .forget_sync_encryption_key(target)
             .map_err(failure)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn confirm_sync_unencrypted(
+    state: State<'_, AppState>,
+    settings: api::SyncTarget,
+) -> Result<()> {
+    let vault = vault(&state)?;
+    let target = target(settings)?;
+    background(move || {
+        let _guard = vault.feature_sync_guard();
+        vault.core.confirm_sync_unencrypted(target).map_err(failure)
     })
     .await
 }

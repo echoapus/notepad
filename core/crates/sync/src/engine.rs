@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::str;
 use std::time::SystemTime;
 
+use base64ct::{Base64, Encoding};
+use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 
 use notepad_index::{Entry, Index, SyncState};
@@ -169,6 +171,15 @@ pub(crate) fn sync_inner(
     } else {
         None
     };
+    if !remote.encryption_view() {
+        let encrypted = |entries: &[RemoteEntry]| entries.iter().any(|entry| reserved(&entry.path));
+        if match &entries {
+            Some(entries) => encrypted(entries),
+            None => encrypted(&remote.list()?),
+        } {
+            return Err(Error::EncryptionLocked);
+        }
+    }
     if case_insensitive {
         let _guard = vault.lock()?;
         recover_case_temps(vault.root())?;
@@ -245,6 +256,28 @@ pub(crate) fn pull_only(vault: &Vault, remote: &dyn RemoteStorage) -> Result<()>
     let windows = cfg!(target_os = "windows");
     let source = Listing::remote(remote, case_insensitive, windows)?;
     let base = state_path(vault, "base")?;
+    let copies_path = state_path(vault, "sync-conversion-copies")?;
+    let mut copies: ConversionCopies = read_file(&copies_path)?
+        .map(|bytes| serde_json::from_slice(&bytes))
+        .transpose()?
+        .unwrap_or_default();
+    let source_identity = remote.identity().unwrap_or_else(|| "local".into());
+    if copies.source != source_identity {
+        vault_fs::remove_file(&copies_path)?;
+        copies = ConversionCopies {
+            source: source_identity,
+            ..ConversionCopies::default()
+        };
+    }
+    {
+        let _guard = vault.lock()?;
+        for copy in copies.copies.values() {
+            let file = checked(vault.root(), &copy.path)?;
+            if read_file(&file)?.is_none() {
+                vault_fs::atomic_write(&file, &copy.bytes)?;
+            }
+        }
+    }
     let current_identity = read_file(&state_path(vault, "sync-remote")?)?;
     let same_identity = remote
         .identity()
@@ -281,9 +314,35 @@ pub(crate) fn pull_only(vault: &Vault, remote: &dyn RemoteStorage) -> Result<()>
             vault_fs::atomic_write(&file, &bytes)?;
         } else if local.as_deref() != Some(bytes.as_slice())
             && previous.as_deref() != Some(bytes.as_slice())
+            && notebook_file(path)
         {
-            let copy = conflict_copy(path, path, &bytes, windows)?;
-            vault_fs::atomic_write(&checked(vault.root(), &copy.path)?, &copy.bytes)?;
+            if let (Some(base), Some(local)) = (previous.as_deref(), local.as_deref()) {
+                if let (Some(base), Some(local), Some(remote)) = (
+                    as_text(path, base),
+                    as_text(path, local),
+                    as_text(path, &bytes),
+                ) {
+                    if let MergeResult::Clean(merged) = merge(base, local, remote) {
+                        vault_fs::atomic_write(&file, merged.as_bytes())?;
+                    }
+                }
+            }
+        } else if local.as_deref() != Some(bytes.as_slice())
+            && previous.as_deref() != Some(bytes.as_slice())
+        {
+            let digest = Base64::encode_string(digest(&SHA256, &bytes).as_ref());
+            let key = format!("{path}\0{digest}");
+            if !copies.copies.contains_key(&key) {
+                copies
+                    .copies
+                    .insert(key.clone(), conflict_copy(path, path, &bytes, windows)?);
+                vault_fs::atomic_write(&copies_path, &serde_json::to_vec(&copies)?)?;
+            }
+            let copy = &copies.copies[&key];
+            let destination = checked(vault.root(), &copy.path)?;
+            if read_file(&destination)?.is_none() {
+                vault_fs::atomic_write(&destination, &copy.bytes)?;
+            }
         }
         if same_identity {
             // Remember the captured source version while keeping the current sync identity.
@@ -291,6 +350,19 @@ pub(crate) fn pull_only(vault: &Vault, remote: &dyn RemoteStorage) -> Result<()>
         }
     }
     Ok(())
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct ConversionCopies {
+    source: String,
+    copies: BTreeMap<String, ConflictCopy>,
+}
+
+pub(crate) fn clear_conversion_copies(vault: &Vault) -> Result<()> {
+    Ok(vault_fs::remove_file(&state_path(
+        vault,
+        "sync-conversion-copies",
+    )?)?)
 }
 
 #[derive(Default)]

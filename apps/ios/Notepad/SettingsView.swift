@@ -74,6 +74,11 @@ struct SettingsView: View {
                             .autocorrectionDisabled()
                         SecureField(hasStoredPassword ? "Password saved" : "Password", text: $password)
                             .textContentType(.password)
+                        Toggle("Encrypted Sync Data", isOn: $draft.requiresEncryption)
+                        if draft.requiresEncryption {
+                            Text("Use a sync folder encrypted from the Mac or Windows app.")
+                                .foregroundStyle(.secondary)
+                        }
                         Button("Test Connection", action: testConnection)
                         Picker("Sync Interval", selection: $sync.intervalMinutes) {
                             ForEach(SyncController.intervalChoices, id: \.self) { minutes in
@@ -128,6 +133,8 @@ struct SettingsView: View {
                 switch sync.encryptionStatus {
                 case .off:
                     Text("Turn on encryption from the Mac or Windows app.")
+                case .missingKey:
+                    Text("The encryption key file is missing. Sync is stopped. Check this folder on your Mac or Windows PC.")
                 case .locked:
                     Text("This sync folder is encrypted. Enter its password to continue syncing.")
                     SecureField("Encryption Password", text: $encryptionPassword)

@@ -616,6 +616,7 @@ fn local_sync_propagates_a_note_between_cores() {
     let destination = NotepadCore::open(scratch.0.join("other").to_str().unwrap().into()).unwrap();
     let target = || SyncTarget::LocalDir {
         path: scratch.0.join("remote").to_str().unwrap().into(),
+        requires_encryption: false,
     };
     let notebook = source.create_notebook("專案".into()).unwrap();
     let note = source
@@ -654,6 +655,7 @@ fn sync_now_requires_new_confirmation_for_different_deleted_paths() {
     let remote = scratch.0.join("remote");
     let target = || SyncTarget::LocalDir {
         path: remote.to_str().unwrap().into(),
+        requires_encryption: false,
     };
     let first = core.create_note("第一篇".into(), String::new()).unwrap();
     let second = core.create_note("第二篇".into(), String::new()).unwrap();
@@ -744,6 +746,7 @@ fn triggering_auto_sync_calls_started_and_finished_on_the_worker() {
     core.start_auto_sync(
         SyncTarget::LocalDir {
             path: remote.to_str().unwrap().into(),
+            requires_encryption: false,
         },
         5,
         DeletionLimit {
@@ -799,7 +802,11 @@ fn webdav_credentials_are_unsupported_without_a_platform_store() {
     let scratch = Scratch::new();
     assert!(matches!(
         scratch.open().sync_now(
-            SyncTarget::WebDav { url, username },
+            SyncTarget::WebDav {
+                url,
+                username,
+                requires_encryption: false
+            },
             DeletionPolicy::Ask,
             DEFAULT_DELETION_LIMIT,
         ),

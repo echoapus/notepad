@@ -1,7 +1,8 @@
 use js_sys::{Promise, JSON};
 use leptos::prelude::window;
 use notepad_windows_api::{
-    Error, ErrorKind, NoteSummary, PreviewStyle, SyncEncryptionStatus, SyncFailure, SyncTarget,
+    DeletionLimit, DeletionPolicy, Error, ErrorKind, NoteSummary, PreviewStyle,
+    SyncEncryptionStatus, SyncFailure, SyncTarget,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
@@ -482,10 +483,12 @@ pub(crate) async fn sync_encryption_status(
 pub(crate) async fn enable_sync_encryption(
     settings: SyncTarget,
     password: String,
+    policy: DeletionPolicy,
+    safety: DeletionLimit,
 ) -> Result<(), SyncFailure> {
     invoke_sync(
         "enable_sync_encryption",
-        json!({ "settings": settings, "password": password }),
+        json!({ "settings": settings, "password": password, "policy": policy, "safety": safety }),
     )
     .await
 }
@@ -520,10 +523,12 @@ pub(crate) async fn change_sync_encryption_password(
 pub(crate) async fn disable_sync_encryption(
     settings: SyncTarget,
     password: String,
+    policy: DeletionPolicy,
+    safety: DeletionLimit,
 ) -> Result<(), SyncFailure> {
     invoke_sync(
         "disable_sync_encryption",
-        json!({ "settings": settings, "password": password }),
+        json!({ "settings": settings, "password": password, "policy": policy, "safety": safety }),
     )
     .await
 }
@@ -534,6 +539,10 @@ pub(crate) async fn forget_sync_encryption_key(settings: SyncTarget) -> Result<(
         json!({ "settings": settings }),
     )
     .await
+}
+
+pub(crate) async fn confirm_sync_unencrypted(settings: SyncTarget) -> Result<(), SyncFailure> {
+    invoke_sync("confirm_sync_unencrypted", json!({ "settings": settings })).await
 }
 
 pub(crate) async fn generate_sync_passphrase() -> Result<String, SyncFailure> {

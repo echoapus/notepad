@@ -123,8 +123,8 @@ pub trait VaultListener: Send + Sync { fn on_vault_changed(&self, paths: Vec<Str
 #[derive(uniffi::Enum)]
 pub enum SyncTarget {
     None,
-    LocalDir { path: String },                       // 本機資料夾（Local Folder）
-    WebDav { url: String, username: String },         // 密碼從系統帳密儲存區讀取（service = "notepad"，邏輯 account = "webdav:<username>@<url>"）
+    LocalDir { path: String, requires_encryption: bool }, // 本機資料夾；要求加密時即使金鑰檔缺失也不得明文同步
+    WebDav { url: String, username: String, requires_encryption: bool }, // 密碼從系統帳密儲存區讀取；requires_encryption 同上
 }
 
 #[derive(uniffi::Enum)]
@@ -180,6 +180,7 @@ Swift 平時傳入 `.ask`。使用者確認繼續刪除或還原時，將 `MassD
 #[derive(uniffi::Enum)]
 pub enum SyncEncryptionStatus {
     Off,        // 遠端未啟用同步加密
+    MissingKey, // 金鑰檔缺失，但本機曾同步加密資料或遠端仍有密文；暫停同步
     Locked,     // 遠端已加密，但本機沒有對應的主金鑰，或本機金鑰 ID 與遠端不符
     Unlocked,   // 遠端已加密且本機已持有對應的主金鑰
     Encrypting, // 遠端正在轉換為加密狀態（可重跑續傳）
@@ -189,17 +190,18 @@ pub enum SyncEncryptionStatus {
 #[uniffi::export]
 impl NotepadCore {
     pub fn sync_encryption_status(&self, target: SyncTarget) -> Result<SyncEncryptionStatus, CoreError>;  // 查詢遠端與本機的同步加密狀態；錯誤：Auth、Sync、Io、Unsupported
-    pub fn enable_sync_encryption(&self, target: SyncTarget, password: String) -> Result<(), CoreError>;   // 啟用同步加密並將遠端檔案轉為加密格式（密碼至少 12 字元）；錯誤：InvalidInput、Auth、Sync、Io、Unsupported
+    pub fn enable_sync_encryption(&self, target: SyncTarget, password: String, deletions: DeletionPolicy, limit: DeletionLimit) -> Result<(), CoreError>;   // 僅在全新空白目錄啟用同步加密並上傳本機檔案（密碼至少 12 字元）；錯誤：InvalidInput、EncryptionLocked、WrongPassword、MassDeletion、Auth、Sync、Io、Unsupported
     pub fn unlock_sync_encryption(&self, target: SyncTarget, password: String) -> Result<(), CoreError>;   // 以密碼解鎖遠端主金鑰並存於本機帳密儲存區；錯誤：WrongPassword、Auth、Sync、Io、Unsupported
     pub fn change_sync_encryption_password(&self, target: SyncTarget, old_password: String, new_password: String) -> Result<(), CoreError>;  // 更換同步加密密碼（新密碼至少 12 字元）；錯誤：WrongPassword、InvalidInput、Auth、Sync、Io、Unsupported
-    pub fn disable_sync_encryption(&self, target: SyncTarget, password: String) -> Result<(), CoreError>;  // 驗證密碼後停用同步加密並將遠端還原為明文；錯誤：WrongPassword、Auth、Sync、Io、Unsupported
+    pub fn disable_sync_encryption(&self, target: SyncTarget, password: String, deletions: DeletionPolicy, limit: DeletionLimit) -> Result<(), CoreError>;  // 驗證密碼後停用同步加密並將遠端還原為明文；錯誤：WrongPassword、InvalidInput、MassDeletion、Auth、Sync、Io、Unsupported
     pub fn forget_sync_encryption_key(&self, target: SyncTarget) -> Result<(), CoreError>;                 // 僅移除本機儲存的主金鑰，不影響遠端；錯誤：InvalidInput、Io、Unsupported
+    pub fn confirm_sync_unencrypted(&self, target: SyncTarget) -> Result<(), CoreError>; // 使用者確認遠端已轉回明文後，清除本機加密身分與同步基準；遠端仍有金鑰檔或密文時拒絕
 }
 
 #[uniffi::export] pub fn generate_sync_passphrase() -> String;  // 產生至少 120 位元熵的隨機密碼片語（不會回傳錯誤）
 ```
 
-遠端存在 `hamsternut-key.json` 且本機沒有主金鑰、或本機主金鑰的金鑰 ID 與遠端不相符時，`sync_now` 與自動同步（透過 `SyncListener::on_sync_failed`）會回傳 `CoreError::EncryptionLocked` 並立即中止，不會上傳明文。主金鑰存於系統帳密儲存區（`service = "notepad"`、`account = "encryption:<webdav account>"`）。
+啟用加密須選擇全新的空白同步目錄，並設定 `requires_encryption = true`；舊明文目錄保留供舊裝置使用。已有加密身分、遠端金鑰檔或密文，而金鑰檔缺失時，`sync_now` 與自動同步回傳 `EncryptionLocked`，不會上傳明文。新裝置須先將 `requires_encryption` 設為 `true`；若伺服器同時隱藏金鑰檔與密文，無此設定的全新裝置無法辨識曾啟用加密。使用者明確確認已停用加密後可呼叫 `confirm_sync_unencrypted`。主金鑰存於系統帳密儲存區（`service = "notepad"`、`account = "encryption:<webdav account>"`）。
 
 WebDAV 密碼存取（`store_webdav_password`、`has_webdav_password`、`remove_webdav_password` 以及 `SyncTarget::WebDav` 讀取密碼）在各平台對應相同的邏輯名稱（`service = "notepad"`、`account = "webdav:<username>@<url>"`）：macOS 使用系統鑰匙圈（`keyring`）、iOS 使用 `keyring-core` 搭配 `apple-native-keyring-store` 受保護儲存區；Windows 使用 Windows Credential Manager（`keyring` 預設啟用 `windows-native-keyring-store`），因 Windows 比對 target name 不分大小寫，核心會將邏輯 account 中的大寫、非 ASCII 與特殊字元以小寫 `%xx` 編碼後儲存，以保留大小寫區別；若編碼後超過 Windows 的 513 位元組上限，Windows 上會回傳 `CoreError::InvalidInput`（`has_webdav_password` 回傳 `false`）。找不到帳密時回傳 `CoreError::Auth`（`has_webdav_password` 回傳 `false`）；其他平台上，回傳 `Result` 的函式回傳 `CoreError::Unsupported`，`has_webdav_password` 回傳 `false`。
 

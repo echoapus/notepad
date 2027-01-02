@@ -31,6 +31,7 @@ struct SettingsView: View {
     @State private var isConfirmingSignOut = false
     @State private var encryptionPassword = ""
     @State private var encryptionSheet: EncryptionPasswordSheet.Mode?
+    @State private var isConfirmingPlainSync = false
     @State private var vaultMessage: StatusMessage?
     @State private var isWorkingOnVault = false
     @State private var imageCleanup: ImageCleanup?
@@ -90,6 +91,13 @@ struct SettingsView: View {
                     HStack {
                         TextField("Sync Folder Path", text: $draft.localDirPath)
                         Button("Choose…", action: chooseLocalSyncFolder)
+                    }
+                }
+                if draft.kind != .none {
+                    Toggle("Encrypted Sync Data", isOn: $draft.requiresEncryption)
+                    if draft.requiresEncryption {
+                        Text("Sync your old folder first. Choose a new empty sync folder, save these settings, then turn on encryption below.")
+                            .foregroundStyle(.secondary)
                     }
                 }
                 HStack {
@@ -157,19 +165,32 @@ struct SettingsView: View {
             EncryptionPasswordSheet(mode: mode) { oldPassword, newPassword in
                 switch mode {
                 case .enable:
+                    let policy = syncController.conversionDeletionPolicy
+                    let limit = syncController.deletionLimit
                     syncController.performEncryptionAction(for: savedSettings, migrating: true) { core, target in
-                        try core.enableSyncEncryption(target: target, password: newPassword)
+                        try core.enableSyncEncryption(target: target, password: newPassword, deletions: policy, limit: limit)
                     }
                 case .change:
                     syncController.performEncryptionAction(for: savedSettings) { core, target in
                         try core.changeSyncEncryptionPassword(target: target, oldPassword: oldPassword, newPassword: newPassword)
                     }
                 case .disable:
-                    syncController.performEncryptionAction(for: savedSettings, migrating: true) { core, target in
-                        try core.disableSyncEncryption(target: target, password: oldPassword)
+                    let policy = syncController.conversionDeletionPolicy
+                    let limit = syncController.deletionLimit
+                    syncController.performEncryptionAction(for: savedSettings, migrating: true, markPlain: true, onSuccess: markSyncPlain) { core, target in
+                        try core.disableSyncEncryption(target: target, password: oldPassword, deletions: policy, limit: limit)
                     }
                 }
             }
+        }
+        .confirmationDialog("Use this folder without encryption?", isPresented: $isConfirmingPlainSync) {
+            Button("Use Plain Text", role: .destructive) {
+                syncController.performEncryptionAction(for: savedSettings, markPlain: true, onSuccess: markSyncPlain) { core, target in
+                    try core.confirmSyncUnencrypted(target: target)
+                }
+            }
+        } message: {
+            Text("Only continue if you intentionally turned off encryption on another device. Sync will upload notes as plain text.")
         }
         .onChange(of: draft) { _, _ in
             if !isWorkingOnAccount && draft != savedSettings { accountMessage = nil }
@@ -192,6 +213,10 @@ struct SettingsView: View {
                 switch syncController.encryptionStatus {
                 case .off:
                     Button("Encrypt Synced Data") { encryptionSheet = .enable }
+                        .disabled(!savedSettings.requiresEncryption)
+                case .missingKey:
+                    Text("The encryption key file is missing. Sync is stopped to protect your notes.")
+                    Button("Use as Plain Text…") { isConfirmingPlainSync = true }
                 case .locked:
                     Text("This sync folder is encrypted. Enter its password to continue syncing.")
                     SecureField("Encryption Password", text: $encryptionPassword)
@@ -218,12 +243,14 @@ struct SettingsView: View {
                     Button("Resume") {
                         let password = encryptionPassword
                         let enabling = syncController.encryptionStatus == .encrypting
+                        let policy = syncController.conversionDeletionPolicy
+                        let limit = syncController.deletionLimit
                         encryptionPassword = ""
-                        syncController.performEncryptionAction(for: savedSettings, migrating: true) { core, target in
+                        syncController.performEncryptionAction(for: savedSettings, migrating: true, markPlain: !enabling, onSuccess: enabling ? nil : markSyncPlain) { core, target in
                             if enabling {
-                                try core.enableSyncEncryption(target: target, password: password)
+                                try core.enableSyncEncryption(target: target, password: password, deletions: policy, limit: limit)
                             } else {
-                                try core.disableSyncEncryption(target: target, password: password)
+                                try core.disableSyncEncryption(target: target, password: password, deletions: policy, limit: limit)
                             }
                         }
                     }
@@ -239,6 +266,13 @@ struct SettingsView: View {
                 SettingsStatusBanner(message: StatusMessage(kind: .error, text: error))
             }
         }
+    }
+
+    private func markSyncPlain() {
+        var settings = savedSettings
+        settings.requiresEncryption = false
+        savedSettings = settings
+        draft = settings
     }
 
     private var appearanceTab: some View {

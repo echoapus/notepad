@@ -48,7 +48,7 @@ impl Default for SyncSettings {
 impl SyncSettings {
     fn load() -> Self {
         let mut settings: Self = load(SETTINGS_KEY).unwrap_or_default();
-        if let SyncTarget::WebDav { url, username } = &settings.target {
+        if let SyncTarget::WebDav { url, username, .. } = &settings.target {
             settings.webdav_account = Some(WebDavAccount {
                 url: url.clone(),
                 username: username.clone(),
@@ -353,7 +353,7 @@ impl Sync {
         mut settings: SyncSettings,
         password: String,
     ) -> Result<(), Error> {
-        if let SyncTarget::WebDav { url, username } = &settings.target {
+        if let SyncTarget::WebDav { url, username, .. } = &settings.target {
             settings.webdav_account = Some(WebDavAccount {
                 url: url.clone(),
                 username: username.clone(),

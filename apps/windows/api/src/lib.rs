@@ -254,14 +254,16 @@ pub enum SyncTarget {
     None,
     LocalDir {
         path: String,
+        requires_encryption: bool,
     },
     WebDav {
         url: String,
         username: String,
+        requires_encryption: bool,
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeletionPolicy {
     Ask,
@@ -299,6 +301,7 @@ pub enum SyncFailure {
 #[serde(rename_all = "snake_case")]
 pub enum SyncEncryptionStatus {
     Off,
+    MissingKey,
     Locked,
     Unlocked,
     Encrypting,

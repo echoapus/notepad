@@ -9,15 +9,16 @@ struct SyncSettings: Codable, Equatable, Sendable {
     var webdavURL = ""
     var webdavUsername = ""
     var localDirPath = ""
+    var requiresEncryption = false
 
     var target: SyncTarget {
         switch kind {
         case .none:
             return .none
         case .webdav:
-            return .webDav(url: webdavURL, username: webdavUsername)
+            return .webDav(url: webdavURL, username: webdavUsername, requiresEncryption: requiresEncryption)
         case .localDir:
-            return .localDir(path: localDirPath)
+            return .localDir(path: localDirPath, requiresEncryption: requiresEncryption)
         }
     }
 
