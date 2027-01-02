@@ -128,9 +128,6 @@ pub(crate) fn sync_inner(
     {
         return Err(Error::Invalid("vault and remote folders overlap".into()));
     }
-    if !remote.encryption_view() && remote.list()?.iter().any(|entry| reserved(&entry.path)) {
-        return Err(Error::EncryptionLocked);
-    }
 
     let guard = vault_fs::lock_file(&state_path(vault, "sync.guard")?)?;
     match guard.try_lock() {
@@ -174,6 +171,15 @@ pub(crate) fn sync_inner(
     } else {
         None
     };
+    if !remote.encryption_view() {
+        let encrypted = |entries: &[RemoteEntry]| entries.iter().any(|entry| reserved(&entry.path));
+        if match &entries {
+            Some(entries) => encrypted(entries),
+            None => encrypted(&remote.list()?),
+        } {
+            return Err(Error::EncryptionLocked);
+        }
+    }
     if case_insensitive {
         let _guard = vault.lock()?;
         recover_case_temps(vault.root())?;
